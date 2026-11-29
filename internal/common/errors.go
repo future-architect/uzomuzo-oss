@@ -20,14 +20,12 @@ type ErrorType int
 const (
 	ErrorTypeFetch ErrorType = iota
 	ErrorTypeValidation
-	ErrorTypeConfig
 	ErrorTypeIO
 	ErrorTypeAuthentication
 	ErrorTypeRateLimit
 	ErrorTypeTimeout
 	ErrorTypeNetworkError
 	ErrorTypeResourceNotFound
-	ErrorTypeInsufficientPermissions
 )
 
 // Error implements the error interface
@@ -75,8 +73,6 @@ func (e *ScorecardError) getTypeString() string {
 		return "fetch"
 	case ErrorTypeValidation:
 		return "validation"
-	case ErrorTypeConfig:
-		return "config"
 	case ErrorTypeIO:
 		return "io"
 	case ErrorTypeAuthentication:
@@ -89,8 +85,6 @@ func (e *ScorecardError) getTypeString() string {
 		return "network"
 	case ErrorTypeResourceNotFound:
 		return "not_found"
-	case ErrorTypeInsufficientPermissions:
-		return "insufficient_permissions"
 	default:
 		return "unknown"
 	}

@@ -32,7 +32,7 @@ func TestScorecardError_Error(t *testing.T) {
 		{
 			name: "empty_message_with_cause",
 			error: &ScorecardError{
-				Type:    ErrorTypeConfig,
+				Type:    ErrorTypeIO,
 				Message: "",
 				Cause:   errors.New("config missing"),
 			},
@@ -111,7 +111,7 @@ func TestScorecardError_WithContext(t *testing.T) {
 		{
 			name: "overwrite_existing_context_key",
 			error: &ScorecardError{
-				Type:    ErrorTypeConfig,
+				Type:    ErrorTypeValidation,
 				Message: "config error",
 				Context: map[string]interface{}{
 					"file": "old-config.yaml",
@@ -161,11 +161,6 @@ func TestScorecardError_getTypeString(t *testing.T) {
 			name:     "validation_error_type",
 			errType:  ErrorTypeValidation,
 			expected: "validation",
-		},
-		{
-			name:     "config_error_type",
-			errType:  ErrorTypeConfig,
-			expected: "config",
 		},
 		{
 			name:     "io_error_type",
