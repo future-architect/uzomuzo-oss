@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -232,7 +233,7 @@ func (c *Client) fetchRepositoryStatesBatch(ctx context.Context, repoURLs []stri
 
 	// Display initial progress message for batch processing (log every 100)
 	if len(uniqueURLs) > 100 {
-		fmt.Printf("🔄 GitHub GraphQL processing started: 0/%d repositories (progress every 100)\n", len(uniqueURLs))
+		fmt.Fprintf(os.Stderr, "🔄 GitHub GraphQL processing started: 0/%d repositories (progress every 100)\n", len(uniqueURLs))
 	}
 
 	// Wrap context so we can cancel all workers on fatal errors (e.g. auth failure)
@@ -259,7 +260,7 @@ func (c *Client) fetchRepositoryStatesBatch(ctx context.Context, repoURLs []stri
 
 	// Initial progress (only for larger batches)
 	if totalRepos > 100 {
-		fmt.Printf("🔄 GitHub GraphQL processing: 0/%d repositories processed\n", totalRepos)
+		fmt.Fprintf(os.Stderr, "🔄 GitHub GraphQL processing: 0/%d repositories processed\n", totalRepos)
 	}
 
 	for result := range resultChan {
@@ -295,9 +296,9 @@ func (c *Client) fetchRepositoryStatesBatch(ctx context.Context, repoURLs []stri
 		if totalRepos > 100 && (processedCount%100 == 0 || processedCount == totalRepos) {
 			costTotal, remaining, resetAt, avgCost := c.snapshotRateLimit()
 			if resetAt == "" {
-				fmt.Printf("🔄 GitHub GraphQL progress: %d/%d (total_cost=%d avg_cost=%.2f)\n", processedCount, totalRepos, costTotal, avgCost)
+				fmt.Fprintf(os.Stderr, "🔄 GitHub GraphQL progress: %d/%d (total_cost=%d avg_cost=%.2f)\n", processedCount, totalRepos, costTotal, avgCost)
 			} else {
-				fmt.Printf("🔄 GitHub GraphQL progress: %d/%d (total_cost=%d avg_cost=%.2f remaining=%d reset=%s)\n", processedCount, totalRepos, costTotal, avgCost, remaining, formatResetLocal(resetAt))
+				fmt.Fprintf(os.Stderr, "🔄 GitHub GraphQL progress: %d/%d (total_cost=%d avg_cost=%.2f remaining=%d reset=%s)\n", processedCount, totalRepos, costTotal, avgCost, remaining, formatResetLocal(resetAt))
 			}
 		}
 	}
@@ -318,9 +319,9 @@ func (c *Client) fetchRepositoryStatesBatch(ctx context.Context, repoURLs []stri
 	if totalRepos > 100 {
 		costTotal, remaining, resetAt, avgCost := c.snapshotRateLimit()
 		if resetAt == "" {
-			fmt.Printf("✅ GitHub GraphQL processing completed: %d/%d (total_cost=%d avg_cost=%.2f)\n", totalRepos, totalRepos, costTotal, avgCost)
+			fmt.Fprintf(os.Stderr, "✅ GitHub GraphQL processing completed: %d/%d (total_cost=%d avg_cost=%.2f)\n", totalRepos, totalRepos, costTotal, avgCost)
 		} else {
-			fmt.Printf("✅ GitHub GraphQL processing completed: %d/%d (total_cost=%d avg_cost=%.2f remaining=%d reset=%s)\n", totalRepos, totalRepos, costTotal, avgCost, remaining, formatResetLocal(resetAt))
+			fmt.Fprintf(os.Stderr, "✅ GitHub GraphQL processing completed: %d/%d (total_cost=%d avg_cost=%.2f remaining=%d reset=%s)\n", totalRepos, totalRepos, costTotal, avgCost, remaining, formatResetLocal(resetAt))
 		}
 	}
 
