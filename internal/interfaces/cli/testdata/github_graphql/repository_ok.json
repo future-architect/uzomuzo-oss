@@ -1,0 +1,32 @@
+{
+  "data": {
+    "repository": {
+      "isArchived": false,
+      "isDisabled": false,
+      "isFork": false,
+      "stargazerCount": 1,
+      "forkCount": 1,
+      "description": "A repository",
+      "homepageUrl": "",
+      "primaryLanguage": null,
+      "licenseInfo": null,
+      "repositoryTopics": {
+        "nodes": []
+      },
+      "parent": null,
+      "defaultBranchRef": {
+        "name": "main",
+        "target": {
+          "history": {
+            "nodes": []
+          }
+        }
+      }
+    },
+    "rateLimit": {
+      "cost": 1,
+      "remaining": 4999,
+      "resetAt": "2099-01-01T00:00:00Z"
+    }
+  }
+}
