@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -41,16 +43,29 @@ func (s *jsonBatchInputSource) AnalyzeFromGitHubURLs(ctx context.Context, keys [
 	return s.AnalyzeFromPURLs(ctx, keys)
 }
 
+// TestScanJSONOutputValidOver100Repos checks that the GitHub batch progress
+// lines printed for batches over 100 repositories never reach stdout. The
+// "unauthorized" cases make every GraphQL call fail, so no rate limit reset time
+// is ever recorded and the progress lines take their no-reset branch.
 func TestScanJSONOutputValidOver100Repos(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		n    int
+		name            string
+		n               int
+		fixture         string
+		status          int
+		wantAllRequests bool
+		wantCompleted   string
 	}{
-		{name: "101_repos", n: 101},
-		{name: "250_repos", n: 250},
+		{name: "101_repos", n: 101, fixture: "repository_ok.json", status: http.StatusOK, wantAllRequests: true, wantCompleted: "processing completed: 101/101 (total_cost=101 avg_cost=1.00 remaining=4999 reset="},
+		{name: "250_repos", n: 250, fixture: "repository_ok.json", status: http.StatusOK, wantAllRequests: true, wantCompleted: "processing completed: 250/250 (total_cost=250 avg_cost=1.00 remaining=4999 reset="},
+		{name: "101_repos_unauthorized", n: 101, fixture: "bad_credentials.json", status: http.StatusUnauthorized, wantCompleted: "processing completed: 101/101 (total_cost=0 avg_cost=0.00)\n"},
+		{name: "250_repos_unauthorized", n: 250, fixture: "bad_credentials.json", status: http.StatusUnauthorized, wantCompleted: "processing completed: 250/250 (total_cost=0 avg_cost=0.00)\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			const graphqlBody = `{"data":{"repository":{"isArchived":false,"isDisabled":false,"isFork":false,"stargazerCount":1,"forkCount":1,"description":"A repository","homepageUrl":"","primaryLanguage":null,"licenseInfo":null,"repositoryTopics":{"nodes":[]},"parent":null,"defaultBranchRef":{"name":"main","target":{"history":{"nodes":[]}}}},"rateLimit":{"cost":1,"remaining":4999,"resetAt":"2099-01-01T00:00:00Z"}}}`
+			graphqlBody, err := os.ReadFile(filepath.Join("testdata", "github_graphql", tc.fixture))
+			if err != nil {
+				t.Fatalf("read GraphQL fixture: %v", err)
+			}
 			var graphqlRequests atomic.Int64
 			var mu sync.Mutex
 			var unexpectedPaths []string
@@ -65,7 +80,8 @@ func TestScanJSONOutputValidOver100Repos(t *testing.T) {
 				}
 				graphqlRequests.Add(1)
 				w.Header().Set("Content-Type", "application/json")
-				if _, err := io.WriteString(w, graphqlBody); err != nil {
+				w.WriteHeader(tc.status)
+				if _, err := w.Write(graphqlBody); err != nil {
 					mu.Lock()
 					handlerErrors = append(handlerErrors, err)
 					mu.Unlock()
@@ -88,43 +104,13 @@ func TestScanJSONOutputValidOver100Repos(t *testing.T) {
 				args[i] = fmt.Sprintf("https://github.com/example-org/repo-%03d", i)
 			}
 
-			reader, writer, err := os.Pipe()
-			if err != nil {
-				t.Fatalf("create stdout pipe: %v", err)
-			}
-			previousStdout := os.Stdout
-			os.Stdout = writer
-			t.Cleanup(func() {
-				os.Stdout = previousStdout
-				if err := writer.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
-					t.Errorf("close stdout writer: %v", err)
-				}
-				if err := reader.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
-					t.Errorf("close stdout reader: %v", err)
-				}
-			})
-			type readResult struct {
-				data []byte
-				err  error
-			}
-			readDone := make(chan readResult, 1)
-			go func() {
-				data, err := io.ReadAll(reader)
-				readDone <- readResult{data: data, err: err}
-			}()
-
+			stdout := capturePipe(t, &os.Stdout)
+			stderr := capturePipe(t, &os.Stderr)
 			runErr := runScanDirect(context.Background(), svc, args, ScanOptions{Format: FormatJSON}, scan.FailPolicy{}, scanapp.ActionsConfig{})
-			os.Stdout = previousStdout
-			closeErr := writer.Close()
-			captured := <-readDone
+			stdoutData := stdout.finish(t)
+			stderrData := stderr.finish(t)
 			if runErr != nil {
 				t.Fatalf("run scan: %v", runErr)
-			}
-			if closeErr != nil {
-				t.Fatalf("close stdout writer: %v", closeErr)
-			}
-			if captured.err != nil {
-				t.Fatalf("read stdout: %v", captured.err)
 			}
 
 			mu.Lock()
@@ -137,15 +123,19 @@ func TestScanJSONOutputValidOver100Repos(t *testing.T) {
 			if len(writeErrs) > 0 {
 				t.Errorf("HTTP response write errors: %v", writeErrs)
 			}
-			if got := graphqlRequests.Load(); got < int64(tc.n) {
+			got := graphqlRequests.Load()
+			if tc.wantAllRequests && got < int64(tc.n) {
 				t.Errorf("GraphQL requests = %d, want at least %d", got, tc.n)
+			}
+			if got < 1 {
+				t.Errorf("GraphQL requests = %d, want at least 1", got)
 			}
 
 			var output struct {
 				Packages []json.RawMessage `json:"packages"`
 			}
-			if err := json.Unmarshal(captured.data, &output); err != nil {
-				prefix := captured.data
+			if err := json.Unmarshal(stdoutData, &output); err != nil {
+				prefix := stdoutData
 				if len(prefix) > 200 {
 					prefix = prefix[:200]
 				}
@@ -154,6 +144,62 @@ func TestScanJSONOutputValidOver100Repos(t *testing.T) {
 			if got := len(output.Packages); got != tc.n {
 				t.Errorf("JSON packages = %d, want %d", got, tc.n)
 			}
+			// The completion line on stderr proves the branch under test ran.
+			if !bytes.Contains(stderrData, []byte(tc.wantCompleted)) {
+				t.Errorf("stderr does not contain %q; stderr:\n%s", tc.wantCompleted, stderrData)
+			}
 		})
 	}
+}
+
+// pipeCapture redirects one of the process-wide output files into a pipe and
+// reads it concurrently, so a large output cannot fill the pipe buffer.
+type pipeCapture struct {
+	target   **os.File
+	previous *os.File
+	writer   *os.File
+	done     chan pipeReadResult
+}
+
+type pipeReadResult struct {
+	data []byte
+	err  error
+}
+
+func capturePipe(t *testing.T, target **os.File) *pipeCapture {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("create pipe: %v", err)
+	}
+	c := &pipeCapture{target: target, previous: *target, writer: writer, done: make(chan pipeReadResult, 1)}
+	*target = writer
+	t.Cleanup(func() {
+		*target = c.previous
+		if err := writer.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			t.Errorf("close pipe writer: %v", err)
+		}
+		if err := reader.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			t.Errorf("close pipe reader: %v", err)
+		}
+	})
+	go func() {
+		data, err := io.ReadAll(reader)
+		c.done <- pipeReadResult{data: data, err: err}
+	}()
+	return c
+}
+
+// finish restores the original file and returns everything written to the pipe.
+func (c *pipeCapture) finish(t *testing.T) []byte {
+	t.Helper()
+	*c.target = c.previous
+	if err := c.writer.Close(); err != nil {
+		t.Fatalf("close pipe writer: %v", err)
+	}
+	res := <-c.done
+	if res.err != nil {
+		t.Fatalf("read pipe: %v", res.err)
+	}
+	return res.data
 }
