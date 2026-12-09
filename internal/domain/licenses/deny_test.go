@@ -38,6 +38,14 @@ func TestDenySet_Denies(t *testing.T) {
 		{"Apache-2.0+ does not match plain Apache-2.0", []string{"Apache-2.0"}, "Apache-2.0+", false},
 		{"Apache-2.0+ matches Apache-2.0+ entry", []string{"Apache-2.0+"}, "Apache-2.0+", true},
 		{"empty deny set denies nothing", nil, "GPL-3.0-only", false},
+		{"eCos-2.0 maps to GPL-2.0-or-later", []string{"GPL-2.0-or-later"}, "eCos-2.0", true},
+		{"wxWindows maps to LGPL-2.0-or-later", []string{"LGPL-2.0-or-later"}, "wxWindows", true},
+		{"GPL-3.0-with-GCC-exception maps to GPL-3.0-only", []string{"GPL-3.0-only"}, "GPL-3.0-with-GCC-exception", true},
+		{"lower-case leaf is denied", gplAgpl, "gpl-3.0-only", true},
+		{"alias leaf is denied", gplAgpl, "GNU General Public License v3", true},
+		{"deny entry GPL-3.0+ matches GPL-3.0-or-later", []string{"GPL-3.0+"}, "GPL-3.0-or-later", true},
+		{"nested OR with permissive operand passes", gplAgpl, "MIT OR (GPL-3.0-only OR AGPL-3.0-only)", false},
+		{"nested OR all denied fails", gplAgpl, "GPL-3.0-only OR (AGPL-3.0-only OR GPL-3.0)", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

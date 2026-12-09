@@ -120,6 +120,8 @@ func denyKey(id string, orLater bool) string {
 		orLater = true
 	}
 	if orLater {
+		// Why not match an ID already spelled "-or-later" plus "+": it keys to
+		// "<id>+" and never matches; rare, and it can only fail to deny.
 		base := strings.TrimSuffix(id, "-only")
 		if spdxIDExists(base + "-or-later") {
 			return base + "-or-later"
