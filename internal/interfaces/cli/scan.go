@@ -33,8 +33,21 @@ type WorkflowDetector func(filePath string) (data []byte, ok bool, err error)
 type WorkflowParser func(data []byte) ([]string, map[string][]depparser.SourceLocation, error)
 
 // ErrScanFailPolicy is returned by RunScan when at least one dependency
-// matches the --fail-on policy, signaling the caller to exit with code 1.
-var ErrScanFailPolicy = errors.New("scan: one or more dependencies matched --fail-on policy")
+// matches the --fail-on or --deny-licenses policy, signaling the caller to exit with code 1.
+var ErrScanFailPolicy = errors.New("scan: one or more dependencies matched --fail-on or --deny-licenses policy")
+
+// writeLicenseDeniedNotice writes one line per entry the policy marks
+// license-denied. The default table output shows no licenses, so without this
+// a CI log would fail with no hint which dependency was denied.
+func writeLicenseDeniedNotice(w io.Writer, entries []domainaudit.AuditEntry, policy domainscan.FailPolicy) {
+	for i := range entries {
+		for _, m := range policy.Matches(&entries[i]) {
+			if m == domainscan.FailLicenseDenied { // best-effort stderr notice; write errors ignored
+				_, _ = fmt.Fprintf(w, "%s: %s (%s)\n", domainscan.FailLicenseDenied, entries[i].PURL, entries[i].Analysis.RequestedVersionLicense.Expression)
+			}
+		}
+	}
+}
 
 // ScanOptions contains all scan-specific options parsed from CLI flags.
 type ScanOptions struct {
@@ -45,6 +58,7 @@ type ScanOptions struct {
 
 	Format              string // "detailed", "table", "json", "csv", "sarif" (empty = smart default)
 	FailOnRaw           string // raw --fail-on CSV string
+	DenyLicensesRaw     string // raw --deny-licenses CSV string
 	ShowOnlyRaw         string // raw --show-only CSV string (ok,caution,replace,review)
 	SBOMPath            string // --sbom flag
 	ConfigSampleDefault int    // Config-level default sample size (applied only to PURL/URL list files)
@@ -73,7 +87,11 @@ type ActionsDiscovererFactory func(svc *scanapp.Service) (scanapp.ActionsDiscove
 // DDD Layer: Interfaces (CLI handler, delegates to Application)
 func RunScan(ctx context.Context, cfg *domaincfg.Config, args []string, opts ScanOptions, parsers map[string]depparser.DependencyParser, detectFile FileDetector, detectWorkflow WorkflowDetector, parseWorkflow WorkflowParser, actionsFactory ActionsDiscovererFactory) error {
 	// Parse fail-on policy
-	policy, err := domainscan.ParseFailPolicy(opts.FailOnRaw)
+	var deny []string
+	if strings.TrimSpace(opts.DenyLicensesRaw) != "" {
+		deny = strings.Split(opts.DenyLicensesRaw, ",")
+	}
+	policy, err := domainscan.ParseFailPolicyWithDeny(opts.FailOnRaw, deny)
 	if err != nil {
 		return fmt.Errorf("parse fail policy: %w", err)
 	}
@@ -357,6 +375,8 @@ func finalizeScanOutput(svc *scanapp.Service, result *scanapp.Result, opts ScanO
 			fmt.Fprintf(os.Stderr, "GitHub API: remaining=%d, resets at %s\n", remaining, resetLocal)
 		}
 	}
+
+	writeLicenseDeniedNotice(os.Stderr, result.Entries, opts.renderOptions.Policy)
 
 	if result.HasFailure {
 		return ErrScanFailPolicy

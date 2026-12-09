@@ -36,6 +36,7 @@ func scanFlags() []urfcli.Flag {
 
 		// CI gate
 		&urfcli.StringFlag{Name: "fail-on", Usage: "Comma-separated lifecycle labels or facts (malicious, dormant-release, archived, disabled) that trigger exit 1; any selection also fails on malicious versions, the other facts only when named (" + strings.Join(domainscan.ValidFailLabels(), ",") + ")"},
+		&urfcli.StringFlag{Name: "deny-licenses", Usage: "Comma-separated SPDX license IDs to deny; exits 1 when a dependency version's license expression cannot avoid them (an OR with an allowed choice passes, an AND with a denied ID fails); any value also fails on malicious versions"},
 
 		// File mode options
 		&urfcli.IntFlag{Name: "sample", Usage: "Randomly sample up to N PURLs and N GitHub URLs (file mode only)"},
@@ -252,6 +253,7 @@ func buildScanOptions(cmd *urfcli.Command) (cli.ScanOptions, error) {
 		ToolVersion:      cmd.Root().Version,
 		Format:           cmd.String("format"),
 		FailOnRaw:        cmd.String("fail-on"),
+		DenyLicensesRaw:  cmd.String("deny-licenses"),
 		ShowOnlyRaw:      cmd.String("show-only"),
 		SBOMPath:         cmd.String("sbom"),
 		IncludeActions:   cmd.Bool("include-actions"),
