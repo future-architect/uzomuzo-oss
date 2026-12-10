@@ -30,6 +30,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,6 +40,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/package-url/packageurl-go"
 
 	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
 	"github.com/future-architect/uzomuzo-oss/pkg/uzomuzo"
@@ -393,6 +396,7 @@ func runEvaluate(ctx context.Context, in, out string, chunk int) error {
 		return fmt.Errorf("open %s: %w", out, err)
 	}
 	defer f.Close()
+	sink := installCapture(os.Stderr)
 	ev := uzomuzo.NewEvaluator("")
 	enc := json.NewEncoder(f)
 	failedBatches := 0
@@ -423,6 +427,9 @@ func runEvaluate(ctx context.Context, in, out string, chunk int) error {
 					rec.Error = a.Error.Error()
 				}
 			}
+			if event := sink.take(r.purl); event != "" && rec.Error == "" {
+				rec.Error = "license tier failed: " + event
+			}
 			if err := enc.Encode(rec); err != nil {
 				return fmt.Errorf("write record: %w", err)
 			}
@@ -433,6 +440,99 @@ func runEvaluate(ctx context.Context, in, out string, chunk int) error {
 		return fmt.Errorf("%d batch(es) failed; rerun the same command to retry them", failedBatches)
 	}
 	return nil
+}
+
+// tierFailureEvents are the log events the evaluator emits, without setting
+// Analysis.Error, when the Maven POM or ClearlyDefined.io license tier fails
+// to fetch. Capturing them lets run mark the record for a retry instead of
+// counting a failed lookup as a miss.
+var tierFailureEvents = map[string]bool{
+	"license_manifest_fetch_failed":       true,
+	"license_manifest_rate_limited":       true,
+	"license_clearlydefined_fetch_failed": true,
+	"license_clearlydefined_rate_limited": true,
+}
+
+// tierFailureSink records tier failures by coordinate key (see coordKey).
+type tierFailureSink struct {
+	mu   sync.Mutex
+	hits map[string]string
+}
+
+func (s *tierFailureSink) add(key, event string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hits == nil {
+		s.hits = map[string]string{}
+	}
+	s.hits[key] = event
+}
+
+// take returns and forgets the failure event recorded for purl, if any.
+func (s *tierFailureSink) take(purl string) string {
+	p, err := packageurl.FromString(purl)
+	if err != nil {
+		return ""
+	}
+	key := coordKey(p.Type, p.Namespace, p.Name, p.Version)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	event := s.hits[key]
+	delete(s.hits, key)
+	return event
+}
+
+func coordKey(ecosystem, namespace, name, version string) string {
+	return strings.ToLower(ecosystem + "/" + namespace + "/" + name + "@" + version)
+}
+
+// installCapture makes a captureHandler the default slog handler, writing
+// records to w, and returns the sink it fills.
+//
+// The handler must not wrap the handler slog.Default() returns before the
+// first SetDefault: that handler writes through the log package, which
+// SetDefault routes back into the new handler, so the first record locks the
+// log package's mutex twice and the process hangs.
+func installCapture(w io.Writer) *tierFailureSink {
+	sink := &tierFailureSink{}
+	slog.SetDefault(slog.New(captureHandler{sink: sink, next: slog.NewTextHandler(w, nil)}))
+	return sink
+}
+
+// captureHandler passes every log record on and copies tier failures into sink.
+type captureHandler struct {
+	sink *tierFailureSink
+	next slog.Handler
+}
+
+func (h captureHandler) Enabled(ctx context.Context, l slog.Level) bool {
+	return l >= slog.LevelWarn || h.next.Enabled(ctx, l)
+}
+
+func (h captureHandler) Handle(ctx context.Context, r slog.Record) error {
+	if tierFailureEvents[r.Message] {
+		attrs := map[string]string{}
+		r.Attrs(func(a slog.Attr) bool {
+			attrs[a.Key] = a.Value.String()
+			return true
+		})
+		h.sink.add(coordKey(attrs["ecosystem"], attrs["namespace"], attrs["name"], attrs["version"]), r.Message)
+	}
+	if !h.next.Enabled(ctx, r.Level) {
+		return nil
+	}
+	if err := h.next.Handle(ctx, r); err != nil {
+		return fmt.Errorf("log: %w", err)
+	}
+	return nil
+}
+
+func (h captureHandler) WithAttrs(as []slog.Attr) slog.Handler {
+	return captureHandler{sink: h.sink, next: h.next.WithAttrs(as)}
+}
+
+func (h captureHandler) WithGroup(name string) slog.Handler {
+	return captureHandler{sink: h.sink, next: h.next.WithGroup(name)}
 }
 
 // checkSameSample rejects a results file that holds PURLs, or strata, the

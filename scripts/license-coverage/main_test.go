@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOutcomeAndSource(t *testing.T) {
@@ -118,5 +122,63 @@ func TestReadSampleRejectsExtraColumn(t *testing.T) {
 	}
 	if _, err := readSample(path); err == nil {
 		t.Error("readSample accepted a 3-column row")
+	}
+}
+
+// TestInstallCaptureDoesNotHang installs the capture as the process default,
+// as run does, and logs through slog and the log package. Wrapping the
+// pre-SetDefault handler deadlocked on the first record.
+func TestInstallCaptureDoesNotHang(t *testing.T) {
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	var buf bytes.Buffer
+	sink := installCapture(&buf)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		slog.Warn("license_manifest_fetch_failed", "ecosystem", "maven", "namespace", "org.example", "name", "lib", "version", "1.0")
+		log.Print("plain log line")
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("logging through the installed capture did not return")
+	}
+	if got := sink.take("pkg:maven/org.example/lib@1.0"); got != "license_manifest_fetch_failed" {
+		t.Errorf("take = %q, want license_manifest_fetch_failed", got)
+	}
+	for _, want := range []string{"license_manifest_fetch_failed", "plain log line"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("log output lacks %q: %s", want, buf.String())
+		}
+	}
+}
+
+func TestCaptureHandlerRecordsTierFailures(t *testing.T) {
+	sink := &tierFailureSink{}
+	logger := slog.New(captureHandler{sink: sink, next: slog.DiscardHandler})
+	logger.Warn("license_manifest_fetch_failed", "ecosystem", "maven", "namespace", "org.Example", "name", "lib", "version", "1.0", "error", "timeout")
+	logger.Warn("license_clearlydefined_rate_limited", "ecosystem", "pypi", "namespace", "", "name", "Requests", "version", "2.0")
+	logger.Warn("some_other_event", "ecosystem", "nuget", "namespace", "", "name", "Foo", "version", "3.0")
+
+	tests := []struct {
+		purl string
+		want string
+	}{
+		{"pkg:maven/org.example/lib@1.0", "license_manifest_fetch_failed"},
+		{"pkg:pypi/requests@2.0", "license_clearlydefined_rate_limited"},
+		{"pkg:nuget/Foo@3.0", ""},
+		{"pkg:maven/org.example/lib@2.0", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.purl, func(t *testing.T) {
+			if got := sink.take(tt.purl); got != tt.want {
+				t.Errorf("take(%s) = %q, want %q", tt.purl, got, tt.want)
+			}
+		})
+	}
+	if got := sink.take("pkg:maven/org.example/lib@1.0"); got != "" {
+		t.Errorf("second take = %q, want empty (take forgets the event)", got)
 	}
 }
