@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Masterminds/semver/v3"
@@ -33,6 +34,12 @@ func FuzzAffects(f *testing.F) {
 		if !affects(nil, v) {
 			t.Fatalf("affects(nil, %q) = false, want true", version)
 		}
+		if !affects([]string{r}, nil) {
+			t.Fatalf("affects(%q, nil version) = false, want true", r)
+		}
+		if strings.Contains(r, "~>") && !affects([]string{r}, v) {
+			t.Fatalf("affects(%q, %q) = false, want true for a ~> range", r, version)
+		}
 	})
 }
 
@@ -57,7 +64,13 @@ func FuzzPackageResponse(f *testing.F) {
 		c := NewClient()
 		c.SetBaseURL(srv.URL)
 		ctx := context.Background()
-		_, _ = c.GetRepoURL(ctx, "pkg")
+		if u, _ := c.GetRepoURL(ctx, "pkg"); u != "" {
+			rest, ok := strings.CutPrefix(u, "https://github.com/")
+			parts := strings.Split(rest, "/")
+			if !ok || len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+				t.Fatalf("GetRepoURL = %q, want https://github.com/<owner>/<repo>", u)
+			}
+		}
 		_, _ = c.GetRetirement(ctx, "pkg", "1.0.0")
 		_, _, _ = c.GetStableAdvisories(ctx, "pkg")
 	})

@@ -252,7 +252,8 @@ func githubRepoURL(link string) string {
 		return ""
 	}
 	switch strings.ToLower(owner) {
-	case "sponsors", "orgs", "users", "apps", "marketplace", "topics", "features", "collections":
+	case "sponsors", "orgs", "users", "apps", "marketplace", "topics", "features", "collections",
+		"advisories", "settings", "about", "enterprise", "login":
 		return ""
 	}
 	return "https://github.com/" + owner + "/" + repo

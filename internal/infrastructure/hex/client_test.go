@@ -50,6 +50,7 @@ func TestGetRepoURL_LabelChoice(t *testing.T) {
 		{"only a sponsor link", `{"Sponsor":"https://github.com/sponsors/essen"}`, ""},
 		{"only a GitHub user page", `{"Author":"https://github.com/users/essen/projects"}`, ""},
 		{"only a marketplace page", `{"CI":"https://github.com/marketplace/actions/setup-beam"}`, ""},
+		{"GitHub page owner in mixed case", `{"Sponsor":"https://github.com/Sponsors/essen"}`, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -67,6 +68,22 @@ func TestGetRepoURL_LabelChoice(t *testing.T) {
 				t.Errorf("GetRepoURL = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestGithubRepoURL_RejectsGitHubPages pins every GitHub site path that
+// githubRepoURL refuses to take as an owner.
+func TestGithubRepoURL_RejectsGitHubPages(t *testing.T) {
+	for _, owner := range []string{"sponsors", "orgs", "users", "apps", "marketplace", "topics", "features", "collections",
+		"advisories", "settings", "about", "enterprise", "login"} {
+		t.Run(owner, func(t *testing.T) {
+			if got := githubRepoURL("https://github.com/" + owner + "/x"); got != "" {
+				t.Errorf("githubRepoURL(%q) = %q, want empty", owner, got)
+			}
+		})
+	}
+	if got := githubRepoURL("https://github.com/elixir-plug/plug/tree/main"); got != "https://github.com/elixir-plug/plug" {
+		t.Errorf("githubRepoURL(repo tree link) = %q", got)
 	}
 }
 
