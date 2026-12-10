@@ -310,7 +310,7 @@ uzomuzo scan --file go.mod --format sarif > uzomuzo.sarif  # SARIF for code scan
 **Smart default:** `detailed` for ≤3 inputs, `table` for bulk.
 
 `--format sarif` writes a SARIF 2.1.0 report. It includes non-ok findings and any
-entries selected by `--fail-on`, with `--show-only` applied to the results.
+entries selected by `--fail-on` or `--deny-licenses`, with `--show-only` applied to the results.
 Policy matches have level `error`; other `replace` findings have level `warning`,
 and `caution` or `review` findings have level `note`. Output is written before
 the policy exit code is returned.
@@ -436,7 +436,8 @@ replace,pkg:npm/request@2.88.2,EOL-Confirmed,Ungraded,,,4,MEDIUM,6.5,1,3,MEDIUM,
 
 ## CI Gating with `--fail-on`
 
-Exit with code 1 when any dependency matches the specified lifecycle labels:
+Exit with code 1 when any dependency matches the specified lifecycle labels or
+facts (for licenses, see [`--deny-licenses`](#denied-licenses---deny-licenses)):
 
 ```bash
 # Fail on confirmed EOL packages
@@ -480,7 +481,7 @@ lines (other major versions, or other minor versions below 1.0) within a day: th
 when CI should stop for a human to look, rather than only for a confirmed
 end-of-life.
 
-Without `--fail-on`, exit code is always 0 regardless of scan results.
+Without `--fail-on` or `--deny-licenses`, exit code is always 0 regardless of scan results.
 
 <details>
 <summary><strong>Example: <code>--fail-on</code> exit code behavior</strong></summary>
@@ -534,6 +535,47 @@ STATUS     PURL                    LIFECYCLE      BUILD
 `--fail-on` works with all output formats (`detailed`, `table`, `json`, `csv`, `sarif`). Output is produced normally before the exit code is set.
 
 </details>
+
+### Denied licenses (`--deny-licenses`)
+
+`--deny-licenses` takes a comma-separated list of SPDX license IDs and exits
+with code 1 when a dependency version's license is on it:
+
+```bash
+./uzomuzo scan --sbom bom.json \
+  --deny-licenses GPL-2.0-only,GPL-2.0-or-later,GPL-3.0-only,GPL-3.0-or-later,AGPL-3.0-only,AGPL-3.0-or-later
+```
+
+- The license checked is the version license (`version_license` in JSON), not
+  the project license.
+- An `OR` expression fails only when every choice is denied
+  (`MIT OR GPL-3.0-only` passes). An `AND` expression fails when any part is
+  denied.
+- IDs match exactly, with no family matching: `GPL-3.0-only` does not deny
+  `GPL-3.0-or-later` or `LGPL-3.0-only`. Old IDs count as the current ones
+  (`GPL-3.0` as `GPL-3.0-only`, `GPL-3.0+` as `GPL-3.0-or-later`), and
+  `X WITH <exception>` counts as `X`.
+- A license that is empty, `NOASSERTION`, `LicenseRef-*`, or a name that cannot
+  be mapped to an SPDX ID never fails the gate, so
+  `GPL-3.0-only OR LicenseRef-Commercial` passes. The gate fails only on
+  licenses it can name.
+- Each entry must be one SPDX ID (optionally with `+`). A compound expression,
+  a `WITH` clause, `NOASSERTION`, `NONE` or an unknown name stops the scan
+  with an error naming the entry.
+- Any non-empty list also fails on malicious versions, like `--fail-on`. The
+  two flags can be combined; the scan fails when either matches.
+  `license-denied` is not a `--fail-on` value.
+
+Table, JSON and CSV output are unchanged. SARIF lists a denied dependency at
+level `error` like any policy match, but under its lifecycle rule, since there
+is no license rule. For each denied dependency, one line goes to stderr; the
+text in parentheses is the expression as the dependency reports it:
+
+```text
+license-denied: pkg:pypi/pymupdf@1.24.10 (AGPL-3.0)
+```
+
+See [ADR-0039](adr/0039-license-deny-gate.md) for the rules and their limits.
 
 ## Young-release notice
 
