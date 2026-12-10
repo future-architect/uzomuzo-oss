@@ -6,7 +6,6 @@ import (
 	"context"
 	"os"
 	"reflect"
-	"strings"
 
 	"github.com/future-architect/uzomuzo-oss/internal/application"
 	"github.com/future-architect/uzomuzo-oss/internal/domain/config"
@@ -66,7 +65,8 @@ func NewEvaluator(githubToken string, opts ...Option) *Evaluator {
 	// Create config with defaults and override GitHub token
 	cfg := config.NewConfigWithDefaults()
 	cfg.GitHub.Token = githubToken
-	cfg.Hex.APIKey = strings.TrimSpace(os.Getenv("HEX_API_KEY"))
+	// No config loader runs here, so the key is read directly, as GITHUB_TOKEN is.
+	cfg.Hex.APIKey = os.Getenv("HEX_API_KEY")
 
 	service := application.NewAnalysisServiceFromConfig(cfg, opts...)
 	return &Evaluator{service: service}

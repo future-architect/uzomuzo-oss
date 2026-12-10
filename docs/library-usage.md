@@ -34,7 +34,8 @@ import (
 func main() {
   ctx := context.Background()
 
-  // Create full evaluator (GitHub token strongly recommended for commit-based assessment precision)
+  // Create full evaluator (GitHub token strongly recommended for commit-based assessment precision).
+  // An optional hex.pm API key is read from HEX_API_KEY for a higher hex.pm rate limit.
   client := uzomuzo.NewEvaluator(os.Getenv("GITHUB_TOKEN"))
 
   // Full evaluation (includes lifecycle heuristics + EOL / successor integration)
