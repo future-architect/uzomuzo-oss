@@ -240,14 +240,19 @@ func isRepoLabel(label string) bool {
 
 // githubRepoURL trims a GitHub link to https://github.com/<owner>/<repo>.
 // A link such as .../blob/main/CHANGELOG.md still names its repository, but
-// https://github.com/sponsors/<user> does not, so it is rejected.
+// GitHub's own pages (https://github.com/sponsors/<user>, /orgs/<org>, ...)
+// do not, so they are rejected.
 func githubRepoURL(link string) string {
 	norm := common.NormalizeRepositoryURL(link)
 	if norm == "" || !common.IsValidGitHubURL(norm) {
 		return ""
 	}
 	owner, repo, err := common.ExtractGitHubOwnerRepo(norm)
-	if err != nil || strings.EqualFold(owner, "sponsors") || strings.EqualFold(owner, "orgs") {
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(owner) {
+	case "sponsors", "orgs", "users", "apps", "marketplace", "topics", "features", "collections":
 		return ""
 	}
 	return "https://github.com/" + owner + "/" + repo

@@ -48,6 +48,8 @@ func TestGetRepoURL_LabelChoice(t *testing.T) {
 		{"changelog blob link sorts before GitHub", `{"Changelog":"https://github.com/other/fork/blob/main/CHANGELOG.md","GitHub":"https://github.com/elixir-plug/plug"}`, "https://github.com/elixir-plug/plug"},
 		{"only a blob link, trimmed to owner/repo", `{"Changelog":"https://github.com/elixir-plug/plug/blob/main/CHANGELOG.md"}`, "https://github.com/elixir-plug/plug"},
 		{"only a sponsor link", `{"Sponsor":"https://github.com/sponsors/essen"}`, ""},
+		{"only a GitHub user page", `{"Author":"https://github.com/users/essen/projects"}`, ""},
+		{"only a marketplace page", `{"CI":"https://github.com/marketplace/actions/setup-beam"}`, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
