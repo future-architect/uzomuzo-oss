@@ -9,7 +9,6 @@ import (
 )
 
 func TestFetch_APIKeyHeaderAndRetryAfter(t *testing.T) {
-	t.Setenv("HEX_API_KEY", "secret")
 	var calls int32
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -24,6 +23,7 @@ func TestFetch_APIKeyHeaderAndRetryAfter(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient()
+	c.SetAPIKey("secret")
 	c.SetBaseURL(srv.URL)
 	got, err := c.GetRepoURL(context.Background(), "pkg")
 	if err != nil || got == "" {

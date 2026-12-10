@@ -198,6 +198,7 @@ func NewAnalysisServiceFromConfig(cfg *config.Config, opts ...Option) *AnalysisS
 	rgClient := rubygems.NewClient()
 	pkgClient := packagist.NewClient()
 	hxClient := hex.NewClient()
+	hxClient.SetAPIKey(cfg.Hex.APIKey)
 	pyClient := pypi.NewClient()
 	mvClient := maven.NewClient()
 	if u := strings.TrimSpace(cfg.Maven.BaseURL); u != "" {

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -66,8 +65,7 @@ type Client struct {
 	cache   map[string]cacheEntry
 }
 
-// NewClient creates a Hex client with a 3 second per-attempt timeout.
-// HEX_API_KEY (optional) is sent as the Authorization header for a higher rate limit.
+// NewClient creates an anonymous Hex client with a 3 second per-attempt timeout.
 // 429 responses wait for Retry-After (up to 60s) before retrying; hex.pm limits per minute,
 // so the shared 2s registry cap would exhaust retries.
 func NewClient() *Client {
@@ -76,11 +74,14 @@ func NewClient() *Client {
 	rc.MaxBackoff = 60 * time.Second
 	return &Client{
 		baseURL: "https://hex.pm",
-		apiKey:  strings.TrimSpace(os.Getenv("HEX_API_KEY")),
 		http:    httpclient.NewClient(&http.Client{Timeout: 3 * time.Second}, rc),
 		cache:   make(map[string]cacheEntry),
 	}
 }
+
+// SetAPIKey sets the hex.pm API key sent as the Authorization header for a
+// higher rate limit. An empty key keeps anonymous access.
+func (c *Client) SetAPIKey(key string) { c.apiKey = strings.TrimSpace(key) }
 
 // SetBaseURL overrides the API base URL (for testing).
 func (c *Client) SetBaseURL(u string) { c.baseURL = u }
