@@ -28,12 +28,15 @@ type Retirement struct {
 }
 
 // SecurityAdvisory is one entry of hex.pm's security_advisories, which hex.pm
-// mirrors from OSV. CVSSScore is a CVSS v4.0 base score; zero means none.
+// mirrors from OSV. CVSSScore is the score of CVSSVector, whose prefix says the
+// CVSS version ("CVSS:3.1/..." or "CVSS:4.0/..."); both are nil when the
+// advisory carries no score.
 type SecurityAdvisory struct {
 	ID          string   `json:"id"`
 	Aliases     []string `json:"aliases"`
 	Summary     string   `json:"summary"`
-	CVSSScore   float64  `json:"cvss_score"`
+	CVSSScore   *float64 `json:"cvss_score"`
+	CVSSVector  string   `json:"cvss_vector"`
 	WithdrawnAt *string  `json:"withdrawn_at"`
 	// Affected lists OR'd version ranges such as "< 1.2.0" or ">= 1.0.0 and < 1.2.0".
 	Affected []string `json:"affected"`

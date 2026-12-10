@@ -19,8 +19,8 @@ import (
 // release 1.5.0 is affected by one vulnerability listed under two aliased IDs,
 // and not by a second one fixed in 1.4.0.
 const hexPlugBody = `{"latest_stable_version":"1.5.0","security_advisories":[
-	{"id":"EEF-CVE-2026-1","aliases":["CVE-2026-1","GHSA-aaaa-bbbb-cccc"],"summary":"eef","cvss_score":8.2,"affected":[">= 1.0.0 and < 2.0.0"]},
-	{"id":"GHSA-aaaa-bbbb-cccc","aliases":["CVE-2026-1","EEF-CVE-2026-1"],"summary":"Header injection","cvss_score":8.2,"affected":[">= 1.0.0 and < 2.0.0"]},
+	{"id":"EEF-CVE-2026-1","aliases":["CVE-2026-1","GHSA-aaaa-bbbb-cccc"],"summary":"eef","cvss_score":8.2,"cvss_vector":"CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N","affected":[">= 1.0.0 and < 2.0.0"]},
+	{"id":"GHSA-aaaa-bbbb-cccc","aliases":["CVE-2026-1","EEF-CVE-2026-1"],"summary":"Header injection","cvss_score":8.2,"cvss_vector":"CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N","affected":[">= 1.0.0 and < 2.0.0"]},
 	{"id":"GHSA-fixd-fixd-fixd","aliases":["CVE-2026-2"],"cvss_score":9.8,"affected":["< 1.4.0"]}]}`
 
 // hexHandler answers GET /api/packages/plug with hexPlugBody and 404s the rest.
@@ -58,7 +58,7 @@ func TestEnrichHexAdvisories(t *testing.T) {
 			name: "affected latest stable", purl: "pkg:hex/plug@1.2.0", ecosystem: "hex",
 			want: &domain.VersionDetail{Version: "1.5.0", Advisories: []domain.Advisory{{
 				ID: "GHSA-aaaa-bbbb-cccc", Source: "GHSA", URL: "https://github.com/advisories/GHSA-aaaa-bbbb-cccc",
-				Title: "Header injection", CVSS3Score: 8.2, Severity: "HIGH",
+				Title: "Header injection", CVSS4Score: 8.2, CVSS4Known: true, Severity: "HIGH",
 			}}},
 		},
 		{name: "unknown package", purl: "pkg:hex/missing", ecosystem: "hex"},
@@ -196,7 +196,35 @@ func TestAnalyzeFromPURLs_PopulatesHexAdvisories(t *testing.T) {
 	if vd == nil || len(vd.Advisories) != 1 {
 		t.Fatalf("expected one advisory on the latest version, got %+v", vd)
 	}
-	if adv := vd.Advisories[0]; adv.CVSS3Score != 8.2 || adv.Severity != "HIGH" {
+	if adv := vd.Advisories[0]; adv.CVSS3Score != 0 || adv.CVSS4Score != 8.2 || !adv.CVSS4Known || adv.Severity != "HIGH" {
 		t.Fatalf("hex.pm score lost: %+v", adv)
+	}
+}
+
+func TestHexAdvisory_ScoreByVectorVersion(t *testing.T) {
+	t.Parallel()
+	f := func(v float64) *float64 { return &v }
+	tests := []struct {
+		name       string
+		in         hex.SecurityAdvisory
+		wantV3     float64
+		wantV4     float64
+		wantV4Know bool
+		wantSev    string
+	}{
+		{"v4 vector", hex.SecurityAdvisory{ID: "EEF-CVE-2026-1", CVSSScore: f(9.1), CVSSVector: "CVSS:4.0/AV:N"}, 0, 9.1, true, "CRITICAL"},
+		{"v3.1 vector", hex.SecurityAdvisory{ID: "GHSA-p8f7-22gq-m7j9", CVSSScore: f(7.5), CVSSVector: "CVSS:3.1/AV:N"}, 7.5, 0, false, "HIGH"},
+		{"v4 zero is a known NONE", hex.SecurityAdvisory{ID: "EEF-CVE-2026-2", CVSSScore: f(0), CVSSVector: "CVSS:4.0/AV:N"}, 0, 0, true, "NONE"},
+		{"no score", hex.SecurityAdvisory{ID: "GHSA-j3gg-r6gp-95q2"}, 0, 0, false, ""},
+		{"score without a vector stays unknown", hex.SecurityAdvisory{ID: "EEF-CVE-2026-3", CVSSScore: f(5.0)}, 0, 0, false, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := hexAdvisory(tt.in)
+			if got.CVSS3Score != tt.wantV3 || got.CVSS4Score != tt.wantV4 || got.CVSS4Known != tt.wantV4Know || got.Severity != tt.wantSev {
+				t.Errorf("hexAdvisory = v3 %v, v4 %v (known %v), severity %q; want v3 %v, v4 %v (known %v), severity %q",
+					got.CVSS3Score, got.CVSS4Score, got.CVSS4Known, got.Severity, tt.wantV3, tt.wantV4, tt.wantV4Know, tt.wantSev)
+			}
+		})
 	}
 }
