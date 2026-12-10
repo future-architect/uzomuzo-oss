@@ -1,4 +1,4 @@
-# ADR-0035: Support Hex through the hex.pm API
+# ADR-0039: Support Hex through the hex.pm API
 
 Date: 2026-11-12
 Status: Accepted
