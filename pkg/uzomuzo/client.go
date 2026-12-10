@@ -107,7 +107,7 @@ func isNilService(service EvaluationService) bool {
 
 // EvaluatePURLs performs full evaluation for multiple PURLs.
 // Each PURL should follow the Package URL specification (https://github.com/package-url/purl-spec).
-// Supported ecosystems: npm, pypi, maven, cargo, golang, gem, nuget.
+// Supported ecosystems: npm, pypi, maven, cargo, golang, gem, nuget, composer, hex.
 func (e *Evaluator) EvaluatePURLs(ctx context.Context, purls []string) (map[string]*Analysis, error) {
 	return e.service.ProcessBatchPURLs(ctx, purls)
 }
