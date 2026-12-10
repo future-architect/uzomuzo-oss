@@ -179,6 +179,12 @@ func (p FailPolicy) IsEmpty() bool {
 	return len(p.triggers) == 0 && !p.malicious && !p.dormant && !p.archived && !p.disabled && p.deny.IsEmpty()
 }
 
+// DeniesLicenses reports whether a non-empty --deny-licenses list is set.
+// See ADR-0039.
+func (p FailPolicy) DeniesLicenses() bool {
+	return !p.deny.IsEmpty()
+}
+
 // NeedsRepositoryState reports whether the policy selects archived or disabled,
 // which can only be decided from repository state read with a GitHub token.
 // Without one, IsDisabled is never set and IsArchived only through Scorecard,

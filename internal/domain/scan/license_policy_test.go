@@ -38,6 +38,14 @@ func TestFailPolicyLicenseDenied_Matches(t *testing.T) {
 		},
 		{name: "fail-on stalled with deny still denies license", raw: "stalled", deny: []string{"GPL-3.0-only"}, entry: licenseEntry("GPL-3.0-only"), want: []Trigger{FailLicenseDenied}},
 		{name: "no deny list never matches license-denied", entry: licenseEntry("GPL-3.0-only"), want: nil},
+		{
+			name: "denied project license with empty version license is not matched",
+			deny: []string{"AGPL-3.0-only"},
+			entry: &audit.AuditEntry{Analysis: &analysis.Analysis{
+				ProjectLicense: analysis.ResolvedLicense{Expression: "AGPL-3.0"},
+			}},
+			want: nil,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -73,22 +81,28 @@ func TestFailPolicyLicenseDenied_FailOnStalledCombined(t *testing.T) {
 
 func TestParseFailPolicyWithDeny_IsEmpty(t *testing.T) {
 	tests := []struct {
-		name string
-		deny []string
-		want bool
+		name        string
+		raw         string
+		deny        []string
+		want        bool
+		wantDenyLic bool
 	}{
-		{name: "nil deny", deny: nil, want: true},
-		{name: "blank items only", deny: []string{" ", ""}, want: true},
-		{name: "one denied id", deny: []string{"GPL-3.0-only"}, want: false},
+		{name: "nil deny", deny: nil, want: true, wantDenyLic: false},
+		{name: "blank items only", deny: []string{" ", ""}, want: true, wantDenyLic: false},
+		{name: "one denied id", deny: []string{"GPL-3.0-only"}, want: false, wantDenyLic: true},
+		{name: "fail-on without deny", raw: "stalled", deny: nil, want: false, wantDenyLic: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p, err := ParseFailPolicyWithDeny("", tt.deny)
+			p, err := ParseFailPolicyWithDeny(tt.raw, tt.deny)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got := p.IsEmpty(); got != tt.want {
 				t.Errorf("IsEmpty = %v, want %v", got, tt.want)
+			}
+			if got := p.DeniesLicenses(); got != tt.wantDenyLic {
+				t.Errorf("DeniesLicenses = %v, want %v", got, tt.wantDenyLic)
 			}
 		})
 	}
