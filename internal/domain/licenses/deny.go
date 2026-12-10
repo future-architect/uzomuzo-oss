@@ -14,8 +14,9 @@ type DenySet struct {
 
 // NewDenySet builds a DenySet from SPDX IDs. Each entry is parsed like an
 // expression leaf, so "+" and deprecated names are handled the same way as in
-// Denies. Blank entries are skipped. An entry that is a compound expression,
-// has a WITH clause, is NOASSERTION/NONE, or is not an SPDX ID returns an error.
+// Denies. Blank entries are skipped. An entry that is anything other than one
+// SPDX ID (optionally with "+") returns an error naming it: an expression, a
+// WITH clause, parentheses, extra words, NOASSERTION/NONE, or a non-SPDX name.
 func NewDenySet(ids []string) (DenySet, error) {
 	var d DenySet
 	for _, raw := range ids {
@@ -23,16 +24,16 @@ func NewDenySet(ids []string) (DenySet, error) {
 		if entry == "" {
 			continue
 		}
-		root := ParseExpression(entry).Root
-		if root == nil || root.License == nil {
-			return DenySet{}, fmt.Errorf("invalid deny license %q: must be a single SPDX license ID, not an expression", entry)
+		// Why not rely on ParseExpression alone: it recovers from malformed
+		// input, so "GPL-3.0-only OR" or "(MIT) (GPL-3.0-only)" would parse to
+		// a single leaf and silently drop the rest of the entry.
+		toks := lex(entry)
+		if len(toks) != 1 || toks[0].kind != tokIdent {
+			return DenySet{}, fmt.Errorf("%q must be a single SPDX license ID, not an expression", entry)
 		}
-		leaf := root.License
-		if leaf.Exception != "" {
-			return DenySet{}, fmt.Errorf("invalid deny license %q: WITH exception %q is not supported, list the base license ID instead", entry, leaf.Exception)
-		}
+		leaf := makeLeaf(toks[0].text).License
 		if leaf.Identifier == "" {
-			return DenySet{}, fmt.Errorf("invalid deny license %q: not a recognized SPDX license ID", entry)
+			return DenySet{}, fmt.Errorf("%q is not an SPDX license ID (license family names are not supported; list exact IDs such as GPL-3.0-only)", entry)
 		}
 		if d.keys == nil {
 			d.keys = make(map[string]struct{}, len(ids))
@@ -120,9 +121,7 @@ func denyKey(id string, orLater bool) string {
 		orLater = true
 	}
 	if orLater {
-		// Why not match an ID already spelled "-or-later" plus "+": it keys to
-		// "<id>+" and never matches; rare, and it can only fail to deny.
-		base := strings.TrimSuffix(id, "-only")
+		base := strings.TrimSuffix(strings.TrimSuffix(id, "-only"), "-or-later")
 		if spdxIDExists(base + "-or-later") {
 			return base + "-or-later"
 		}

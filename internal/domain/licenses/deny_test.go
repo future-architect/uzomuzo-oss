@@ -46,6 +46,11 @@ func TestDenySet_Denies(t *testing.T) {
 		{"deny entry GPL-3.0+ matches GPL-3.0-or-later", []string{"GPL-3.0+"}, "GPL-3.0-or-later", true},
 		{"nested OR with permissive operand passes", gplAgpl, "MIT OR (GPL-3.0-only OR AGPL-3.0-only)", false},
 		{"nested OR all denied fails", gplAgpl, "GPL-3.0-only OR (AGPL-3.0-only OR GPL-3.0)", true},
+		{"dep -or-later+ keys as -or-later", []string{"GPL-3.0-or-later"}, "GPL-3.0-or-later+", true},
+		{"dep -only+ keys as -or-later", []string{"GPL-3.0-or-later"}, "GPL-3.0-only+", true},
+		{"deny entry -or-later+ matches -or-later", []string{"GPL-3.0-or-later+"}, "GPL-3.0-or-later", true},
+		{"deny entry -or-later+ does not match -only", []string{"GPL-3.0-or-later+"}, "GPL-3.0-only", false},
+		{"NOASSERTION choice in OR is not denied", gplAgpl, "GPL-3.0-only OR NOASSERTION", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -67,10 +72,20 @@ func TestDenySet_NewDenySetErrors(t *testing.T) {
 		wantErr bool
 		wantSub string
 	}{
-		{"compound expression", []string{"MIT OR GPL-3.0-only"}, true, "MIT OR GPL-3.0-only"},
-		{"WITH clause", []string{"GPL-2.0-only WITH Classpath-exception-2.0"}, true, "Classpath-exception-2.0"},
-		{"NOASSERTION", []string{"NOASSERTION"}, true, "NOASSERTION"},
-		{"not an SPDX id", []string{"not a license"}, true, "not a license"},
+		{"compound expression", []string{"MIT OR GPL-3.0-only"}, true, `"MIT OR GPL-3.0-only" must be a single SPDX license ID`},
+		{"WITH clause", []string{"GPL-2.0-only WITH Classpath-exception-2.0"}, true, `"GPL-2.0-only WITH Classpath-exception-2.0" must be a single SPDX license ID`},
+		{"NOASSERTION", []string{"NOASSERTION"}, true, `"NOASSERTION" is not an SPDX license ID`},
+		{"not an SPDX id", []string{"not a license"}, true, `"not a license" is not an SPDX license ID`},
+		{"family name gets a hint", []string{"GPL"}, true, `"GPL" is not an SPDX license ID (license family names are not supported; list exact IDs such as GPL-3.0-only)`},
+		{"two parenthesized IDs", []string{"(MIT) (GPL-3.0-only)"}, true, `"(MIT) (GPL-3.0-only)" must be a single SPDX license ID`},
+		{"parenthesized single ID", []string{"(MIT)"}, true, `"(MIT)" must be a single SPDX license ID`},
+		{"trailing OR", []string{"GPL-3.0-only OR"}, true, `"GPL-3.0-only OR" must be a single SPDX license ID`},
+		{"trailing WITH", []string{"GPL-3.0-only WITH"}, true, `"GPL-3.0-only WITH" must be a single SPDX license ID`},
+		{"trailing parenthesized comment", []string{"GPL-3.0-only (comment)"}, true, `"GPL-3.0-only (comment)" must be a single SPDX license ID`},
+		{"stray closing paren", []string{"GPL-3.0-only) MIT"}, true, `"GPL-3.0-only) MIT" must be a single SPDX license ID`},
+		{"two IDs separated by space", []string{"GPL-3.0-only MIT"}, true, `"GPL-3.0-only MIT" is not an SPDX license ID`},
+		{"bad entry named after a good one", []string{"MIT", "GPL-3.0-only OR"}, true, `"GPL-3.0-only OR"`},
+		{"or-later suffix accepted", []string{"GPL-3.0+"}, false, ""},
 		{"empty items skipped", []string{"GPL-3.0-only", ""}, false, ""},
 		{"whitespace items skipped", []string{" ", "GPL-3.0-only"}, false, ""},
 	}

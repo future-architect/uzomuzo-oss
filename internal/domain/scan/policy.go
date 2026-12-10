@@ -113,7 +113,7 @@ func ParseFailPolicy(raw string) (FailPolicy, error) {
 func ParseFailPolicyWithDeny(raw string, deny []string) (FailPolicy, error) {
 	denySet, err := licenses.NewDenySet(deny)
 	if err != nil {
-		return FailPolicy{}, fmt.Errorf("invalid --deny-licenses: %w", err)
+		return FailPolicy{}, fmt.Errorf("--deny-licenses: %w", err)
 	}
 	p, err := parseFailOn(raw)
 	if err != nil {
