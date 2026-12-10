@@ -41,10 +41,14 @@ least one dependency is denied. The check runs in `FailPolicy`
 `version_license` that JSON output shows (`RequestedVersionLicense.Expression`).
 That string is not always the license of the version itself:
 
-- An input with no version, such as `pkg:pypi/pymupdf`, has no
-  `version_license`, so it is not checked even when its project license is on
-  the deny list. `uzomuzo scan pkg:pypi/pymupdf --deny-licenses AGPL-3.0-only`
-  exits 0, although the project license is `AGPL-3.0` (2026-12-10).
+- An input with no version is checked only when uzomuzo could still resolve a
+  `version_license` for it: `pkg:npm/lodash` gets `CC0-1.0 OR MIT` from
+  ClearlyDefined, which is queried with the resolved version
+  (`populate_clearlydefined_license.go`). When it could not, as for
+  `pkg:pypi/pymupdf`, the dependency is not checked, even when its project
+  license is on the deny list, and is counted on the `license-unchecked` line.
+  `uzomuzo scan pkg:pypi/pymupdf --deny-licenses AGPL-3.0-only` exits 0,
+  although the project license is `AGPL-3.0` (2026-12-10).
 - When the version has no license data, or only text that is not an SPDX
   expression, uzomuzo copies the project license into `version_license` if the
   project license is an SPDX expression (`populateLicenses` in
@@ -147,10 +151,11 @@ pkg:pypi/pymupdf@1.24.10: license AGPL-3.0 is denied by --deny-licenses
 ```
 
 The dependency's lifecycle result is reported as it would be without the deny
-list. It is left out when the verdict is `ok` and no other policy condition
-(a `--fail-on` value or a malicious version) matches, and the license match
-does not raise its level to `error`. If the
-license result shared the lifecycle rule, a code-scanning view would show an
+list, with one exception: a malicious version is reported at level `error`,
+because any non-empty deny list also fails on malicious versions, like
+`--fail-on`. Otherwise the lifecycle result is left out when the verdict is
+`ok` and no `--fail-on` value matches, and the license match does not raise
+its level to `error`. If the license result shared the lifecycle rule, a code-scanning view would show an
 actively maintained package as an error under `uzomuzo/active` with a message
 about maintenance. The rule is added only when the flag is given, so SARIF
 without `--deny-licenses` is unchanged and the existing `ruleIndex` values do
@@ -195,7 +200,8 @@ denied is each organization's policy; uzomuzo cannot infer it.
 
 - CI can block GPL or AGPL dependencies without `--format json | jq`.
 - Limit: a package whose `version_license` is empty passes. This includes an
-  input with no version, a version whose license could not be resolved while
+  input with no version for which no `version_license` could be resolved, a
+  version whose license could not be resolved while
   the project license is not SPDX either, and an entry with no analysis result.
   A package that cannot be found passes too: a scan of a nonexistent PyPI
   package with a deny list exited 0 (2026-12-10). The `license-unchecked`

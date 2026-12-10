@@ -550,8 +550,10 @@ with code 1 when a dependency version's license is on it:
 
 - The gate checks the `version_license` string shown in JSON output, nothing
   else. Three things follow from that:
-  - An input with no version (`pkg:pypi/pymupdf`) has no `version_license`
-    and is not checked, even when its project license is on the list.
+  - An input with no version is checked only when uzomuzo could still resolve
+    a `version_license` for it (`pkg:npm/lodash` gets `CC0-1.0 OR MIT`). When
+    it could not, as for `pkg:pypi/pymupdf`, the dependency is not checked and
+    is counted on the `license-unchecked` line.
   - When the version has no license data, or only text that is not an SPDX
     expression, and the project license is an SPDX expression,
     `version_license` holds the project license, and the gate checks that.
@@ -585,7 +587,9 @@ with code 1 when a dependency version's license is on it:
 Table, JSON and CSV output are unchanged. SARIF adds the rule
 `uzomuzo/license-denied` and one `error` result per denied dependency
 (`<purl>: license <expression> is denied by --deny-licenses`); the
-dependency's lifecycle result keeps the level it has without the flag. Without
+dependency's lifecycle result keeps the level it has without the flag, except
+that a malicious version is reported as `error`, because any non-empty deny
+list also fails on malicious versions, like `--fail-on`. Without
 `--deny-licenses` the SARIF rule list is unchanged.
 
 Two kinds of line go to stderr. One per denied dependency, where the text in
