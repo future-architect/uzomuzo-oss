@@ -22,7 +22,8 @@ import (
 // CVSS4Score), as deps.dev and OSV scores do. See ADR-0037.
 //
 // Must run after enrichAdvisorySeverity: deps.dev returns GHSA records for Hex
-// advisories with cvss3Score 0, which would overwrite the hex.pm score.
+// advisories with cvss3Score 0 and its own title, which would overwrite the
+// hex.pm v3 score and title.
 // Namespaced PURLs (private Hex organizations) are skipped.
 func (s *IntegrationService) enrichHexAdvisories(ctx context.Context, analyses map[string]*domain.Analysis) {
 	if s.hexClient == nil || len(analyses) == 0 {

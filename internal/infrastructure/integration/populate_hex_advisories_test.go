@@ -170,15 +170,27 @@ func TestEnrichHexAdvisories_UnwiredClient(t *testing.T) {
 
 // TestAnalyzeFromPURLs_PopulatesHexAdvisories drives the production path so that
 // deleting the enrichHexAdvisories call in purl_batch.go fails a test. deps.dev
-// returns a zero CVSS3 score for the GHSA ID, as it does for Hex advisories, so
-// running the enrichment before enrichAdvisorySeverity also fails it.
+// returns a zero CVSS3 score and its own title for the GHSA IDs, as it does for
+// Hex advisories. enrichAdvisorySeverity only rewrites the v3 score and the
+// title, so the v3.1 advisory is the one that fails this test when the Hex
+// enrichment runs before it.
 func TestAnalyzeFromPURLs_PopulatesHexAdvisories(t *testing.T) {
 	t.Parallel()
-	srv := httptest.NewServer(hexHandler(nil))
+	const body = `{"latest_stable_version":"1.5.0","security_advisories":[
+	{"id":"GHSA-aaaa-bbbb-cccc","aliases":[],"summary":"Header injection","cvss_score":8.2,"cvss_vector":"CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N","affected":[">= 1.0.0 and < 2.0.0"]},
+	{"id":"GHSA-v3v3-v3v3-v3v3","aliases":[],"summary":"Old XSS","cvss_score":7.5,"cvss_vector":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H","affected":["< 2.0.0"]}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/packages/plug" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = fmt.Fprintln(w, body)
+	}))
 	defer srv.Close()
 
 	dd := &stubDepsDevClient{advisoryDetails: map[string]*depsdev.AdvisoryDetail{
-		"GHSA-aaaa-bbbb-cccc": {Title: "Header injection", CVSS3Score: 0},
+		"GHSA-aaaa-bbbb-cccc": {Title: "deps.dev title", CVSS3Score: 0},
+		"GHSA-v3v3-v3v3-v3v3": {Title: "deps.dev title", CVSS3Score: 0},
 	}}
 	// A tokenless GitHub client short-circuits the repository-state fetch without
 	// any network call; a nil one would panic inside enhanceAnalysesWithGitHubBatch.
@@ -193,11 +205,16 @@ func TestAnalyzeFromPURLs_PopulatesHexAdvisories(t *testing.T) {
 		t.Fatalf("expected ReleaseInfo through the production path, got %+v", a)
 	}
 	vd := a.ReleaseInfo.LatestVersionDetail()
-	if vd == nil || len(vd.Advisories) != 1 {
-		t.Fatalf("expected one advisory on the latest version, got %+v", vd)
+	if vd == nil || len(vd.Advisories) != 2 {
+		t.Fatalf("expected two advisories on the latest version, got %+v", vd)
 	}
-	if adv := vd.Advisories[0]; adv.CVSS3Score != 0 || adv.CVSS4Score != 8.2 || !adv.CVSS4Known || adv.Severity != "HIGH" {
-		t.Fatalf("hex.pm score lost: %+v", adv)
+	if adv := vd.Advisories[0]; adv.ID != "GHSA-aaaa-bbbb-cccc" || adv.Title != "Header injection" ||
+		adv.CVSS3Score != 0 || adv.CVSS4Score != 8.2 || !adv.CVSS4Known || adv.Severity != "HIGH" {
+		t.Fatalf("hex.pm v4 advisory lost: %+v", adv)
+	}
+	if adv := vd.Advisories[1]; adv.ID != "GHSA-v3v3-v3v3-v3v3" || adv.Title != "Old XSS" ||
+		adv.CVSS3Score != 7.5 || adv.CVSS4Known || adv.Severity != "HIGH" {
+		t.Fatalf("hex.pm v3 advisory lost: %+v", adv)
 	}
 }
 
