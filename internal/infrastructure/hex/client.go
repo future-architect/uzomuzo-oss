@@ -205,9 +205,11 @@ func (c *Client) GetStableAdvisories(ctx context.Context, name string) (version 
 	return data.LatestStableVersion, advisories, nil
 }
 
-// affects reports whether v falls in any of the affected ranges.
-// ponytail: an unparseable version or range, or no ranges, counts as affected, so a
-// format change over-reports instead of hiding advisories; parse Elixir requirements fully if it misfires.
+// affects reports whether v falls in any of the affected ranges, each written
+// as hex.pm sends it (">= 1.6.0-rc.0 and < 1.6.18").
+// An unparseable version or range, or an empty range list, counts as affected
+// rather than unaffected: if hex.pm changes the range format, an advisory is
+// over-reported instead of silently dropped.
 func affects(ranges []string, v *semver.Version) bool {
 	if v == nil || len(ranges) == 0 {
 		return true

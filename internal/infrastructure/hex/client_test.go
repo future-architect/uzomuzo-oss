@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+
+	"github.com/Masterminds/semver/v3"
 )
 
 func TestClient(t *testing.T) {
@@ -90,5 +92,32 @@ func TestGetStableAdvisories(t *testing.T) {
 	// GHSA wins over its EEF alias; fixed ranges and withdrawn records drop out.
 	if want := []string{"GHSA-aaaa", "EEF-CVE-2026-3"}; !slices.Equal(ids, want) {
 		t.Fatalf("ids = %v, want %v", ids, want)
+	}
+}
+
+// TestAffects pins how ranges copied from live hex.pm advisories (phoenix,
+// earmark) are read against a latest stable release.
+func TestAffects(t *testing.T) {
+	phoenix := []string{">= 1.2.0 and < 1.5.16", ">= 1.6.0-rc.0 and < 1.6.18", ">= 1.7.0-rc.0 and < 1.7.25", ">= 1.8.0-rc.0 and < 1.8.17"}
+	tests := []struct {
+		name    string
+		ranges  []string
+		version string
+		want    bool
+	}{
+		{"last affected release", phoenix, "1.8.16", true},
+		{"first fixed release", phoenix, "1.8.17", false},
+		{"release in an older affected line", phoenix, "1.6.17", true},
+		{"prerelease upper bound includes the stable line below it", []string{">= 1.4.1 and <= 1.5.0-pre1"}, "1.4.50", true},
+		{"open-ended range", []string{">= 0.3.0"}, "1.4.0", true},
+		{"no ranges", nil, "1.0.0", true},
+		{"unparseable range", []string{"~> 1.0 or garbage"}, "2.0.0", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := affects(tt.ranges, semver.MustParse(tt.version)); got != tt.want {
+				t.Errorf("affects(%v, %s) = %v, want %v", tt.ranges, tt.version, got, tt.want)
+			}
+		})
 	}
 }
