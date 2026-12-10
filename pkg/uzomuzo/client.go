@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"reflect"
+	"strings"
 
 	"github.com/future-architect/uzomuzo-oss/internal/application"
 	"github.com/future-architect/uzomuzo-oss/internal/domain/config"
@@ -51,6 +52,7 @@ type Evaluator struct {
 
 // NewEvaluator creates a new Evaluator with the specified GitHub token.
 // If githubToken is empty, it falls back to the GITHUB_TOKEN environment variable.
+// The optional hex.pm API key is read from HEX_API_KEY, as the CLI does.
 //
 // Example:
 //
@@ -64,6 +66,7 @@ func NewEvaluator(githubToken string, opts ...Option) *Evaluator {
 	// Create config with defaults and override GitHub token
 	cfg := config.NewConfigWithDefaults()
 	cfg.GitHub.Token = githubToken
+	cfg.Hex.APIKey = strings.TrimSpace(os.Getenv("HEX_API_KEY"))
 
 	service := application.NewAnalysisServiceFromConfig(cfg, opts...)
 	return &Evaluator{service: service}
