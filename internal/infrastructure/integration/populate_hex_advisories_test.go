@@ -171,9 +171,9 @@ func TestEnrichHexAdvisories_UnwiredClient(t *testing.T) {
 // TestAnalyzeFromPURLs_PopulatesHexAdvisories drives the production path so that
 // deleting the enrichHexAdvisories call in purl_batch.go fails a test. deps.dev
 // returns a zero CVSS3 score and its own title for the GHSA IDs, as it does for
-// Hex advisories. enrichAdvisorySeverity only rewrites the v3 score and the
-// title, so the v3.1 advisory is the one that fails this test when the Hex
-// enrichment runs before it.
+// Hex advisories. enrichAdvisorySeverity overwrites the title and the v3 score
+// of every advisory deps.dev knows, so running the Hex enrichment before it
+// fails the title checks of both advisories and the score check of the v3.1 one.
 func TestAnalyzeFromPURLs_PopulatesHexAdvisories(t *testing.T) {
 	t.Parallel()
 	const body = `{"latest_stable_version":"1.5.0","security_advisories":[
