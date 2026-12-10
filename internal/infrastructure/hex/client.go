@@ -130,9 +130,11 @@ func (c *Client) fetch(ctx context.Context, name string) (*packageResponse, erro
 	return data, nil
 }
 
-// GetRepoURL returns a normalized GitHub URL from meta.links, or "" when the
-// package is unknown or has no GitHub link. Link labels are free-form
-// ("GitHub", "Github", ...), so every value is checked.
+// GetRepoURL returns the https://github.com/<owner>/<repo> URL of the package
+// from meta.links, or "" when the package is unknown or has no GitHub link.
+// Link labels are free-form ("GitHub", "Github", "Source", "Sponsor", ...), so
+// links under repository-like labels win; other labels are checked in sorted
+// order only when none matches.
 func (c *Client) GetRepoURL(ctx context.Context, name string) (string, error) {
 	data, err := c.fetch(ctx, name)
 	if err != nil || data == nil {
@@ -143,10 +145,14 @@ func (c *Client) GetRepoURL(ctx context.Context, name string) (string, error) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	for _, k := range keys {
-		link := data.Meta.Links[k]
-		if norm := common.NormalizeRepositoryURL(link); norm != "" && common.IsValidGitHubURL(norm) {
-			return norm, nil
+	for _, preferred := range []bool{true, false} {
+		for _, k := range keys {
+			if isRepoLabel(k) != preferred {
+				continue
+			}
+			if u := githubRepoURL(data.Meta.Links[k]); u != "" {
+				return u, nil
+			}
 		}
 	}
 	return "", nil
@@ -212,4 +218,28 @@ func affects(ranges []string, v *semver.Version) bool {
 		}
 	}
 	return false
+}
+
+// isRepoLabel reports whether a meta.links label names the source repository.
+func isRepoLabel(label string) bool {
+	switch strings.ToLower(strings.TrimSpace(label)) {
+	case "github", "source", "source code", "repository", "repo", "code":
+		return true
+	}
+	return false
+}
+
+// githubRepoURL trims a GitHub link to https://github.com/<owner>/<repo>.
+// A link such as .../blob/main/CHANGELOG.md still names its repository, but
+// https://github.com/sponsors/<user> does not, so it is rejected.
+func githubRepoURL(link string) string {
+	norm := common.NormalizeRepositoryURL(link)
+	if norm == "" || !common.IsValidGitHubURL(norm) {
+		return ""
+	}
+	owner, repo, err := common.ExtractGitHubOwnerRepo(norm)
+	if err != nil || strings.EqualFold(owner, "sponsors") || strings.EqualFold(owner, "orgs") {
+		return ""
+	}
+	return "https://github.com/" + owner + "/" + repo
 }

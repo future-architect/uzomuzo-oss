@@ -36,6 +36,36 @@ func TestClient(t *testing.T) {
 	}
 }
 
+func TestGetRepoURL_LabelChoice(t *testing.T) {
+	tests := []struct {
+		name  string
+		links string
+		want  string
+	}{
+		{"sponsor label sorts before GitHub", `{"Funding":"https://github.com/sponsors/essen","GitHub":"https://github.com/ninenines/cowlib"}`, "https://github.com/ninenines/cowlib"},
+		{"changelog blob link sorts before GitHub", `{"Changelog":"https://github.com/other/fork/blob/main/CHANGELOG.md","GitHub":"https://github.com/elixir-plug/plug"}`, "https://github.com/elixir-plug/plug"},
+		{"only a blob link, trimmed to owner/repo", `{"Changelog":"https://github.com/elixir-plug/plug/blob/main/CHANGELOG.md"}`, "https://github.com/elixir-plug/plug"},
+		{"only a sponsor link", `{"Sponsor":"https://github.com/sponsors/essen"}`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"meta":{"links":` + tt.links + `}}`))
+			}))
+			defer srv.Close()
+			c := NewClient()
+			c.SetBaseURL(srv.URL)
+			got, err := c.GetRepoURL(context.Background(), "pkg")
+			if err != nil {
+				t.Fatalf("GetRepoURL error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("GetRepoURL = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestGetStableAdvisories(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"latest_stable_version":"1.5.0","security_advisories":[
