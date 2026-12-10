@@ -14,6 +14,7 @@ import (
 	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
 	domainaudit "github.com/future-architect/uzomuzo-oss/internal/domain/audit"
 	"github.com/future-architect/uzomuzo-oss/internal/domain/depparser"
+	domainscan "github.com/future-architect/uzomuzo-oss/internal/domain/scan"
 )
 
 // ParseShowOnly parses a comma-separated --show-only string into a set of Verdict values.
@@ -491,6 +492,43 @@ func writeTransitiveSkippedNotice(w io.Writer, s *scanapp.TransitiveSkipped) {
 		noun = "dependency"
 	}
 	_, _ = fmt.Fprintf(w, "scan: %d transitive %s not evaluated (%suse --show-transitive to evaluate them)\n", s.Count, noun, formatSkippedVia(s))
+}
+
+// writeLicenseDeniedNotice writes one line per entry the policy marks
+// license-denied. The default table output shows no licenses, so without this
+// a CI log would fail with no hint which dependency was denied.
+func writeLicenseDeniedNotice(w io.Writer, entries []domainaudit.AuditEntry, policy domainscan.FailPolicy) {
+	for i := range entries {
+		for _, m := range policy.Matches(&entries[i]) {
+			if m == domainscan.FailLicenseDenied { // best-effort stderr notice; write errors ignored
+				_, _ = fmt.Fprintf(w, "%s: %s (%s)\n", domainscan.FailLicenseDenied, entries[i].PURL, entries[i].Analysis.RequestedVersionLicense.Expression)
+			}
+		}
+	}
+}
+
+// writeLicenseUncheckedNotice writes one line counting the entries that have an
+// analysis but an empty version license, which --deny-licenses cannot check.
+// It writes nothing without a deny list or when every entry has one.
+// See ADR-0039.
+func writeLicenseUncheckedNotice(w io.Writer, entries []domainaudit.AuditEntry, policy domainscan.FailPolicy) {
+	if !policy.DeniesLicenses() {
+		return
+	}
+	n := 0
+	for i := range entries {
+		if a := entries[i].Analysis; a != nil && a.RequestedVersionLicense.Expression == "" {
+			n++
+		}
+	}
+	if n == 0 {
+		return
+	}
+	verbs := "dependencies have no version license and were"
+	if n == 1 {
+		verbs = "dependency has no version license and was"
+	}
+	_, _ = fmt.Fprintf(w, "license-unchecked: %d %s not checked by --deny-licenses\n", n, verbs) // best-effort stderr notice
 }
 
 // buildIntegrityDisplay returns the BUILD column text for table output.

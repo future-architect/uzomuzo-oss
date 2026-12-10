@@ -36,19 +36,6 @@ type WorkflowParser func(data []byte) ([]string, map[string][]depparser.SourceLo
 // matches the --fail-on or --deny-licenses policy, signaling the caller to exit with code 1.
 var ErrScanFailPolicy = errors.New("scan: one or more dependencies matched --fail-on or --deny-licenses policy")
 
-// writeLicenseDeniedNotice writes one line per entry the policy marks
-// license-denied. The default table output shows no licenses, so without this
-// a CI log would fail with no hint which dependency was denied.
-func writeLicenseDeniedNotice(w io.Writer, entries []domainaudit.AuditEntry, policy domainscan.FailPolicy) {
-	for i := range entries {
-		for _, m := range policy.Matches(&entries[i]) {
-			if m == domainscan.FailLicenseDenied { // best-effort stderr notice; write errors ignored
-				_, _ = fmt.Fprintf(w, "%s: %s (%s)\n", domainscan.FailLicenseDenied, entries[i].PURL, entries[i].Analysis.RequestedVersionLicense.Expression)
-			}
-		}
-	}
-}
-
 // ScanOptions contains all scan-specific options parsed from CLI flags.
 type ScanOptions struct {
 	ProcessingOptions
@@ -363,6 +350,8 @@ func finalizeScanOutput(svc *scanapp.Service, result *scanapp.Result, opts ScanO
 	}
 
 	writeTransitiveSkippedNotice(os.Stderr, result.TransitiveSkipped)
+	writeLicenseDeniedNotice(os.Stderr, result.Entries, opts.renderOptions.Policy)
+	writeLicenseUncheckedNotice(os.Stderr, result.Entries, opts.renderOptions.Policy)
 
 	// Print GitHub API rate limit summary
 	if as := svc.AnalysisService(); as != nil {
@@ -375,8 +364,6 @@ func finalizeScanOutput(svc *scanapp.Service, result *scanapp.Result, opts ScanO
 			fmt.Fprintf(os.Stderr, "GitHub API: remaining=%d, resets at %s\n", remaining, resetLocal)
 		}
 	}
-
-	writeLicenseDeniedNotice(os.Stderr, result.Entries, opts.renderOptions.Policy)
 
 	if result.HasFailure {
 		return ErrScanFailPolicy
