@@ -49,6 +49,12 @@ type AnalysisSource interface {
 	AnalyzeFromGitHubURLs(ctx context.Context, urls []string) (map[string]*domain.Analysis, error)
 }
 
+// versionlessHistorySource can fetch npm release history for versionless PURLs.
+// See ADR-0030.
+type versionlessHistorySource interface {
+	AnalyzeFromPURLsWithVersionlessReleaseHistory(ctx context.Context, purls []string) (map[string]*domain.Analysis, error)
+}
+
 // eolBatchEvaluator is the unexported seam for EOL batch evaluation. It is
 // satisfied by *eolevaluator.Evaluator and allows tests to inject a fake
 // without importing the concrete evaluator type.
@@ -78,7 +84,7 @@ type rdapBootstrapRefresher interface {
 }
 
 // WithMaintainerDomain enables the optional npm maintainer domain check.
-// It also makes versionless npm inputs fetch their registry record.
+// PURL batches request release history for versionless npm inputs when the source supports it.
 // The RDAP service list is refreshed from IANA once per service and cached under
 // the user cache directory. See ADR-0030.
 func WithMaintainerDomain() Option {
@@ -167,7 +173,6 @@ func NewAnalysisService(src AnalysisSource, opts ...Option) *AnalysisService {
 	for _, o := range opts {
 		o(s)
 	}
-	s.enableVersionlessHistoryForMaintainerDomain()
 	// Default EOL evaluator factory: per-call construction matches legacy behavior.
 	// packagistClient and pypiClient are nil for callers that use this constructor
 	// without clients, so the evaluator simply has no Packagist/PyPI support.
@@ -242,7 +247,6 @@ func NewAnalysisServiceFromConfig(cfg *config.Config, opts ...Option) *AnalysisS
 	for _, o := range opts {
 		o(s)
 	}
-	s.enableVersionlessHistoryForMaintainerDomain()
 	// Default EOL evaluator factory: exactly today's per-call construction so
 	// per-call cache semantics are preserved byte-for-byte.
 	s.newEOLEvaluator = func() eolBatchEvaluator {
@@ -278,7 +282,11 @@ func (s *AnalysisService) ProcessBatchPURLs(ctx context.Context, purls []string)
 	}
 
 	// Delegate parallel processing to Infrastructure layer
-	analyses, err := s.integrationService.AnalyzeFromPURLs(ctx, purls)
+	analyze := s.integrationService.AnalyzeFromPURLs
+	if src, ok := s.integrationService.(versionlessHistorySource); ok && s.maintainerDomainChecker != nil {
+		analyze = src.AnalyzeFromPURLsWithVersionlessReleaseHistory
+	}
+	analyses, err := analyze(ctx, purls)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch batch analyses: %w", err)
 	}
@@ -460,18 +468,6 @@ func eolEvidenceSource(e domain.EOLStatus) string {
 		return e.Evidences[0].Source
 	}
 	return "unknown"
-}
-
-// enableVersionlessHistoryForMaintainerDomain lets a source that supports it
-// fetch release history for versionless npm inputs, which the maintainer
-// domain check needs. A source without the method is left as is.
-func (s *AnalysisService) enableVersionlessHistoryForMaintainerDomain() {
-	if s.maintainerDomainChecker == nil {
-		return
-	}
-	if src, ok := s.integrationService.(interface{ EnableVersionlessReleaseHistory() }); ok {
-		src.EnableVersionlessReleaseHistory()
-	}
 }
 
 // checkMaintainerDomains fills Analysis.MaintainerDomain for npm analyses with

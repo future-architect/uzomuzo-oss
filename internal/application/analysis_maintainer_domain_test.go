@@ -9,6 +9,7 @@ import (
 
 	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
 	"github.com/future-architect/uzomuzo-oss/internal/domain/audit"
+	"github.com/future-architect/uzomuzo-oss/internal/domain/config"
 )
 
 type fakeMaintainerDomainChecker struct {
@@ -28,35 +29,101 @@ func (f *fakeMaintainerDomainChecker) Check(_ context.Context, address domain.Ma
 	return domain.MaintainerDomainFinding{Account: address.Account, Domain: "atlantis-software.net", FirstSeen: address.FirstSeen, Registered: f.registered, Kind: domain.ClassifyMaintainerDomain(address.FirstSeen, base, domain.DomainRecord{Status: domain.DomainFound, Registered: f.registered})}
 }
 
-type versionlessHistorySource struct {
+type fakeVersionlessHistorySource struct {
 	fakeAnalysisSource
-	enableCalls int
+	plainCalls       int
+	versionlessCalls int
 }
 
-func (s *versionlessHistorySource) EnableVersionlessReleaseHistory() {
-	s.enableCalls++
+func (s *fakeVersionlessHistorySource) AnalyzeFromPURLs(_ context.Context, purls []string) (map[string]*domain.Analysis, error) {
+	s.plainCalls++
+	return versionlessAnalyses(purls, nil), nil
 }
 
-// TestMaintainerDomainEnablesVersionlessReleaseHistory checks that only the
-// opt-in check asks the source for versionless release history (#572).
-func TestMaintainerDomainEnablesVersionlessReleaseHistory(t *testing.T) {
+func (s *fakeVersionlessHistorySource) AnalyzeFromPURLsWithVersionlessReleaseHistory(_ context.Context, purls []string) (map[string]*domain.Analysis, error) {
+	s.versionlessCalls++
+	return versionlessAnalyses(purls, &domain.ReleaseHistory{
+		Registry:    domain.RegistryNpm,
+		Maintainers: []domain.MaintainerAddress{{Account: "package-bot"}},
+	}), nil
+}
+
+func versionlessAnalyses(purls []string, history *domain.ReleaseHistory) map[string]*domain.Analysis {
+	analyses := make(map[string]*domain.Analysis, len(purls))
+	for _, purl := range purls {
+		analyses[purl] = &domain.Analysis{
+			OriginalPURL:   purl,
+			Package:        &domain.Package{PURL: purl, Ecosystem: "npm"},
+			ReleaseHistory: history,
+		}
+	}
+	return analyses
+}
+
+// TestMaintainerDomainVersionlessSharedSource checks that two services sharing
+// one source keep their own setting: only the one built with
+// WithMaintainerDomain asks for versionless release history (#572).
+func TestMaintainerDomainVersionlessSharedSource(t *testing.T) {
 	t.Parallel()
+	const purl = "pkg:npm/node-ipc"
+	src := &fakeVersionlessHistorySource{}
+	off := NewAnalysisService(src)
+	on := NewAnalysisService(src, WithMaintainerDomain())
+	if on.maintainerDomainChecker == nil {
+		t.Fatal("WithMaintainerDomain did not install a checker")
+	}
+	checker := &fakeMaintainerDomainChecker{}
+	on.maintainerDomainChecker = checker
+
 	for _, tc := range []struct {
-		name      string
-		opts      []Option
-		wantCalls int
+		name            string
+		service         *AnalysisService
+		wantPlain       int
+		wantVersionless int
 	}{
-		{"flag on", []Option{WithMaintainerDomain()}, 1},
-		{"flag off", nil, 0},
+		{"flag off", off, 1, 0},
+		{"flag on", on, 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			src := &versionlessHistorySource{}
-			NewAnalysisService(src, tc.opts...)
-			if src.enableCalls != tc.wantCalls {
-				t.Errorf("EnableVersionlessReleaseHistory called %d times, want %d", src.enableCalls, tc.wantCalls)
+			plain, versionless := src.plainCalls, src.versionlessCalls
+			tc.service.newEOLEvaluator, _ = newFakeEOLFactory(nil)
+			analyses, err := tc.service.ProcessBatchPURLs(t.Context(), []string{purl})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := src.plainCalls - plain; got != tc.wantPlain {
+				t.Errorf("plain calls = %d, want %d", got, tc.wantPlain)
+			}
+			if got := src.versionlessCalls - versionless; got != tc.wantVersionless {
+				t.Errorf("versionless calls = %d, want %d", got, tc.wantVersionless)
+			}
+			a := analyses[purl]
+			if a == nil {
+				t.Fatalf("missing analysis for %s", purl)
+			}
+			if tc.wantVersionless == 0 {
+				if a.ReleaseHistory != nil || a.MaintainerDomain != nil {
+					t.Error("flag-off analysis has release history or a maintainer domain result")
+				}
+				return
+			}
+			if checker.calls != 1 || a.MaintainerDomain == nil || a.MaintainerDomain.AnalysedVersionPublisher != domain.VersionPublisherUnknown {
+				t.Errorf("checker calls = %d, result = %+v, want one check and an unknown version publisher", checker.calls, a.MaintainerDomain)
 			}
 		})
+	}
+}
+
+// TestMaintainerDomainVersionlessSourceFromConfig checks that the source built
+// by the constructor the CLI uses supports versionless release history (#572).
+func TestMaintainerDomainVersionlessSourceFromConfig(t *testing.T) {
+	t.Parallel()
+	s := NewAnalysisServiceFromConfig(&config.Config{}, WithMaintainerDomain())
+	if s.maintainerDomainChecker == nil {
+		t.Fatal("WithMaintainerDomain did not install a checker")
+	}
+	if _, ok := s.integrationService.(versionlessHistorySource); !ok {
+		t.Fatalf("source %T does not support versionless release history", s.integrationService)
 	}
 }
 

@@ -48,8 +48,6 @@ type IntegrationService struct {
 	// osvFactsBudget overrides the default budget of the dependency advisory
 	// lookups when positive (tests).
 	osvFactsBudget time.Duration
-
-	versionlessReleaseHistory bool
 }
 
 // IntegrationOption configures an IntegrationService.
@@ -153,12 +151,6 @@ func NewIntegrationService(githubClient *github.Client, depsdevClient depsdev.Cl
 
 // GitHubClient returns the underlying GitHub client (read-only access for wiring evaluators).
 func (s *IntegrationService) GitHubClient() *github.Client { return s.githubClient }
-
-// EnableVersionlessReleaseHistory includes versionless npm PURLs when fetching
-// release history for the maintainer domain check. See ADR-0030.
-func (s *IntegrationService) EnableVersionlessReleaseHistory() {
-	s.versionlessReleaseHistory = true
-}
 
 // ===== Flow: PURL inputs =====
 
