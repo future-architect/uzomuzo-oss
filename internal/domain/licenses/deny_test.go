@@ -51,6 +51,7 @@ func TestDenySet_Denies(t *testing.T) {
 		{"deny entry -or-later+ matches -or-later", []string{"GPL-3.0-or-later+"}, "GPL-3.0-or-later", true},
 		{"deny entry -or-later+ does not match -only", []string{"GPL-3.0-or-later+"}, "GPL-3.0-only", false},
 		{"NOASSERTION choice in OR is not denied", gplAgpl, "GPL-3.0-only OR NOASSERTION", false},
+		{"NOASSERTION part in AND does not save it", gplAgpl, "GPL-3.0-only AND NOASSERTION", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -553,8 +553,8 @@ with code 1 when a dependency version's license is on it:
   - An input with no version (`pkg:pypi/pymupdf`) has no `version_license`
     and is not checked, even when its project license is on the list.
   - When the version has no license data, or only text that is not an SPDX
-    expression, `version_license` holds the project license, and the gate
-    checks that.
+    expression, and the project license is an SPDX expression,
+    `version_license` holds the project license, and the gate checks that.
   - Licenses that the upstream lists as separate entries are joined with `OR`
     ([ADR-0019](adr/0019-license-expression-of-truth.md)).
     `pkg:pypi/pyzmq@25.1.2` resolves to `BSD-3-Clause OR LGPL-3.0`, so
@@ -568,9 +568,13 @@ with code 1 when a dependency version's license is on it:
   `GPL-3.0-or-later`), and `X WITH <exception>` counts as `X`.
 - A license that is empty, `NOASSERTION`, `LicenseRef-*`, or a name that cannot
   be mapped to an SPDX ID never fails the gate, so `GPL-3.0-only OR NOASSERTION`
-  passes. An upstream expression with a `LicenseRef-*` or free-text part is not
-  stored as `version_license` at all, so it is not checked either. The gate
-  fails only on licenses it can name.
+  passes. A `LicenseRef-*` or free-text part from the upstream does not reach
+  the gate as written: one upstream string such as
+  `GPL-3.0-only OR LicenseRef-Commercial` leaves `version_license` empty (or
+  set to the project license, as above), and separate upstream entries drop
+  the part that is not SPDX, so `GPL-3.0-only` plus `LicenseRef-Commercial`
+  becomes `GPL-3.0-only`, which is denied. The gate fails only on licenses it
+  can name.
 - Each entry must be one SPDX ID (optionally with `+`). A compound expression,
   a `WITH` clause, parentheses, extra words, `NOASSERTION`, `NONE` or a family
   name such as `GPL` stops the scan with an error naming the entry.

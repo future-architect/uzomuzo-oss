@@ -200,7 +200,8 @@ denied is each organization's policy; uzomuzo cannot infer it.
   A package that cannot be found passes too: a scan of a nonexistent PyPI
   package with a deny list exited 0 (2026-12-10). The `license-unchecked`
   stderr line counts these entries (except those with no analysis result) so a
-  passing run shows how many were not checked. The gate only fails on licenses
+  passing run shows how many were not checked; the nonexistent package above
+  was counted. The gate only fails on licenses
   it can name.
 - Limit: the gate can check the project license instead of the version's, when
   uzomuzo copied the project license into `version_license` (see "Which
