@@ -312,8 +312,10 @@ uzomuzo scan --file go.mod --format sarif > uzomuzo.sarif  # SARIF for code scan
 `--format sarif` writes a SARIF 2.1.0 report. It includes non-ok findings and any
 entries selected by `--fail-on` or `--deny-licenses`, with `--show-only` applied to the results.
 Policy matches have level `error`; other `replace` findings have level `warning`,
-and `caution` or `review` findings have level `note`. Output is written before
-the policy exit code is returned.
+and `caution` or `review` findings have level `note`. A license denied by
+`--deny-licenses` is reported under its own rule, `uzomuzo/license-denied`
+(see [Denied licenses](#denied-licenses---deny-licenses)). Output is written
+before the policy exit code is returned.
 
 Locations point to dependency declarations in go.mod, workflow YAML, and PURL
 list files. Repeated references have multiple locations. SBOM files have
@@ -546,33 +548,54 @@ with code 1 when a dependency version's license is on it:
   --deny-licenses GPL-2.0-only,GPL-2.0-or-later,GPL-3.0-only,GPL-3.0-or-later,AGPL-3.0-only,AGPL-3.0-or-later
 ```
 
-- The license checked is the version license (`version_license` in JSON), not
-  the project license.
+- The gate checks the `version_license` string shown in JSON output, nothing
+  else. Three things follow from that:
+  - An input with no version (`pkg:pypi/pymupdf`) has no `version_license`
+    and is not checked, even when its project license is on the list.
+  - When the version has no license data, or only text that is not an SPDX
+    expression, `version_license` holds the project license, and the gate
+    checks that.
+  - Licenses that the upstream lists as separate entries are joined with `OR`
+    ([ADR-0019](adr/0019-license-expression-of-truth.md)).
+    `pkg:pypi/pyzmq@25.1.2` resolves to `BSD-3-Clause OR LGPL-3.0`, so
+    `--deny-licenses LGPL-3.0-only` lets it pass.
 - An `OR` expression fails only when every choice is denied
   (`MIT OR GPL-3.0-only` passes). An `AND` expression fails when any part is
   denied.
 - IDs match exactly, with no family matching: `GPL-3.0-only` does not deny
-  `GPL-3.0-or-later` or `LGPL-3.0-only`. Old IDs count as the current ones
-  (`GPL-3.0` as `GPL-3.0-only`, `GPL-3.0+` as `GPL-3.0-or-later`), and
-  `X WITH <exception>` counts as `X`.
+  `GPL-3.0-or-later` or `LGPL-3.0-only`. Old GNU-family IDs (GPL, LGPL, AGPL,
+  GFDL) count as the current ones (`GPL-3.0` as `GPL-3.0-only`, `GPL-3.0+` as
+  `GPL-3.0-or-later`), and `X WITH <exception>` counts as `X`.
 - A license that is empty, `NOASSERTION`, `LicenseRef-*`, or a name that cannot
-  be mapped to an SPDX ID never fails the gate, so
-  `GPL-3.0-only OR LicenseRef-Commercial` passes. The gate fails only on
-  licenses it can name.
+  be mapped to an SPDX ID never fails the gate, so `GPL-3.0-only OR NOASSERTION`
+  passes. An upstream expression with a `LicenseRef-*` or free-text part is not
+  stored as `version_license` at all, so it is not checked either. The gate
+  fails only on licenses it can name.
 - Each entry must be one SPDX ID (optionally with `+`). A compound expression,
-  a `WITH` clause, `NOASSERTION`, `NONE` or an unknown name stops the scan
-  with an error naming the entry.
+  a `WITH` clause, parentheses, extra words, `NOASSERTION`, `NONE` or a family
+  name such as `GPL` stops the scan with an error naming the entry.
 - Any non-empty list also fails on malicious versions, like `--fail-on`. The
   two flags can be combined; the scan fails when either matches.
   `license-denied` is not a `--fail-on` value.
 
-Table, JSON and CSV output are unchanged. SARIF lists a denied dependency at
-level `error` like any policy match, but under its lifecycle rule, since there
-is no license rule. For each denied dependency, one line goes to stderr; the
-text in parentheses is the expression as the dependency reports it:
+Table, JSON and CSV output are unchanged. SARIF adds the rule
+`uzomuzo/license-denied` and one `error` result per denied dependency
+(`<purl>: license <expression> is denied by --deny-licenses`); the
+dependency's lifecycle result keeps the level it has without the flag. Without
+`--deny-licenses` the SARIF rule list is unchanged.
+
+Two kinds of line go to stderr. One per denied dependency, where the text in
+parentheses is the expression as the dependency reports it:
 
 ```text
 license-denied: pkg:pypi/pymupdf@1.24.10 (AGPL-3.0)
+```
+
+And one line counting the dependencies with an empty `version_license`, which
+the gate could not check (not written when the count is 0):
+
+```text
+license-unchecked: 1 dependency has no version license and was not checked by --deny-licenses
 ```
 
 See [ADR-0039](adr/0039-license-deny-gate.md) for the rules and their limits.
