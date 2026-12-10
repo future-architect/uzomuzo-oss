@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -81,6 +82,67 @@ func TestEnrichReleaseHistory(t *testing.T) {
 	}
 	if len(paths) != 3 {
 		t.Errorf("unexpected requests: %v", paths)
+	}
+}
+
+// TestEnrichReleaseHistory_Versionless pins that versionless npm PURLs are
+// fetched only after EnableVersionlessReleaseHistory (#572).
+func TestEnrichReleaseHistory_Versionless(t *testing.T) {
+	t.Parallel()
+	const (
+		leftPad = "pkg:npm/left-pad"
+		pinned  = "pkg:npm/left-pad@1.0.0"
+		scoped  = "pkg:npm/%40scope/pkg"
+		pypi    = "pkg:pypi/requests"
+	)
+	for _, tc := range []struct {
+		name      string
+		enabled   bool
+		wantPaths map[string]int
+	}{
+		{"flag on", true, map[string]int{"/left-pad": 1, "/@scope%2Fpkg": 1}},
+		{"flag off", false, map[string]int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			paths := map[string]int{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				paths[r.URL.EscapedPath()]++
+				mu.Unlock()
+				_, _ = w.Write([]byte(`{"time":{"1.0.0":"2020-01-01T00:00:00Z","1.0.1":"2023-01-01T00:00:00Z"}}`))
+			}))
+			t.Cleanup(srv.Close)
+			client := npmjs.NewClient()
+			client.SetBaseURL(srv.URL)
+			s := &IntegrationService{npmClient: client}
+			analyses := map[string]*domain.Analysis{leftPad: analysisFor(leftPad, "npm")}
+			if tc.enabled {
+				s.EnableVersionlessReleaseHistory()
+				analyses[pinned] = analysisFor(pinned, "npm")
+				analyses[scoped] = analysisFor(scoped, "npm")
+				analyses[pypi] = analysisFor(pypi, "pypi")
+			}
+
+			s.enrichReleaseHistory(t.Context(), analyses)
+
+			for purl, a := range analyses {
+				h := a.ReleaseHistory
+				if !tc.enabled || purl == pypi {
+					if h != nil {
+						t.Errorf("%s: ReleaseHistory = %+v, want nil", purl, h)
+					}
+				} else if h == nil || h.Registry != domain.RegistryNpm || len(h.PublishedAt) != 2 {
+					t.Errorf("%s: ReleaseHistory = %+v, want npm history with two publish times", purl, h)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !maps.Equal(paths, tc.wantPaths) {
+				t.Errorf("requests = %v, want %v", paths, tc.wantPaths)
+			}
+		})
 	}
 }
 

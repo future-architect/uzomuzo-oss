@@ -77,8 +77,9 @@ type rdapBootstrapRefresher interface {
 	RefreshBootstrap(context.Context) domain.RDAPBootstrapInfo
 }
 
-// WithMaintainerDomain enables the optional npm maintainer domain check. The
-// RDAP service list is refreshed from IANA once per service and cached under
+// WithMaintainerDomain enables the optional npm maintainer domain check.
+// It also makes versionless npm inputs fetch their registry record.
+// The RDAP service list is refreshed from IANA once per service and cached under
 // the user cache directory. See ADR-0030.
 func WithMaintainerDomain() Option {
 	return func(s *AnalysisService) {
@@ -166,6 +167,7 @@ func NewAnalysisService(src AnalysisSource, opts ...Option) *AnalysisService {
 	for _, o := range opts {
 		o(s)
 	}
+	s.enableVersionlessHistoryForMaintainerDomain()
 	// Default EOL evaluator factory: per-call construction matches legacy behavior.
 	// packagistClient and pypiClient are nil for callers that use this constructor
 	// without clients, so the evaluator simply has no Packagist/PyPI support.
@@ -240,6 +242,7 @@ func NewAnalysisServiceFromConfig(cfg *config.Config, opts ...Option) *AnalysisS
 	for _, o := range opts {
 		o(s)
 	}
+	s.enableVersionlessHistoryForMaintainerDomain()
 	// Default EOL evaluator factory: exactly today's per-call construction so
 	// per-call cache semantics are preserved byte-for-byte.
 	s.newEOLEvaluator = func() eolBatchEvaluator {
@@ -457,6 +460,18 @@ func eolEvidenceSource(e domain.EOLStatus) string {
 		return e.Evidences[0].Source
 	}
 	return "unknown"
+}
+
+// enableVersionlessHistoryForMaintainerDomain lets a source that supports it
+// fetch release history for versionless npm inputs, which the maintainer
+// domain check needs. A source without the method is left as is.
+func (s *AnalysisService) enableVersionlessHistoryForMaintainerDomain() {
+	if s.maintainerDomainChecker == nil {
+		return
+	}
+	if src, ok := s.integrationService.(interface{ EnableVersionlessReleaseHistory() }); ok {
+		src.EnableVersionlessReleaseHistory()
+	}
 }
 
 // checkMaintainerDomains fills Analysis.MaintainerDomain for npm analyses with

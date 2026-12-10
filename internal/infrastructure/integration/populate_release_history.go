@@ -20,7 +20,8 @@ import (
 // No-op when the npm client is unwired.
 //
 // Best-effort: a fetch failure leaves ReleaseHistory nil, which the assessor
-// reads as "not asked". One request per distinct package name, for versioned PURLs only.
+// reads as "not asked". Versioned PURLs and opted-in versionless PURLs share
+// one request per distinct package name.
 //
 // Unlike collectPackageJobs, scoped names are kept: npm namespaces are part of
 // the package name ("@solana/web3.js"), not a different package.
@@ -37,9 +38,8 @@ func (s *IntegrationService) enrichReleaseHistory(ctx context.Context, analyses 
 			continue
 		}
 		parsed, err := parser.Parse(a.Package.PURL)
-		// Without a version there is nothing to judge (Analysis.DormantBurst
-		// reads Package.Version), so skip the multi-megabyte packument fetch.
-		if err != nil || parsed.Ecosystem() != "npm" || parsed.Version() == "" {
+		// Only the maintainer domain check needs a packument without a selected version.
+		if err != nil || parsed.Ecosystem() != "npm" || (parsed.Version() == "" && !s.versionlessReleaseHistory) {
 			continue
 		}
 		name := strings.TrimSpace(parsed.Name())
