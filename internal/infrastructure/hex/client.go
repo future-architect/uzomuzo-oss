@@ -209,12 +209,18 @@ func (c *Client) GetStableAdvisories(ctx context.Context, name string) (version 
 // as hex.pm sends it (">= 1.6.0-rc.0 and < 1.6.18").
 // An unparseable version or range, or an empty range list, counts as affected
 // rather than unaffected: if hex.pm changes the range format, an advisory is
-// over-reported instead of silently dropped.
+// over-reported instead of silently dropped. A "~>" range is treated as
+// unparseable because the semver library reads it with a narrower meaning than
+// Elixir ("~> 1.2" is 1.2.0 up to, not including, 2.0.0 in Elixir, but only up
+// to 1.3.0 in the library), which would drop affected releases.
 func affects(ranges []string, v *semver.Version) bool {
 	if v == nil || len(ranges) == 0 {
 		return true
 	}
 	for _, r := range ranges {
+		if strings.Contains(r, "~>") {
+			return true
+		}
 		c, err := semver.NewConstraint(strings.ReplaceAll(r, " and ", ", "))
 		if err != nil || c.Check(v) {
 			return true

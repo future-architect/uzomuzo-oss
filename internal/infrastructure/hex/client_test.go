@@ -111,7 +111,8 @@ func TestAffects(t *testing.T) {
 		{"prerelease upper bound includes the stable line below it", []string{">= 1.4.1 and <= 1.5.0-pre1"}, "1.4.50", true},
 		{"open-ended range", []string{">= 0.3.0"}, "1.4.0", true},
 		{"no ranges", nil, "1.0.0", true},
-		{"unparseable range", []string{"~> 1.0 or garbage"}, "2.0.0", true},
+		{"unparseable range", []string{">= 1.0 and garbage"}, "2.0.0", true},
+		{"Elixir ~> range counts as affected", []string{"~> 1.2"}, "1.5.0", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
