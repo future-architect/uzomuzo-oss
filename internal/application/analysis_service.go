@@ -49,6 +49,12 @@ type AnalysisSource interface {
 	AnalyzeFromGitHubURLs(ctx context.Context, urls []string) (map[string]*domain.Analysis, error)
 }
 
+// versionlessHistorySource can fetch npm release history for versionless PURLs.
+// See ADR-0030.
+type versionlessHistorySource interface {
+	AnalyzeFromPURLsWithVersionlessReleaseHistory(ctx context.Context, purls []string) (map[string]*domain.Analysis, error)
+}
+
 // eolBatchEvaluator is the unexported seam for EOL batch evaluation. It is
 // satisfied by *eolevaluator.Evaluator and allows tests to inject a fake
 // without importing the concrete evaluator type.
@@ -77,8 +83,9 @@ type rdapBootstrapRefresher interface {
 	RefreshBootstrap(context.Context) domain.RDAPBootstrapInfo
 }
 
-// WithMaintainerDomain enables the optional npm maintainer domain check. The
-// RDAP service list is refreshed from IANA once per service and cached under
+// WithMaintainerDomain enables the optional npm maintainer domain check.
+// PURL batches request release history for versionless npm inputs when the source supports it.
+// The RDAP service list is refreshed from IANA once per service and cached under
 // the user cache directory. See ADR-0030.
 func WithMaintainerDomain() Option {
 	return func(s *AnalysisService) {
@@ -276,7 +283,11 @@ func (s *AnalysisService) ProcessBatchPURLs(ctx context.Context, purls []string)
 	}
 
 	// Delegate parallel processing to Infrastructure layer
-	analyses, err := s.integrationService.AnalyzeFromPURLs(ctx, purls)
+	analyze := s.integrationService.AnalyzeFromPURLs
+	if src, ok := s.integrationService.(versionlessHistorySource); ok && s.maintainerDomainChecker != nil {
+		analyze = src.AnalyzeFromPURLsWithVersionlessReleaseHistory
+	}
+	analyses, err := analyze(ctx, purls)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch batch analyses: %w", err)
 	}

@@ -25,6 +25,16 @@ import (
 //
 // NOTE: This was extracted from service.go to reduce file size and isolate the PURL-centric workflow.
 func (s *IntegrationService) AnalyzeFromPURLs(ctx context.Context, purls []string) (map[string]*domain.Analysis, error) {
+	return s.analyzeFromPURLs(ctx, purls, false)
+}
+
+// AnalyzeFromPURLsWithVersionlessReleaseHistory also fetches release history for versionless npm PURLs.
+// See ADR-0030.
+func (s *IntegrationService) AnalyzeFromPURLsWithVersionlessReleaseHistory(ctx context.Context, purls []string) (map[string]*domain.Analysis, error) {
+	return s.analyzeFromPURLs(ctx, purls, true)
+}
+
+func (s *IntegrationService) analyzeFromPURLs(ctx context.Context, purls []string, versionlessReleaseHistory bool) (map[string]*domain.Analysis, error) {
 	if len(purls) == 0 {
 		return make(map[string]*domain.Analysis), nil
 	}
@@ -116,7 +126,7 @@ func (s *IntegrationService) AnalyzeFromPURLs(ctx context.Context, purls []strin
 	// Registry release history (best-effort): npm's publish time for every
 	// version, removed ones included, read by the lifecycle assessor to detect a
 	// release burst after a long silence. See ADR-0026.
-	s.enrichReleaseHistory(ctx, analyses)
+	s.enrichReleaseHistory(ctx, analyses, versionlessReleaseHistory)
 
 	// Manifest-level license fallback (best-effort): when deps.dev and GitHub
 	// `licenseInfo` left ProjectLicense or RequestedVersionLicenses missing /

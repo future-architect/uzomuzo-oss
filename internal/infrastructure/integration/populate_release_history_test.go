@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -46,7 +47,7 @@ func TestEnrichReleaseHistory(t *testing.T) {
 		"f": analysisFor("not a purl", "npm"),
 		"g": analysisFor("pkg:npm/unversioned", "npm"),
 	}
-	s.enrichReleaseHistory(context.Background(), analyses)
+	s.enrichReleaseHistory(context.Background(), analyses, false)
 
 	for _, k := range []string{"a", "b", "c"} {
 		h := analyses[k].ReleaseHistory
@@ -84,11 +85,73 @@ func TestEnrichReleaseHistory(t *testing.T) {
 	}
 }
 
+// TestEnrichReleaseHistory_Versionless pins that versionless npm PURLs are
+// fetched only when the batch requests them.
+func TestEnrichReleaseHistory_Versionless(t *testing.T) {
+	t.Parallel()
+	const (
+		leftPad = "pkg:npm/left-pad"
+		pinned  = "pkg:npm/left-pad@1.0.0"
+		scoped  = "pkg:npm/%40scope/pkg"
+		pypi    = "pkg:pypi/requests"
+	)
+	for _, tc := range []struct {
+		name      string
+		enabled   bool
+		wantPaths map[string]int
+	}{
+		{"flag on", true, map[string]int{"/left-pad": 1, "/@scope%2Fpkg": 1}},
+		{"flag off", false, map[string]int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			paths := map[string]int{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				paths[r.URL.EscapedPath()]++
+				mu.Unlock()
+				_, _ = w.Write([]byte(`{"time":{"1.0.0":"2020-01-01T00:00:00Z","1.0.1":"2023-01-01T00:00:00Z"}}`))
+			}))
+			t.Cleanup(srv.Close)
+			client := npmjs.NewClient()
+			client.SetBaseURL(srv.URL)
+			s := &IntegrationService{npmClient: client}
+			analyses := map[string]*domain.Analysis{
+				leftPad: analysisFor(leftPad, "npm"),
+				scoped:  analysisFor(scoped, "npm"),
+				pypi:    analysisFor(pypi, "pypi"),
+			}
+			if tc.enabled {
+				analyses[pinned] = analysisFor(pinned, "npm")
+			}
+
+			s.enrichReleaseHistory(t.Context(), analyses, tc.enabled)
+
+			for purl, a := range analyses {
+				h := a.ReleaseHistory
+				if !tc.enabled || purl == pypi {
+					if h != nil {
+						t.Errorf("%s: ReleaseHistory = %+v, want nil", purl, h)
+					}
+				} else if h == nil || h.Registry != domain.RegistryNpm || len(h.PublishedAt) != 2 {
+					t.Errorf("%s: ReleaseHistory = %+v, want npm history with two publish times", purl, h)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !maps.Equal(paths, tc.wantPaths) {
+				t.Errorf("requests = %v, want %v", paths, tc.wantPaths)
+			}
+		})
+	}
+}
+
 // TestEnrichReleaseHistory_NoClient pins the no-op without an npm client.
 func TestEnrichReleaseHistory_NoClient(t *testing.T) {
 	t.Parallel()
 	a := analysisFor("pkg:npm/left-pad@1.0.0", "npm")
-	(&IntegrationService{}).enrichReleaseHistory(context.Background(), map[string]*domain.Analysis{"a": a})
+	(&IntegrationService{}).enrichReleaseHistory(context.Background(), map[string]*domain.Analysis{"a": a}, false)
 	if a.ReleaseHistory != nil {
 		t.Error("want nil without a client")
 	}
@@ -114,9 +177,13 @@ func TestAnalyzeFromPURLs_PopulatesReleaseHistory(t *testing.T) {
 	svc := NewIntegrationService(github.NewClient(&config.Config{}), &stubDepsDevClient{}, WithNpmClient(nc))
 
 	const p = "pkg:npm/left-pad@1.0.0"
-	analyses, err := svc.AnalyzeFromPURLs(context.Background(), []string{p})
+	const versionless = "pkg:npm/left-pad"
+	analyses, err := svc.AnalyzeFromPURLs(t.Context(), []string{p, versionless})
 	if err != nil {
 		t.Fatalf("AnalyzeFromPURLs failed: %v", err)
+	}
+	if a := analyses[versionless]; a == nil || a.ReleaseHistory != nil {
+		t.Fatalf("expected an analysis without release history for %s", versionless)
 	}
 	a := analyses[p]
 	if a == nil {
@@ -161,10 +228,10 @@ func TestAnalyzeFromPURLs_PopulatesMaintainers(t *testing.T) {
 	nc.SetBaseURL(srv.URL)
 	svc := NewIntegrationService(github.NewClient(&config.Config{}), &stubDepsDevClient{}, WithNpmClient(nc))
 
-	purls := []string{"pkg:npm/node-ipc@1.0.0", "pkg:npm/node-ipc@1.0.1"}
-	analyses, err := svc.AnalyzeFromPURLs(context.Background(), purls)
+	purls := []string{"pkg:npm/node-ipc@1.0.0", "pkg:npm/node-ipc@1.0.1", "pkg:npm/node-ipc"}
+	analyses, err := svc.AnalyzeFromPURLsWithVersionlessReleaseHistory(t.Context(), purls)
 	if err != nil {
-		t.Fatalf("AnalyzeFromPURLs failed: %v", err)
+		t.Fatal(err)
 	}
 	for _, p := range purls {
 		a := analyses[p]
