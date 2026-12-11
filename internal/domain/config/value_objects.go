@@ -90,6 +90,7 @@ type Config struct {
 	DepsDev   DepsDevConfig             `yaml:"depsdev" json:"depsdev"`
 	Lifecycle LifecycleAssessmentConfig `yaml:"lifecycle" json:"lifecycle"`
 	Maven     MavenConfig               `yaml:"maven" json:"maven"`
+	Hex       HexConfig                 `yaml:"hex" json:"hex"`
 }
 
 // AppConfig represents general application settings
@@ -123,6 +124,12 @@ type DepsDevConfig struct {
 type MavenConfig struct {
 	// BaseURL is the Maven repository base (e.g., https://repo.maven.apache.org/maven2 or a regional mirror)
 	BaseURL string `yaml:"base_url" json:"base_url"`
+}
+
+// HexConfig represents hex.pm API access configuration
+type HexConfig struct {
+	// APIKey is an optional hex.pm API key (HEX_API_KEY) that raises the rate limit. Empty means anonymous access.
+	APIKey string `yaml:"api_key" json:"api_key"`
 }
 
 // LifecycleAssessmentConfig represents lifecycle assessment tuning parameters

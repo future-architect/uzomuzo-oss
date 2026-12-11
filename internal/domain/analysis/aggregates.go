@@ -252,7 +252,7 @@ func (a *Analysis) HasCommitData() bool {
 //   - golang: `go get` resolves modules from Git tags/commits via the Go module proxy
 //   - composer: Composer can resolve packages directly from VCS repositories (VCS mode)
 //
-// Registry-dependent ecosystems (npm, pypi, maven, nuget, cargo, gem):
+// Registry-dependent ecosystems (npm, pypi, maven, nuget, cargo, gem, hex):
 //
 //	Consumers install from a central registry; commits alone do not reach users.
 func (a *Analysis) IsVCSDirectDelivery() bool {

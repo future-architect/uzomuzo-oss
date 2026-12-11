@@ -198,6 +198,7 @@ func NewAnalysisServiceFromConfig(cfg *config.Config, opts ...Option) *AnalysisS
 	rgClient := rubygems.NewClient()
 	pkgClient := packagist.NewClient()
 	hxClient := hex.NewClient()
+	hxClient.SetAPIKey(cfg.Hex.APIKey)
 	pyClient := pypi.NewClient()
 	mvClient := maven.NewClient()
 	if u := strings.TrimSpace(cfg.Maven.BaseURL); u != "" {
@@ -208,7 +209,7 @@ func NewAnalysisServiceFromConfig(cfg *config.Config, opts ...Option) *AnalysisS
 	osvClient := osv.NewClient()
 	cdClient := clearlydefined.NewClient()
 	depsdevClient := depsdev.NewDepsDevClient(&cfg.DepsDev)
-	// Attach npmjs, RubyGems and Packagist clients to enable repository URL fallbacks
+	// Attach registry clients (npmjs, NuGet, Maven, RubyGems, Packagist, Hex, PyPI) to enable repository URL fallbacks
 	depsdevClient = depsdevClient.
 		WithNPM(npmjs.NewClient()).
 		WithNuGet(nuget.NewClient()).
@@ -347,7 +348,7 @@ func (s *AnalysisService) enrichAndAssess(ctx context.Context, analyses map[stri
 		}
 		// Registry fallback: when deps.dev cannot find a package but a registry-based
 		// evaluator (PyPI classifier, Packagist abandoned, NuGet deprecated, npm
-		// deprecated, Maven relocated) determines a terminal EOL state, apply the
+		// deprecated, Maven relocated, Hex retired release) determines a terminal EOL state, apply the
 		// result and clear the not-found error so the analysis enters the normal
 		// assessment pipeline.
 		if common.IsResourceNotFoundError(analysis.Error) && isRegistryResolvedEOL(e) {

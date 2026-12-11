@@ -44,7 +44,9 @@ func DefaultRetryConfig() RetryConfig {
 // RegistryRetryConfig returns the shared fast-fail retry policy for registry
 // metadata lookups: 2 retries with a 400 ms base backoff and a 2 s cap.
 // All registry clients (crates, pypi, npmjs, rubygems, packagist) use this
-// policy so their behavior stays consistent.
+// policy so their behavior stays consistent; the hex client starts from it but
+// allows 3 retries and waits up to 60 s for Retry-After, because hex.pm limits
+// requests per minute.
 func RegistryRetryConfig() RetryConfig {
 	return RetryConfig{
 		MaxRetries:        2,

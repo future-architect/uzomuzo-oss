@@ -21,6 +21,7 @@ func TestEvaluator_HexRetired(t *testing.T) {
 		{"live release", "pkg:hex/cowlib@2.21.0", false, 1},
 		{"unversioned PURL", "pkg:hex/cowlib", false, 0},
 		{"other ecosystem", "pkg:cargo/cowlib@2.7.1", false, 0},
+		{"private organization package sharing a public name", "pkg:hex/acme/cowlib@2.7.1", false, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

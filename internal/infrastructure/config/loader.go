@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/future-architect/uzomuzo-oss/internal/common"
@@ -117,6 +118,10 @@ func (s *ConfigService) loadFromEnvironment(config *domainConfig.Config) {
 	// Maven configuration
 	if val := os.Getenv("MAVEN_BASE_URL"); val != "" {
 		config.Maven.BaseURL = val
+	}
+	// Hex configuration
+	if val := strings.TrimSpace(os.Getenv("HEX_API_KEY")); val != "" {
+		config.Hex.APIKey = val
 	}
 	if val := os.Getenv("DEPSDEV_TIMEOUT"); val != "" {
 		if timeout, err := time.ParseDuration(val); err == nil {

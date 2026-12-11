@@ -498,7 +498,13 @@ func (e *Evaluator) applyCargoYanked(ctx context.Context, a *domain.Analysis, st
 // invalid, other). Retirement is per release, so an unversioned OriginalPURL is a
 // no-op, as in applyCargoYanked. See ADR-0021.
 func (e *Evaluator) applyHexRetired(ctx context.Context, a *domain.Analysis, status *domain.EOLStatus) bool {
-	if e.hex == nil {
+	if e.hex == nil || a == nil {
+		return false
+	}
+	// A namespaced PURL is a private Hex organization package. hex.pm's public
+	// endpoint would return the public package of the same name, whose
+	// retirements say nothing about the private one.
+	if parsed, err := purl.NewParser().Parse(a.OriginalPURL); err == nil && parsed.Namespace() != "" {
 		return false
 	}
 	return e.applyRegistryYanked(ctx, a, status, "hex", domain.RegistryHex, true,

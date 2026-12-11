@@ -8,6 +8,7 @@ import (
 
 	"github.com/future-architect/uzomuzo-oss/internal/common/purl"
 	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
+	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/hex"
 )
 
 // enrichHexAdvisories records hex.pm security advisories on Hex analyses.
@@ -16,12 +17,13 @@ import (
 // version every advisory consumer reads (ReleaseInfo.LatestVersionDetail and
 // the lifecycle assessor). An existing StableVersion is left untouched.
 //
-// hex.pm scores are CVSS v4.0 and are stored in CVSS3Score: the two versions
-// share the severity bands (LOW < 4.0, MEDIUM < 7.0, HIGH < 9.0, CRITICAL), but
-// a v4.0 score is not numerically equal to the v3.1 score of the same advisory.
+// hex.pm publishes CVSS v3.x scores for older advisories and v4.0 scores for
+// newer ones. Each score goes to the field of its version (CVSS3Score or
+// CVSS4Score), as deps.dev and OSV scores do. See ADR-0037.
 //
 // Must run after enrichAdvisorySeverity: deps.dev returns GHSA records for Hex
-// advisories with cvss3Score 0, which would overwrite the hex.pm score.
+// advisories with cvss3Score 0 and its own title, which would overwrite the
+// hex.pm v3 score and title.
 // Namespaced PURLs (private Hex organizations) are skipped.
 func (s *IntegrationService) enrichHexAdvisories(ctx context.Context, analyses map[string]*domain.Analysis) {
 	if s.hexClient == nil || len(analyses) == 0 {
@@ -52,7 +54,7 @@ func (s *IntegrationService) enrichHexAdvisories(ctx context.Context, analyses m
 }
 
 // fetchHexStable returns the latest stable Hex release with its advisories,
-// sorted by score descending as enrichVersionAdvisories does for deps.dev.
+// sorted by effective score descending as enrichVersionAdvisories does for deps.dev.
 func (s *IntegrationService) fetchHexStable(ctx context.Context, name string) (*domain.VersionDetail, bool, error) {
 	version, advs, err := s.hexClient.GetStableAdvisories(ctx, name)
 	if err != nil || version == "" {
@@ -60,14 +62,31 @@ func (s *IntegrationService) fetchHexStable(ctx context.Context, name string) (*
 	}
 	vd := &domain.VersionDetail{Version: version}
 	for _, adv := range advs {
-		src, u := classifyAdvisory(adv.ID)
-		vd.Advisories = append(vd.Advisories, domain.Advisory{
-			ID: adv.ID, Source: src, URL: u, Title: adv.Summary,
-			CVSS3Score: adv.CVSSScore, Severity: domain.SeverityFromCVSS3(adv.CVSSScore),
-		})
+		vd.Advisories = append(vd.Advisories, hexAdvisory(adv))
 	}
 	sort.SliceStable(vd.Advisories, func(i, j int) bool {
-		return vd.Advisories[i].CVSS3Score > vd.Advisories[j].CVSS3Score
+		left, _ := vd.Advisories[i].EffectiveSeverityScore()
+		right, _ := vd.Advisories[j].EffectiveSeverityScore()
+		return left > right
 	})
 	return vd, true, nil
+}
+
+// hexAdvisory converts a hex.pm advisory, storing its score under the CVSS
+// version that its vector names. A score without a recognized vector is left
+// unknown rather than guessed.
+func hexAdvisory(adv hex.SecurityAdvisory) domain.Advisory {
+	src, u := classifyAdvisory(adv.ID)
+	out := domain.Advisory{ID: adv.ID, Source: src, URL: u, Title: adv.Summary}
+	if adv.CVSSScore != nil {
+		switch {
+		case strings.HasPrefix(adv.CVSSVector, "CVSS:4.0/"):
+			out.CVSS4Score, out.CVSS4Known = *adv.CVSSScore, true
+		case strings.HasPrefix(adv.CVSSVector, "CVSS:3."):
+			out.CVSS3Score = *adv.CVSSScore
+		}
+	}
+	score, known := out.EffectiveSeverityScore()
+	out.Severity = domain.SeverityFromScore(score, known)
+	return out
 }

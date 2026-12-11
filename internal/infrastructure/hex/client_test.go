@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+
+	"github.com/Masterminds/semver/v3"
 )
 
 func TestClient(t *testing.T) {
@@ -36,6 +38,55 @@ func TestClient(t *testing.T) {
 	}
 }
 
+func TestGetRepoURL_LabelChoice(t *testing.T) {
+	tests := []struct {
+		name  string
+		links string
+		want  string
+	}{
+		{"sponsor label sorts before GitHub", `{"Funding":"https://github.com/sponsors/essen","GitHub":"https://github.com/ninenines/cowlib"}`, "https://github.com/ninenines/cowlib"},
+		{"changelog blob link sorts before GitHub", `{"Changelog":"https://github.com/other/fork/blob/main/CHANGELOG.md","GitHub":"https://github.com/elixir-plug/plug"}`, "https://github.com/elixir-plug/plug"},
+		{"only a blob link, trimmed to owner/repo", `{"Changelog":"https://github.com/elixir-plug/plug/blob/main/CHANGELOG.md"}`, "https://github.com/elixir-plug/plug"},
+		{"only a sponsor link", `{"Sponsor":"https://github.com/sponsors/essen"}`, ""},
+		{"only a GitHub user page", `{"Author":"https://github.com/users/essen/projects"}`, ""},
+		{"only a marketplace page", `{"CI":"https://github.com/marketplace/actions/setup-beam"}`, ""},
+		{"GitHub page owner in mixed case", `{"Sponsor":"https://github.com/Sponsors/essen"}`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"meta":{"links":` + tt.links + `}}`))
+			}))
+			defer srv.Close()
+			c := NewClient()
+			c.SetBaseURL(srv.URL)
+			got, err := c.GetRepoURL(context.Background(), "pkg")
+			if err != nil {
+				t.Fatalf("GetRepoURL error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("GetRepoURL = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestGithubRepoURL_RejectsGitHubPages pins every GitHub site path that
+// githubRepoURL refuses to take as an owner.
+func TestGithubRepoURL_RejectsGitHubPages(t *testing.T) {
+	for _, owner := range []string{"sponsors", "orgs", "users", "apps", "marketplace", "topics", "features", "collections",
+		"advisories", "settings", "about", "enterprise", "login"} {
+		t.Run(owner, func(t *testing.T) {
+			if got := githubRepoURL("https://github.com/" + owner + "/x"); got != "" {
+				t.Errorf("githubRepoURL(%q) = %q, want empty", owner, got)
+			}
+		})
+	}
+	if got := githubRepoURL("https://github.com/elixir-plug/plug/tree/main"); got != "https://github.com/elixir-plug/plug" {
+		t.Errorf("githubRepoURL(repo tree link) = %q", got)
+	}
+}
+
 func TestGetStableAdvisories(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"latest_stable_version":"1.5.0","security_advisories":[
@@ -60,5 +111,33 @@ func TestGetStableAdvisories(t *testing.T) {
 	// GHSA wins over its EEF alias; fixed ranges and withdrawn records drop out.
 	if want := []string{"GHSA-aaaa", "EEF-CVE-2026-3"}; !slices.Equal(ids, want) {
 		t.Fatalf("ids = %v, want %v", ids, want)
+	}
+}
+
+// TestAffects pins how ranges copied from live hex.pm advisories (phoenix,
+// earmark) are read against a latest stable release.
+func TestAffects(t *testing.T) {
+	phoenix := []string{">= 1.2.0 and < 1.5.16", ">= 1.6.0-rc.0 and < 1.6.18", ">= 1.7.0-rc.0 and < 1.7.25", ">= 1.8.0-rc.0 and < 1.8.17"}
+	tests := []struct {
+		name    string
+		ranges  []string
+		version string
+		want    bool
+	}{
+		{"last affected release", phoenix, "1.8.16", true},
+		{"first fixed release", phoenix, "1.8.17", false},
+		{"release in an older affected line", phoenix, "1.6.17", true},
+		{"prerelease upper bound includes the stable line below it", []string{">= 1.4.1 and <= 1.5.0-pre1"}, "1.4.50", true},
+		{"open-ended range", []string{">= 0.3.0"}, "1.4.0", true},
+		{"no ranges", nil, "1.0.0", true},
+		{"unparseable range", []string{">= 1.0 and garbage"}, "2.0.0", true},
+		{"Elixir ~> range counts as affected", []string{"~> 1.2"}, "1.5.0", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := affects(tt.ranges, semver.MustParse(tt.version)); got != tt.want {
+				t.Errorf("affects(%v, %s) = %v, want %v", tt.ranges, tt.version, got, tt.want)
+			}
+		})
 	}
 }

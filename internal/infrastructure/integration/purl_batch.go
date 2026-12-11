@@ -159,7 +159,8 @@ func (s *IntegrationService) AnalyzeFromPURLs(ctx context.Context, purls []strin
 	confirmedDirect := s.enrichAdvisorySeverity(ctx, analyses, true)
 
 	// Hex advisories from hex.pm (best-effort). After enrichAdvisorySeverity so
-	// deps.dev's zero CVSS3 for Hex GHSA records cannot overwrite hex.pm scores.
+	// deps.dev's zero CVSS3 score and title for Hex GHSA records cannot
+	// overwrite the hex.pm v3 score and title.
 	s.enrichHexAdvisories(ctx, analyses)
 
 	// Transitive advisory enrichment (best-effort).
