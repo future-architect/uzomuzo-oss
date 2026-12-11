@@ -19,9 +19,12 @@ go run ./scripts/license-coverage report scripts/license-coverage/testdata/*.res
 uses the last line per PURL. Use a new `-out` file for a new sample: `run`
 refuses a results file holding PURLs or strata the sample does not have.
 
-`run` retries every PURL whose last record carries an error. `report` excludes
-a record only when it has an error **and** no license data; a record with an
-error such as "repository not found" but with license data is counted.
+`run` retries every PURL whose last record carries an error. The evaluator
+only logs a failed Maven POM or ClearlyDefined.io lookup, so `run` copies that
+log warning into the record's error ("license tier failed: ...") to retry it
+too. `report` excludes a record only when it has an error **and** no license
+data; a record with an error such as "repository not found" but with license
+data is counted.
 
 ## How a package is counted
 
@@ -51,35 +54,36 @@ header comments.
 The strata are chosen differently per ecosystem, so **do not compare rates
 across ecosystems**; compare a stratum with itself over time.
 
-## Result (run 2026-12-10 / 2026-12-11, origin/main at 8e65fce)
+## Result (run 2026-12-11, origin/main at 8e65fce)
 
 | ecosystem | stratum | evaluated | SPDX | non-standard only | nothing | not found (SPDX missing) |
 |---|---|---:|---:|---:|---:|---:|
 | maven | popular | 124 | 112/124 (90%) | 12/124 (10%) | 0/124 (0%) | 12/124 (10%) |
-| maven | tail | 96 | 91/96 (95%) | 3/96 (3%) | 2/96 (2%) | 5/96 (5%) |
+| maven | tail | 96 | 92/96 (96%) | 2/96 (2%) | 2/96 (2%) | 4/96 (4%) |
 | nuget | popular | 200 | 182/200 (91%) | 18/200 (9%) | 0/200 (0%) | 18/200 (9%) |
 | nuget | tail | 100 | 84/100 (84%) | 16/100 (16%) | 0/100 (0%) | 16/100 (16%) |
-| pypi | popular | 200 | 194/200 (97%) | 6/200 (3%) | 0/200 (0%) | 6/200 (3%) |
+| pypi | popular | 200 | 193/200 (96%) | 7/200 (4%) | 0/200 (0%) | 7/200 (4%) |
 | pypi | tail | 100 | 90/100 (90%) | 4/100 (4%) | 6/100 (6%) | 10/100 (10%) |
 
-No record was excluded. 20 records (Maven 8, NuGet 6, PyPI 6) carry
-"repository not found" from GitHub with license data from other tiers; a
-rerun returned the same values for all 20. The evaluator only logs, and does
-not return, a failed Maven POM or ClearlyDefined.io lookup, so such a failure
-cannot be told apart from a miss in these files.
+No record was excluded. The first pass logged 10 failed Maven POM or
+ClearlyDefined.io lookups; retrying with `run` cleared all but one. The one
+left, `pkg:maven/wsdl4j/wsdl4j@1.6.3`, fails every time because its POM
+declares ISO-8859-1, which the POM reader does not decode; it still counts as
+SPDX (`CPL-1.0` from ClearlyDefined.io). 20 records (Maven 8, NuGet 6, PyPI 6)
+carry "repository not found" from GitHub with license data from other tiers.
 
 Which tier produced the counted license (both strata together):
 
 | source | maven | nuget | pypi |
 |---|---:|---:|---:|
-| depsdev-version-spdx | 163 | 237 | 240 |
-| clearlydefined-spdx | 12 | 13 | 13 |
-| maven-pom-spdx | 14 | - | - |
-| project-fallback | 11 | 14 | 20 |
-| depsdev-project-spdx | 2 | 2 | 11 |
+| depsdev-version-spdx | 173 | 234 | 238 |
+| clearlydefined-spdx | 13 | 13 | 13 |
+| maven-pom-spdx | 6 | - | - |
+| project-fallback | 11 | 17 | 21 |
+| depsdev-project-spdx | - | 2 | 11 |
 | github-project-spdx | 1 | - | - |
-| depsdev-version-raw (non-standard) | 15 | 30 | 7 |
-| github-project-nonstandard | - | 4 | 3 |
+| depsdev-version-raw (non-standard) | 14 | 30 | 9 |
+| github-project-nonstandard | - | 4 | 2 |
 | (none) | 2 | - | 6 |
 
 ## Limits of this sample
@@ -91,7 +95,7 @@ Which tier produced the counted license (both strata together):
   baseline came from a different population and is not reproduced or refuted
   by this table.
 - **Most counted licenses need a version.** They come from the version-level
-  tier (`depsdev-version-spdx`: Maven 163/220, NuGet 237/300, PyPI 240/300),
+  tier (`depsdev-version-spdx`: Maven 173/220, NuGet 234/300, PyPI 238/300),
   which looks the license up by the version in the PURL. An inventory of
   unversioned PURLs does not get this tier until #348 lands.
 - **The Maven tail is not legacy.** Maven Central's search orders artifacts by
