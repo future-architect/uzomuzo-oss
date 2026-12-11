@@ -26,6 +26,11 @@ func TestOutcomeAndSource(t *testing.T) {
 	}{
 		{"error without license is a fetch failure", record{Error: "boom"}, "error", "(none)"},
 		{"error with license still counts", record{Error: "repository not found", VersionLicense: spdx}, "spdx", "depsdev-version-spdx"},
+		{"tier failure with SPDX counts", record{Error: "license tier failed: license_manifest_fetch_failed", ProjectLicense: projSPDX}, "spdx", "maven-pom-spdx"},
+		{"tier failure with only non-standard is excluded", record{Error: "license tier failed: license_clearlydefined_fetch_failed", VersionLicense: raw}, "error", "depsdev-version-raw"},
+		{"other error with only non-standard is excluded", record{Error: "GitHub API request failed: rate limited", VersionLicense: raw}, "error", "depsdev-version-raw"},
+		{"repository not found with only non-standard counts", record{Error: "GitHub API request failed: repository not found", VersionLicense: raw}, "nonstandard", "depsdev-version-raw"},
+		{"repository not found with nothing counts", record{Error: "GitHub API request failed: repository not found"}, "none", "(none)"},
 		{"version SPDX", record{VersionLicense: spdx}, "spdx", "depsdev-version-spdx"},
 		{"project SPDX under raw version", record{VersionLicense: raw, ProjectLicense: projSPDX}, "spdx", "maven-pom-spdx"},
 		{"only non-standard", record{VersionLicense: raw, ProjectLicense: projRaw}, "nonstandard", "depsdev-version-raw"},
@@ -152,6 +157,73 @@ func TestInstallCaptureDoesNotHang(t *testing.T) {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("log output lacks %q: %s", want, buf.String())
 		}
+	}
+}
+
+func TestReadRecordsUnfinishedLastLine(t *testing.T) {
+	good := `{"ecosystem":"maven","stratum":"popular","purl":"pkg:maven/a/b@1"}` + "\n"
+	partial := `{"ecosystem":"maven","stratum":"popular","purl":"pkg:mav`
+	tests := []struct {
+		name           string
+		content        string
+		wantRecs       int
+		wantUnfinished int
+		wantErr        bool
+	}{
+		{"complete file", good + good, 2, 0, false},
+		{"partial last line", good + partial, 1, len(partial), false},
+		{"only a partial line", partial, 0, len(partial), false},
+		{"trailing spaces without newline", good + "  ", 1, 0, false},
+		{"malformed line with newline", good + partial + "\n" + good, 0, 0, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "r.jsonl")
+			if err := os.WriteFile(path, []byte(tt.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			recs, unfinished, err := readRecords(path)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if len(recs) != tt.wantRecs || unfinished != tt.wantUnfinished {
+				t.Errorf("got %d records, %d unfinished bytes; want %d, %d", len(recs), unfinished, tt.wantRecs, tt.wantUnfinished)
+			}
+		})
+	}
+}
+
+// TestDropUnfinishedLineLetsRunAppend checks the resume path run takes: after
+// the partial line is cut, an appended record reads back cleanly.
+func TestDropUnfinishedLineLetsRunAppend(t *testing.T) {
+	good := `{"ecosystem":"maven","stratum":"popular","purl":"pkg:maven/a/b@1"}` + "\n"
+	path := filepath.Join(t.TempDir(), "r.jsonl")
+	if err := os.WriteFile(path, []byte(good+`{"ecosystem":"mav`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, unfinished, err := readRecords(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dropUnfinishedLine(path, unfinished); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"ecosystem":"maven","stratum":"popular","purl":"pkg:maven/c/d@2"}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recs, unfinished, err := readRecords(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unfinished != 0 || len(recs) != 2 || recs[0].PURL != "pkg:maven/a/b@1" || recs[1].PURL != "pkg:maven/c/d@2" {
+		t.Errorf("after resume got %+v (unfinished %d)", recs, unfinished)
 	}
 }
 

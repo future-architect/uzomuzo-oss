@@ -21,7 +21,7 @@
 package main
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -373,9 +373,16 @@ func runEvaluate(ctx context.Context, in, out string, chunk int) error {
 	if err != nil {
 		return err
 	}
-	recs, err := readRecords(out)
+	recs, unfinished, err := readRecords(out)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if unfinished > 0 {
+		// An interrupted write leaves a partial line; appending after it would
+		// glue the next record onto it and make the file unreadable.
+		if err := dropUnfinishedLine(out, unfinished); err != nil {
+			return err
+		}
 	}
 	if err := checkSameSample(rows, recs); err != nil {
 		return fmt.Errorf("%s: %w; write results for a new sample to a new -out file", out, err)
@@ -605,21 +612,27 @@ func ecosystemOf(purl string) string {
 // outcome classifies one record: "spdx" when either the version-level or the
 // project-level license has a usable SPDX expression (not NOASSERTION),
 // "nonstandard" when only an unmapped upstream value exists, "none" when both
-// are empty. An analysis
-// error alone does not exclude a record: errors such as "repository not found"
-// are permanent and the license tiers still ran. Only an error with no
-// license data at all is treated as a possibly transient fetch failure.
+// are empty, and "error" (excluded) when the record has no SPDX expression and
+// an error a retry may clear. A failed tier may have been the one that would
+// have found SPDX, so counting such a record as a miss would let a transient
+// outage raise the miss rate. An SPDX hit is counted whatever the error.
 func outcome(r record) string {
 	switch {
-	case r.Error != "" && r.VersionLicense == (license{}) && r.ProjectLicense == (license{}):
-		return "error"
 	case usable(r.VersionLicense) || usable(r.ProjectLicense):
 		return "spdx"
+	case r.Error != "" && !permanentError(r.Error):
+		return "error"
 	case r.VersionLicense != (license{}) || r.ProjectLicense != (license{}):
 		return "nonstandard"
 	default:
 		return "none"
 	}
+}
+
+// permanentError reports errors a retry cannot change: the GitHub repository
+// named by the package does not exist, and the other tiers still ran.
+func permanentError(e string) bool {
+	return strings.Contains(e, "repository not found")
 }
 
 // effectiveSource names the tier that produced the counted license, using
@@ -648,9 +661,12 @@ func runReport(paths []string, w io.Writer) error {
 	latest := map[string]record{}
 	var order []string
 	for _, p := range paths {
-		recs, err := readRecords(p)
+		recs, unfinished, err := readRecords(p)
 		if err != nil {
 			return err
+		}
+		if unfinished > 0 {
+			fmt.Fprintf(os.Stderr, "%s: ignored an unfinished last line (%d bytes); rerun run to complete it\n", p, unfinished)
 		}
 		for _, r := range recs {
 			if _, ok := latest[r.PURL]; !ok {
@@ -733,29 +749,48 @@ func frac(n, d int) string {
 	return fmt.Sprintf("%d/%d (%.0f%%)", n, d, 100*float64(n)/float64(d))
 }
 
-func readRecords(path string) ([]record, error) {
-	f, err := os.Open(path)
+// readRecords reads a results file. A last line without a trailing newline is
+// an interrupted write (run writes each record and its newline in one call):
+// it is not returned, and unfinished is its length in bytes. A malformed line
+// that ends in a newline is an error.
+func readRecords(path string) (recs []record, unfinished int, err error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", path, err)
+		return nil, 0, fmt.Errorf("read %s: %w", path, err)
 	}
-	defer f.Close()
-	var recs []record
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		if strings.TrimSpace(sc.Text()) == "" {
+	for n := 1; len(data) > 0; n++ {
+		line, rest, complete := bytes.Cut(data, []byte("\n"))
+		if !complete {
+			if len(bytes.TrimSpace(line)) == 0 {
+				return recs, 0, nil
+			}
+			return recs, len(line), nil
+		}
+		data = rest
+		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		var r record
-		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+		if err := json.Unmarshal(line, &r); err != nil {
+			return nil, 0, fmt.Errorf("%s line %d: %w", path, n, err)
 		}
 		recs = append(recs, r)
 	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
+	return recs, 0, nil
+}
+
+// dropUnfinishedLine cuts the last n bytes, the unfinished line readRecords
+// found, off the results file.
+func dropUnfinishedLine(path string, n int) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", path, err)
 	}
-	return recs, nil
+	if err := os.Truncate(path, info.Size()-int64(n)); err != nil {
+		return fmt.Errorf("drop unfinished line of %s: %w", path, err)
+	}
+	fmt.Fprintf(os.Stderr, "%s: dropped an unfinished last line (%d bytes); its PURL runs again\n", path, n)
+	return nil
 }
 
 // ---- http helpers ----

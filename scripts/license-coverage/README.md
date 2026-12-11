@@ -16,15 +16,19 @@ go run ./scripts/license-coverage report scripts/license-coverage/testdata/*.res
 ```
 
 `run` appends one JSON line per PURL, so an interrupted run resumes; `report`
-uses the last line per PURL. Use a new `-out` file for a new sample: `run`
-refuses a results file holding PURLs or strata the sample does not have.
+uses the last line per PURL. A last line cut short by an interrupted write is
+ignored by `report` and removed by `run`, which then evaluates that PURL again.
+Use a new `-out` file for a new sample: `run` refuses a results file holding
+PURLs or strata the sample does not have.
 
 `run` retries every PURL whose last record carries an error. The evaluator
 only logs a failed Maven POM or ClearlyDefined.io lookup, so `run` copies that
 log warning into the record's error ("license tier failed: ...") to retry it
-too. `report` excludes a record only when it has an error **and** no license
-data; a record with an error such as "repository not found" but with license
-data is counted.
+too. `report` excludes a record that has an error and no usable SPDX
+expression, because the failed lookup may have been the one that would have
+found SPDX; run `run` again before reporting. Two cases are still counted: a
+record with an SPDX expression, whatever the error, and a record whose only
+error is "repository not found" from GitHub, which a retry does not change.
 
 ## How a package is counted
 
