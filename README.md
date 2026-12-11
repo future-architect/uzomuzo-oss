@@ -257,6 +257,8 @@ A version published within the last seven days (configurable) gets a `release_ag
 
 An archived or disabled repository keeps its lifecycle label (usually Stalled; see [ADR-0020](docs/adr/0020-archived-registry-liveness.md)), and the fact is shown next to it: the table view appends `· archived` or `· disabled`, JSON has `archived` and `disabled` booleans, and CSV ends with `archived` and `disabled` columns. `--fail-on archived` and `--fail-on disabled` gate on them whatever the label — useful for GitHub Actions (`--include-actions`), which have no registry and so never get an EOL label. Both values require `GITHUB_TOKEN`. See [ADR-0029](docs/adr/0029-archived-disabled-are-facts.md).
 
+`--deny-licenses GPL-3.0-only,AGPL-3.0-only` (comma-separated SPDX IDs) exits with code 1 when a dependency's `version_license` is on the list, names each such dependency on stderr (`license-denied: <purl> (<license>)`), and reports it in SARIF under the `uzomuzo/license-denied` rule. An `OR` expression fails only when every choice is denied, IDs match exactly, and a license that is unknown or cannot be mapped to an SPDX ID never fails the gate. An input with no version is checked only when uzomuzo could still resolve a `version_license` for it (`pkg:npm/lodash` gets `CC0-1.0 OR MIT`). When it could not, as for `pkg:pypi/pymupdf`, the dependency is not checked and is counted on the `license-unchecked` line. Like `--fail-on`, any non-empty list also fails on malicious versions. See [Denied licenses](docs/usage.md#denied-licenses---deny-licenses) and [ADR-0039](docs/adr/0039-license-deny-gate.md).
+
 <a id="assessment-precision-by-data-availability"></a>
 
 ## What Makes uzomuzo Different

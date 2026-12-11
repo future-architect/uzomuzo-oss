@@ -30,6 +30,7 @@ const (
 	sarifRuleReviewNeeded       = "uzomuzo/review-needed"
 	sarifRuleDormantRelease     = "uzomuzo/dormant-release"
 	sarifRuleActive             = "uzomuzo/active"
+	sarifRuleLicenseDenied      = "uzomuzo/license-denied"
 )
 
 // See ADR-0034.
@@ -96,6 +97,11 @@ type sarifRegion struct {
 
 func renderScanSARIF(w io.Writer, entries []audit.AuditEntry, opts scanRenderOptions) error {
 	rules := sarifRules()
+	if opts.Policy.DeniesLicenses() {
+		// Appended last and only with a deny list, so output without the flag
+		// and the existing ruleIndex values stay unchanged. See ADR-0039.
+		rules = append(rules, sarifRule{ID: sarifRuleLicenseDenied, Name: "LicenseDenied", ShortDescription: sarifText{Text: "Dependency license is denied by --deny-licenses"}, HelpURI: "https://github.com/future-architect/uzomuzo-oss/blob/main/docs/usage.md#denied-licenses---deny-licenses", DefaultConfiguration: sarifConfiguration{Level: "warning"}})
+	}
 	indexes := make(map[string]int, len(rules))
 	for i, r := range rules {
 		indexes[r.ID] = i
@@ -104,17 +110,19 @@ func renderScanSARIF(w io.Writer, entries []audit.AuditEntry, opts scanRenderOpt
 	results := make([]sarifResult, 0, len(entries))
 	for i := range entries {
 		e := &entries[i]
-		matched := len(opts.Policy.Matches(e)) > 0
-		if e.Verdict == audit.VerdictOK && !matched {
+		// The license result carries a license-denied match; the lifecycle
+		// result keeps the level it has without --deny-licenses.
+		matched, licenseDenied := false, false
+		for _, m := range opts.Policy.Matches(e) {
+			if m == scan.FailLicenseDenied {
+				licenseDenied = true
+			} else {
+				matched = true
+			}
+		}
+		if e.Verdict == audit.VerdictOK && !matched && !licenseDenied {
 			continue
 		}
-		level := "note"
-		if matched {
-			level = "error"
-		} else if e.Verdict == audit.VerdictReplace {
-			level = "warning"
-		}
-		rule := sarifRuleID(e)
 		identity := e.PURL
 		if strings.HasPrefix(identity, "pkg:") {
 			if versionless, err := purl.WithVersion(identity, ""); err == nil {
@@ -125,20 +133,21 @@ func renderScanSARIF(w io.Writer, entries []audit.AuditEntry, opts scanRenderOpt
 		if e.Source != audit.SourceDirect {
 			artifact = ""
 		}
-		digest := sha256.Sum256([]byte(rule + "|" + identity + "|" + artifact))
-		result := sarifResult{RuleID: rule, RuleIndex: indexes[rule], Level: level, Message: sarifText{Text: sarifMessage(e)}, PartialFingerprints: map[string]string{"uzomuzoFinding/v1": hex.EncodeToString(digest[:])}}
-		if artifact != "" {
-			if opts.SBOM {
-				result.Locations = []sarifLocation{{PhysicalLocation: sarifPhysicalLocation{ArtifactLocation: sarifArtifactLocation{URI: artifact}}}}
-			} else {
-				for _, loc := range e.Locations {
-					if loc.Line > 0 {
-						result.Locations = append(result.Locations, sarifLocation{PhysicalLocation: sarifPhysicalLocation{ArtifactLocation: sarifArtifactLocation{URI: artifact}, Region: &sarifRegion{StartLine: loc.Line}}})
-					}
-				}
+		locations := sarifLocations(e, artifact, opts.SBOM)
+		if e.Verdict != audit.VerdictOK || matched {
+			level := "note"
+			if matched {
+				level = "error"
+			} else if e.Verdict == audit.VerdictReplace {
+				level = "warning"
 			}
+			rule := sarifRuleID(e)
+			results = append(results, sarifResult{RuleID: rule, RuleIndex: indexes[rule], Level: level, Message: sarifText{Text: sarifMessage(e)}, Locations: locations, PartialFingerprints: sarifFingerprint(rule, identity, artifact)})
 		}
-		results = append(results, result)
+		if licenseDenied {
+			message := fmt.Sprintf("%s: license %s is denied by --deny-licenses", e.PURL, e.Analysis.RequestedVersionLicense.Expression)
+			results = append(results, sarifResult{RuleID: sarifRuleLicenseDenied, RuleIndex: indexes[sarifRuleLicenseDenied], Level: "error", Message: sarifText{Text: message}, Locations: locations, PartialFingerprints: sarifFingerprint(sarifRuleLicenseDenied, identity, artifact)})
+		}
 	}
 	log := sarifLog{Schema: "https://json.schemastore.org/sarif-2.1.0.json", Version: "2.1.0", Runs: []sarifRun{{Tool: sarifTool{Driver: sarifDriver{Name: "uzomuzo", Version: opts.ToolVersion, Rules: rules}}, Results: results}}}
 	enc := json.NewEncoder(w)
@@ -147,6 +156,30 @@ func renderScanSARIF(w io.Writer, entries []audit.AuditEntry, opts scanRenderOpt
 		return fmt.Errorf("failed to encode SARIF output: %w", err)
 	}
 	return nil
+}
+
+// sarifLocations returns the result locations for an entry: none when artifact
+// is empty, the artifact alone for an SBOM, otherwise one per declaration line.
+func sarifLocations(e *audit.AuditEntry, artifact string, sbom bool) []sarifLocation {
+	if artifact == "" {
+		return nil
+	}
+	if sbom {
+		return []sarifLocation{{PhysicalLocation: sarifPhysicalLocation{ArtifactLocation: sarifArtifactLocation{URI: artifact}}}}
+	}
+	var locations []sarifLocation
+	for _, loc := range e.Locations {
+		if loc.Line > 0 {
+			locations = append(locations, sarifLocation{PhysicalLocation: sarifPhysicalLocation{ArtifactLocation: sarifArtifactLocation{URI: artifact}, Region: &sarifRegion{StartLine: loc.Line}}})
+		}
+	}
+	return locations
+}
+
+// sarifFingerprint hashes the rule, the versionless identity and the artifact.
+func sarifFingerprint(rule, identity, artifact string) map[string]string {
+	digest := sha256.Sum256([]byte(rule + "|" + identity + "|" + artifact))
+	return map[string]string{"uzomuzoFinding/v1": hex.EncodeToString(digest[:])}
 }
 
 // sarifArtifactURI turns an input path into a percent-encoded URI reference. Without

@@ -9,6 +9,7 @@ import (
 
 	"github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
 	domainaudit "github.com/future-architect/uzomuzo-oss/internal/domain/audit"
+	"github.com/future-architect/uzomuzo-oss/internal/domain/licenses"
 )
 
 // Trigger identifies a matched fail-on policy condition.
@@ -35,6 +36,9 @@ const (
 	FailArchived Trigger = "archived"
 	// FailDisabled selects the disabled condition.
 	FailDisabled Trigger = "disabled"
+	// FailLicenseDenied is selected by --deny-licenses, never by --fail-on, so it
+	// is deliberately absent from the --fail-on vocabulary. See ADR-0039.
+	FailLicenseDenied Trigger = "license-denied"
 )
 
 // failLabels is the single source of the --fail-on vocabulary: which CLI label
@@ -93,11 +97,36 @@ type FailPolicy struct {
 	// the repository state whatever the label or verdict. See ADR-0029.
 	archived bool
 	disabled bool
+	// deny is the --deny-licenses list; see ADR-0039.
+	deny licenses.DenySet
 }
 
 // ParseFailPolicy parses a comma-separated --fail-on string into a FailPolicy.
 // Returns an error if any label is unrecognized.
 func ParseFailPolicy(raw string) (FailPolicy, error) {
+	return ParseFailPolicyWithDeny(raw, nil)
+}
+
+// ParseFailPolicyWithDeny parses a --fail-on string together with the SPDX IDs
+// from --deny-licenses. A non-empty deny list also fails on malicious versions
+// (ADR-0027). An invalid deny entry returns an error naming it.
+func ParseFailPolicyWithDeny(raw string, deny []string) (FailPolicy, error) {
+	denySet, err := licenses.NewDenySet(deny)
+	if err != nil {
+		return FailPolicy{}, fmt.Errorf("--deny-licenses: %w", err)
+	}
+	p, err := parseFailOn(raw)
+	if err != nil {
+		return FailPolicy{}, err
+	}
+	p.deny = denySet
+	if !denySet.IsEmpty() {
+		p.malicious = true
+	}
+	return p, nil
+}
+
+func parseFailOn(raw string) (FailPolicy, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return FailPolicy{}, nil
@@ -147,7 +176,13 @@ func ParseFailPolicy(raw string) (FailPolicy, error) {
 
 // IsEmpty returns true when no triggers are configured.
 func (p FailPolicy) IsEmpty() bool {
-	return len(p.triggers) == 0 && !p.malicious && !p.dormant && !p.archived && !p.disabled
+	return len(p.triggers) == 0 && !p.malicious && !p.dormant && !p.archived && !p.disabled && p.deny.IsEmpty()
+}
+
+// DeniesLicenses reports whether a non-empty --deny-licenses list is set.
+// See ADR-0039.
+func (p FailPolicy) DeniesLicenses() bool {
+	return !p.deny.IsEmpty()
 }
 
 // NeedsRepositoryState reports whether the policy selects archived or disabled,
@@ -195,6 +230,9 @@ func (p FailPolicy) Matches(e *domainaudit.AuditEntry) []Trigger {
 	}
 	if p.disabled && e.Analysis.IsDisabled() {
 		matches = append(matches, FailDisabled)
+	}
+	if !p.deny.IsEmpty() && p.deny.Denies(licenses.ParseExpression(e.Analysis.RequestedVersionLicense.Expression)) {
+		matches = append(matches, FailLicenseDenied)
 	}
 	if lr := e.Analysis.GetLifecycleResult(); lr != nil && p.IsTriggered(analysis.MaintenanceStatus(lr.Label)) {
 		for _, label := range failLabels {
