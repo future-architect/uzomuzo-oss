@@ -17,18 +17,21 @@ go run ./scripts/license-coverage report scripts/license-coverage/testdata/*.res
 
 `run` appends one JSON line per PURL, so an interrupted run resumes; `report`
 uses the last line per PURL. A last line cut short by an interrupted write is
-ignored by `report` and removed by `run`, which then evaluates that PURL again.
+ignored by `report` and removed by `run`, which then evaluates that PURL again;
+a complete last record that only lacks its newline is kept.
 Use a new `-out` file for a new sample: `run` refuses a results file holding
 PURLs or strata the sample does not have.
 
 `run` retries every PURL whose last record carries an error. The evaluator
-only logs a failed Maven POM or ClearlyDefined.io lookup, so `run` copies that
-log warning into the record's error ("license tier failed: ...") to retry it
-too. `report` excludes a record that has an error and no usable SPDX
-expression, because the failed lookup may have been the one that would have
-found SPDX; run `run` again before reporting. Two cases are still counted: a
-record with an SPDX expression, whatever the error, and a record whose only
-error is "repository not found" from GitHub, which a retry does not change.
+only logs a failed Maven POM or ClearlyDefined.io lookup, so `run` records that
+log warning in the record's `tier_failure` field and retries it too. `report`
+excludes a record that has no usable SPDX expression and either a failed
+lookup or an error, because the failed step may have been the one that would
+have found SPDX; run `run` again before reporting. Two cases are still
+counted: a record with an SPDX expression, whatever failed, and a record whose
+only failure is "repository not found" from GitHub, which a retry does not
+change. Records written before `tier_failure` existed kept the failed lookup
+in `error` ("license tier failed: ..."), which `report` treats the same way.
 
 ## How a package is counted
 

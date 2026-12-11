@@ -26,8 +26,11 @@ func TestOutcomeAndSource(t *testing.T) {
 	}{
 		{"error without license is a fetch failure", record{Error: "boom"}, "error", "(none)"},
 		{"error with license still counts", record{Error: "repository not found", VersionLicense: spdx}, "spdx", "depsdev-version-spdx"},
-		{"tier failure with SPDX counts", record{Error: "license tier failed: license_manifest_fetch_failed", ProjectLicense: projSPDX}, "spdx", "maven-pom-spdx"},
-		{"tier failure with only non-standard is excluded", record{Error: "license tier failed: license_clearlydefined_fetch_failed", VersionLicense: raw}, "error", "depsdev-version-raw"},
+		{"tier failure with SPDX counts", record{TierFailure: "license_manifest_fetch_failed", ProjectLicense: projSPDX}, "spdx", "maven-pom-spdx"},
+		{"tier failure with only non-standard is excluded", record{TierFailure: "license_clearlydefined_fetch_failed", VersionLicense: raw}, "error", "depsdev-version-raw"},
+		{"tier failure next to repository not found, non-standard, is excluded", record{Error: "GitHub API request failed: repository not found", TierFailure: "license_clearlydefined_fetch_failed", VersionLicense: raw}, "error", "depsdev-version-raw"},
+		{"tier failure next to repository not found, nothing, is excluded", record{Error: "GitHub API request failed: repository not found", TierFailure: "license_clearlydefined_rate_limited"}, "error", "(none)"},
+		{"older file: tier failure kept in error, non-standard, is excluded", record{Error: "license tier failed: license_clearlydefined_fetch_failed", VersionLicense: raw}, "error", "depsdev-version-raw"},
 		{"other error with only non-standard is excluded", record{Error: "GitHub API request failed: rate limited", VersionLicense: raw}, "error", "depsdev-version-raw"},
 		{"repository not found with only non-standard counts", record{Error: "GitHub API request failed: repository not found", VersionLicense: raw}, "nonstandard", "depsdev-version-raw"},
 		{"repository not found with nothing counts", record{Error: "GitHub API request failed: repository not found"}, "none", "(none)"},
@@ -57,6 +60,7 @@ func TestDonePURLsRetriesErrors(t *testing.T) {
 		{PURL: "pkg:pypi/c@1", Error: "timeout"},
 		{PURL: "pkg:pypi/c@1"},
 		{PURL: "pkg:pypi/d@1", Error: "repository not found", VersionLicense: license{Expression: "MIT", Source: "depsdev-version-spdx"}},
+		{PURL: "pkg:pypi/e@1", TierFailure: "license_clearlydefined_fetch_failed", VersionLicense: license{Expression: "MIT", Source: "depsdev-version-spdx"}},
 	}
 	done := donePURLs(recs)
 	want := map[string]bool{"pkg:pypi/b@1": true, "pkg:pypi/c@1": true}
@@ -172,6 +176,7 @@ func TestReadRecordsUnfinishedLastLine(t *testing.T) {
 	}{
 		{"complete file", good + good, 2, 0, false},
 		{"partial last line", good + partial, 1, len(partial), false},
+		{"complete last record without newline", good + strings.TrimSuffix(good, "\n"), 2, 0, false},
 		{"only a partial line", partial, 0, len(partial), false},
 		{"trailing spaces without newline", good + "  ", 1, 0, false},
 		{"malformed line with newline", good + partial + "\n" + good, 0, 0, true},
@@ -224,6 +229,48 @@ func TestDropUnfinishedLineLetsRunAppend(t *testing.T) {
 	}
 	if unfinished != 0 || len(recs) != 2 || recs[0].PURL != "pkg:maven/a/b@1" || recs[1].PURL != "pkg:maven/c/d@2" {
 		t.Errorf("after resume got %+v (unfinished %d)", recs, unfinished)
+	}
+}
+
+// TestRunEvaluateRepairsResultsTail goes through runEvaluate, which repairs
+// the results file before it checks GITHUB_TOKEN: unset, run stops there
+// without evaluating anything, and the file shows the repair.
+func TestRunEvaluateRepairsResultsTail(t *testing.T) {
+	recA := `{"ecosystem":"pypi","stratum":"popular","purl":"pkg:pypi/a@1","project_license":{"expression":"","source":"","raw":""},"version_license":{"expression":"","source":"","raw":""}}`
+	recB := strings.ReplaceAll(recA, "pkg:pypi/a@1", "pkg:pypi/b@1")
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{"partial last line is cut", recA + "\n" + recB[:30], recA + "\n"},
+		{"complete last record gets its newline", recA + "\n" + recB, recA + "\n" + recB + "\n"},
+		{"intact file is unchanged", recA + "\n" + recB + "\n", recA + "\n" + recB + "\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			in := filepath.Join(dir, "s.tsv")
+			out := filepath.Join(dir, "r.jsonl")
+			if err := writeSample(in, []sampleRow{{"popular", "pkg:pypi/a@1"}, {"popular", "pkg:pypi/b@1"}}, "source: test"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(out, []byte(tt.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GITHUB_TOKEN", "")
+			err := runEvaluate(context.Background(), in, out, 25)
+			if err == nil || !strings.Contains(err.Error(), "GITHUB_TOKEN") {
+				t.Fatalf("err = %v, want the GITHUB_TOKEN stop", err)
+			}
+			got, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tt.want {
+				t.Errorf("file after run =\n%q\nwant\n%q", got, tt.want)
+			}
+		})
 	}
 }
 

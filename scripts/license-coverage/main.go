@@ -61,6 +61,10 @@ type record struct {
 	ProjectLicense license `json:"project_license"`
 	VersionLicense license `json:"version_license"`
 	Error          string  `json:"error,omitempty"`
+	// TierFailure names a failed Maven POM or ClearlyDefined.io lookup. The
+	// evaluator only logs these, so run records them apart from Error, which
+	// may already hold an unrelated error such as "repository not found".
+	TierFailure string `json:"tier_failure,omitempty"`
 }
 
 type license struct {
@@ -384,6 +388,9 @@ func runEvaluate(ctx context.Context, in, out string, chunk int) error {
 			return err
 		}
 	}
+	if err := endLastLine(out); err != nil {
+		return err
+	}
 	if err := checkSameSample(rows, recs); err != nil {
 		return fmt.Errorf("%s: %w; write results for a new sample to a new -out file", out, err)
 	}
@@ -434,9 +441,7 @@ func runEvaluate(ctx context.Context, in, out string, chunk int) error {
 					rec.Error = a.Error.Error()
 				}
 			}
-			if event := sink.take(r.purl); event != "" && rec.Error == "" {
-				rec.Error = "license tier failed: " + event
-			}
+			rec.TierFailure = sink.take(r.purl)
 			if err := enc.Encode(rec); err != nil {
 				return fmt.Errorf("write record: %w", err)
 			}
@@ -590,7 +595,7 @@ func readSample(path string) ([]sampleRow, error) {
 func donePURLs(recs []record) map[string]bool {
 	latest := map[string]bool{}
 	for _, r := range recs {
-		latest[r.PURL] = r.Error == ""
+		latest[r.PURL] = r.Error == "" && r.TierFailure == ""
 	}
 	done := map[string]bool{}
 	for k, ok := range latest {
@@ -620,13 +625,21 @@ func outcome(r record) string {
 	switch {
 	case usable(r.VersionLicense) || usable(r.ProjectLicense):
 		return "spdx"
-	case r.Error != "" && !permanentError(r.Error):
+	case retryable(r):
 		return "error"
 	case r.VersionLicense != (license{}) || r.ProjectLicense != (license{}):
 		return "nonstandard"
 	default:
 		return "none"
 	}
+}
+
+// retryable reports whether a retry may change the record: a license lookup
+// failed, or the evaluator returned an error other than "repository not
+// found". A failed lookup wins even next to "repository not found", so that
+// error is only trusted when it is the record's sole failure.
+func retryable(r record) bool {
+	return r.TierFailure != "" || (r.Error != "" && !permanentError(r.Error))
 }
 
 // permanentError reports errors a retry cannot change: the GitHub repository
@@ -749,10 +762,10 @@ func frac(n, d int) string {
 	return fmt.Sprintf("%d/%d (%.0f%%)", n, d, 100*float64(n)/float64(d))
 }
 
-// readRecords reads a results file. A last line without a trailing newline is
-// an interrupted write (run writes each record and its newline in one call):
-// it is not returned, and unfinished is its length in bytes. A malformed line
-// that ends in a newline is an error.
+// readRecords reads a results file. A last line without a trailing newline
+// that is not a complete record is an interrupted write: it is not returned,
+// and unfinished is its length in bytes. A complete record whose newline is
+// missing is kept. A malformed line that ends in a newline is an error.
 func readRecords(path string) (recs []record, unfinished int, err error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -764,7 +777,11 @@ func readRecords(path string) (recs []record, unfinished int, err error) {
 			if len(bytes.TrimSpace(line)) == 0 {
 				return recs, 0, nil
 			}
-			return recs, len(line), nil
+			var r record
+			if err := json.Unmarshal(line, &r); err != nil {
+				return recs, len(line), nil
+			}
+			return append(recs, r), 0, nil
 		}
 		data = rest
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -777,6 +794,33 @@ func readRecords(path string) (recs []record, unfinished int, err error) {
 		recs = append(recs, r)
 	}
 	return recs, 0, nil
+}
+
+// endLastLine adds the newline a complete last record lacks, so the next
+// record run appends starts on its own line.
+func endLastLine(path string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(data) == 0 || data[len(data)-1] == '\n' {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", path, err)
+	}
+	if _, err := f.WriteString("\n"); err != nil {
+		_ = f.Close() // the write error is the one to report
+		return fmt.Errorf("end last line of %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", path, err)
+	}
+	return nil
 }
 
 // dropUnfinishedLine cuts the last n bytes, the unfinished line readRecords
