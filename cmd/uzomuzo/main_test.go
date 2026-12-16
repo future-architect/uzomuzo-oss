@@ -59,6 +59,9 @@ func TestBuildScanOptions(t *testing.T) {
 				if opts.FailOnRaw != "" {
 					t.Errorf("FailOnRaw should be empty, got %q", opts.FailOnRaw)
 				}
+				if opts.DenyLicensesRaw != "" {
+					t.Errorf("DenyLicensesRaw should be empty, got %q", opts.DenyLicensesRaw)
+				}
 				if opts.SBOMPath != "" {
 					t.Errorf("SBOMPath should be empty, got %q", opts.SBOMPath)
 				}
@@ -88,6 +91,15 @@ func TestBuildScanOptions(t *testing.T) {
 				}
 				if opts.SBOMPath != "bom.json" {
 					t.Errorf("SBOMPath = %q, want %q", opts.SBOMPath, "bom.json")
+				}
+			},
+		},
+		{
+			name: "deny-licenses flag",
+			args: []string{"--deny-licenses", "GPL-3.0-only,AGPL-3.0-only"},
+			check: func(t *testing.T, opts cli.ScanOptions) {
+				if opts.DenyLicensesRaw != "GPL-3.0-only,AGPL-3.0-only" {
+					t.Errorf("DenyLicensesRaw = %q, want %q", opts.DenyLicensesRaw, "GPL-3.0-only,AGPL-3.0-only")
 				}
 			},
 		},
