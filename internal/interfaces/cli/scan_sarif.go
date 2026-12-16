@@ -99,7 +99,7 @@ func renderScanSARIF(w io.Writer, entries []audit.AuditEntry, opts scanRenderOpt
 	rules := sarifRules()
 	if opts.Policy.DeniesLicenses() {
 		// Appended last and only with a deny list, so output without the flag
-		// and the existing ruleIndex values stay unchanged. See ADR-0039.
+		// and the existing ruleIndex values stay unchanged. See ADR-0040.
 		rules = append(rules, sarifRule{ID: sarifRuleLicenseDenied, Name: "LicenseDenied", ShortDescription: sarifText{Text: "Dependency license is denied by --deny-licenses"}, HelpURI: "https://github.com/future-architect/uzomuzo-oss/blob/main/docs/usage.md#denied-licenses---deny-licenses", DefaultConfiguration: sarifConfiguration{Level: "warning"}})
 	}
 	indexes := make(map[string]int, len(rules))

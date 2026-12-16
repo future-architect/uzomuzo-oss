@@ -37,7 +37,7 @@ const (
 	// FailDisabled selects the disabled condition.
 	FailDisabled Trigger = "disabled"
 	// FailLicenseDenied is selected by --deny-licenses, never by --fail-on, so it
-	// is deliberately absent from the --fail-on vocabulary. See ADR-0039.
+	// is deliberately absent from the --fail-on vocabulary. See ADR-0040.
 	FailLicenseDenied Trigger = "license-denied"
 )
 
@@ -97,7 +97,7 @@ type FailPolicy struct {
 	// the repository state whatever the label or verdict. See ADR-0029.
 	archived bool
 	disabled bool
-	// deny is the --deny-licenses list; see ADR-0039.
+	// deny is the --deny-licenses list; see ADR-0040.
 	deny licenses.DenySet
 }
 
@@ -180,7 +180,7 @@ func (p FailPolicy) IsEmpty() bool {
 }
 
 // DeniesLicenses reports whether a non-empty --deny-licenses list is set.
-// See ADR-0039.
+// See ADR-0040.
 func (p FailPolicy) DeniesLicenses() bool {
 	return !p.deny.IsEmpty()
 }

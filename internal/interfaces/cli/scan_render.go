@@ -510,7 +510,7 @@ func writeLicenseDeniedNotice(w io.Writer, entries []domainaudit.AuditEntry, pol
 // writeLicenseUncheckedNotice writes one line counting the entries that have an
 // analysis but an empty version license, which --deny-licenses cannot check.
 // It writes nothing without a deny list or when every entry has one.
-// See ADR-0039.
+// See ADR-0040.
 func writeLicenseUncheckedNotice(w io.Writer, entries []domainaudit.AuditEntry, policy domainscan.FailPolicy) {
 	if !policy.DeniesLicenses() {
 		return

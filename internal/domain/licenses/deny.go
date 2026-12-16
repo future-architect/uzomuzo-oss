@@ -7,7 +7,7 @@ import (
 
 // DenySet is a set of SPDX license IDs that a license expression must not
 // resolve to. The zero value is an empty set that denies nothing.
-// See ADR-0039.
+// See ADR-0040.
 type DenySet struct {
 	keys map[string]struct{}
 }

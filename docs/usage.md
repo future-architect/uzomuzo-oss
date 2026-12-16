@@ -606,7 +606,7 @@ the gate could not check (not written when the count is 0):
 license-unchecked: 1 dependency has no version license and was not checked by --deny-licenses
 ```
 
-See [ADR-0039](adr/0039-license-deny-gate.md) for the rules and their limits.
+See [ADR-0040](adr/0040-license-deny-gate.md) for the rules and their limits.
 
 ## Young-release notice
 

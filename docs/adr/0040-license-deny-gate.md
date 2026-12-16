@@ -1,4 +1,4 @@
-# 0039. Fail a scan on denied licenses with a separate --deny-licenses flag
+# 0040. Fail a scan on denied licenses with a separate --deny-licenses flag
 
 Date: 2026-12-10
 Status: Accepted
