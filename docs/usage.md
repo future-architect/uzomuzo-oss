@@ -309,6 +309,8 @@ uzomuzo scan --file go.mod --format sarif > uzomuzo.sarif  # SARIF for code scan
 
 **Smart default:** `detailed` for ≤3 inputs, `table` for bulk.
 
+For Cargo, the detailed view lists unscored RustSec maintenance notices under **Signals** when present. For example, `Maintenance notices: RUSTSEC-2024-0370 (via proc-macro-error@1.0.4)` identifies a dependency. These notices are excluded from advisory counts and severity maxima. A notice about the crate itself must match the selected release's maintenance mark. Scored entries and entries with inconclusive evidence stay in the advisory list.
+
 `--format sarif` writes a SARIF 2.1.0 report. It includes non-ok findings and any
 entries selected by `--fail-on`, with `--show-only` applied to the results.
 Policy matches have level `error`; other `replace` findings have level `warning`,
@@ -403,6 +405,7 @@ Without `--show-transitive`, only `direct` entries are displayed — transitive 
       "transitive_advisory_count": 3,
       "max_transitive_advisory_severity": "MEDIUM",
       "max_transitive_cvss3_score": 6.5,
+      "maintenance_notices": [],
       "reason": "Deprecated in npm registry"
     }
   ],
@@ -417,6 +420,15 @@ Without `--show-transitive`, only `direct` entries are displayed — transitive 
 
 The JSON format includes all analysis fields (verdict, lifecycle, EOL evidence, scores, license info), making it suitable for CI pipelines and downstream tooling without needing a separate detailed run.
 
+`packages[].maintenance_notices` is always an array. Its length is the notice count for the selected release. Each entry has an `id`, a `relation` to the scanned package and a `via` string. A direct notice has an empty `via`. A dependency notice names the crate and version.
+
+```json
+[
+  {"id": "RUSTSEC-2020-0144", "relation": "DIRECT", "via": ""},
+  {"id": "RUSTSEC-2024-0370", "relation": "TRANSITIVE", "via": "proc-macro-error@1.0.4"}
+]
+```
+
 For a v4-only advisory, JSON may also include `"max_cvss4_score": 6.6` (and `"max_transitive_cvss4_score"` for a dependency advisory). These fields are omitted when no v4 fallback score is known; a known zero is emitted as `0`. V4 maxima include only advisories without a deps.dev v3 score. `max_cvss3_score` and `max_transitive_cvss3_score` remain v3-only; `max_advisory_severity` uses the highest effective severity band across both versions.
 
 </details>
@@ -427,10 +439,12 @@ For a v4-only advisory, JSON may also include `"max_cvss4_score": 6.6` (and `"ma
 <!-- begin:output:usage-request-csv -->
 ```text
 $ uzomuzo scan pkg:npm/request@2.88.2 --format csv
-verdict,purl,lifecycle,build_integrity,build_integrity_score,successor,advisory_count,max_advisory_severity,max_cvss3_score,direct_advisory_count,transitive_advisory_count,max_transitive_advisory_severity,max_transitive_cvss3_score,repo_url,source,via,malicious_advisory,dormant_release,archived,disabled,max_cvss4_score,max_transitive_cvss4_score
-replace,pkg:npm/request@2.88.2,EOL-Confirmed,Ungraded,,,4,MEDIUM,6.5,1,3,MEDIUM,6.5,https://github.com/request/request,,,,,false,false,,
+verdict,purl,lifecycle,build_integrity,build_integrity_score,successor,advisory_count,max_advisory_severity,max_cvss3_score,direct_advisory_count,transitive_advisory_count,max_transitive_advisory_severity,max_transitive_cvss3_score,repo_url,source,via,malicious_advisory,dormant_release,archived,disabled,max_cvss4_score,max_transitive_cvss4_score,maintenance_notice_count
+replace,pkg:npm/request@2.88.2,EOL-Confirmed,Ungraded,,,4,MEDIUM,6.5,1,3,MEDIUM,6.5,https://github.com/request/request,,,,,false,false,,,0
 ```
 <!-- end:output:usage-request-csv -->
+
+The final column, `maintenance_notice_count`, contains the number of notices for the selected release, including `0` when there are none. It is blank when no release detail is available. The optional `relation` and `relation_via` columns do not change its position at the end of the row.
 
 </details>
 

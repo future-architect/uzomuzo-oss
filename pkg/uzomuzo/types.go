@@ -229,6 +229,7 @@ const (
 type ReleaseInfo = domain.ReleaseInfo
 
 // VersionDetail represents a specific release channel version.
+// MaintenanceNotices holds Cargo maintenance notices excluded from Advisories.
 type VersionDetail = domain.VersionDetail
 
 // Advisory represents a security advisory affecting a version.

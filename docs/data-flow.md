@@ -216,6 +216,7 @@ In addition to direct advisories (reported by the deps.dev PURL API), uzomuzo fe
 2. **Fetch transitive advisory keys** — each dependency node is queried via the PURL endpoint in parallel (10 goroutines max) to collect `advisoryKeys`.
 3. **Enrich with severity and verify missing details** — `FetchAdvisoriesBatchWithStatus` adds CVSS3 scores and reports detail 404 IDs for OSV withdrawal checks. Successful score-zero details receive OSV v4 fallback. A withdrawal confirmed here also removes the same ID from existing selected version lists before assessment and output.
 4. **Deduplicate** — if a transitive advisory ID matches a direct one, `DIRECT` wins.
+5. **Separate Cargo maintenance notices** — each release keeps the moved entries in `VersionDetail.MaintenanceNotices`. The selected release supplies the detailed Signals line, the JSON `maintenance_notices` array and the CSV `maintenance_notice_count` column.
 
 Transitive advisories are distinguished from direct advisories via `Advisory.Relation` (`DIRECT`/`TRANSITIVE`) and `Advisory.DependencyName` (e.g., `qs@6.5.5`). All output formats (detailed box, JSON, CSV) display them separately.
 

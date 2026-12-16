@@ -215,7 +215,12 @@ func separateMaintenanceNotices(analyses map[string]*domain.Analysis, direct, tr
 			if vd == nil || len(vd.Advisories) == 0 || (i == 1 && vd == ri.StableVersion) {
 				continue
 			}
-			vd.Advisories, _ = domain.PartitionMaintenanceNotices(strings.TrimSpace(parsed.PackageName()), a.AdvisoryDBState, vd.Advisories, direct, transitive)
+			kept, moved := domain.PartitionMaintenanceNotices(strings.TrimSpace(parsed.PackageName()), a.AdvisoryDBState, vd.Advisories, direct, transitive)
+			vd.Advisories = kept
+			// A second pass sees only survivors and must preserve earlier notices.
+			if len(moved) > 0 {
+				vd.MaintenanceNotices = moved
+			}
 		}
 	}
 }

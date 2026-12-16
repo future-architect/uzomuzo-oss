@@ -163,6 +163,9 @@ type VersionDetail struct {
 	// Advisories lists security advisories (GHSA / CVE / OSV / other) affecting this version.
 	// We collect all advisoryKeys (no prefix filtering) to avoid missing important data.
 	Advisories []Advisory
+	// MaintenanceNotices lists unscored RustSec maintenance notices and their
+	// mirrors separately from Advisories, preserving each entry's provenance.
+	MaintenanceNotices []Advisory
 }
 
 // Advisory represents a single security advisory reference.

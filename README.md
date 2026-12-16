@@ -247,6 +247,8 @@ uzomuzo classifies each package into one of seven lifecycle states using a multi
 
 When a dormant package's HIGH advisories are all in its dependencies, the reason names the advisory that decided, and JSON has a `dependency_advisory_age` object with its status, its publication date when known and, when it is too recent to count, the day it will (`eligible_on`). If no dependency advisory qualifies and a failed OSV lookup decided the outcome, the status is `unknown`, the package is `Stalled` for that scan, and a warning counts such packages.
 
+For Cargo packages, uzomuzo reports confirmed, unscored RustSec `unmaintained` notices separately from vulnerability counts. A notice about the crate itself must match its maintenance mark. Dependency notices identify the affected crate and version. Look for `Maintenance notices:` under Signals, `packages[].maintenance_notices` in JSON or `maintenance_notice_count` in CSV.
+
 OSV malicious-package advisories are checked separately from the lifecycle label. A version named by a `MAL-` advisory or a GHSA tagged CWE-506 has status `replace` even when its lifecycle is Active or the package has disappeared from a registry. The detailed and table views name the advisory; JSON includes a `malicious` object, and CSV has a `malicious_advisory` column. A failed lookup is shown as `malicious_check: "unknown"` in JSON and produces a warning.
 
 `--fail-on malicious` gates on these advisories. Any other non-empty `--fail-on` selection also fails when a malicious version is found, including a selection containing only `eol-confirmed`. See [ADR-0027](docs/adr/0027-osv-malicious-advisories.md) for the matching rules and limits.

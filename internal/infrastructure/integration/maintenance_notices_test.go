@@ -105,6 +105,7 @@ func TestMaintenanceNoticesFromPURLs(t *testing.T) {
 				t.Errorf("details %v, OSV calls %v", dd.requested, calls)
 			}
 			svc.enrichAdvisorySeverity(t.Context(), analyses, false)
+			checkMaintenanceNotice(t, a.ReleaseInfo.LatestVersionDetail(), 1-tc.want, domain.AdvisoryRelationDirect, "")
 			if n, _ := a.ReleaseInfo.LatestAdvisories(); n != tc.want || calls["GET /v1/vulns/"+tc.id] != 1 {
 				t.Errorf("final severity pass changed list or repeated OSV lookup")
 			}
@@ -251,6 +252,11 @@ func TestMaintenanceNoticeQueries(t *testing.T) {
 					t.Fatalf("state=%+v", a.AdvisoryDBState)
 				}
 				n, list := a.ReleaseInfo.LatestAdvisories()
+				relation, via := domain.AdvisoryRelationDirect, ""
+				if name == "parent" {
+					relation, via = domain.AdvisoryRelationTransitive, "lzw@0.10.0"
+				}
+				checkMaintenanceNotice(t, vd, 1-want, relation, via)
 				if n != want || len(list) != want || domain.CountCVSS4LookupFailures(analyses) != tc.failures {
 					t.Fatalf("got %v, want %d kept and %d warnings", list, want, tc.failures)
 				}
@@ -286,6 +292,7 @@ func TestMaintenanceNoticeBudget(t *testing.T) {
 	svc := &IntegrationService{depsdevClient: dd, osvClient: f, osvFactsBudget: 150 * time.Millisecond}
 	_, direct := svc.enrichAdvisorySeverity(t.Context(), analyses, true)
 	separateMaintenanceNotices(analyses, direct, nil)
+	checkMaintenanceNotice(t, vd, 0, "", "")
 	if len(f.calls) == 0 || len(f.calls) >= len(vd.Advisories) || len(vd.Advisories) != osvFactWorkers+2 || domain.CountCVSS4LookupFailures(analyses) != 1 {
 		t.Fatalf("calls=%v advisories=%v", f.calls, vd.Advisories)
 	}
@@ -345,6 +352,11 @@ func TestMaintenanceNoticeScope(t *testing.T) {
 				vd   *domain.VersionDetail
 				want int
 			}{{stable, tc.wantStable}, {maxVersion, tc.wantMax}} {
+				if tc.direct && slot.vd == stable {
+					checkMaintenanceNotice(t, slot.vd, real-slot.want, domain.AdvisoryRelationDirect, "")
+				} else {
+					checkMaintenanceNotice(t, slot.vd, real, domain.AdvisoryRelationTransitive, dep)
+				}
 				if slot.vd.DirectAdvisoryCount() != slot.want || slot.vd.TransitiveAdvisoryCount() != real {
 					t.Fatalf("survivors=%v", slot.vd.Advisories)
 				}
@@ -395,7 +407,9 @@ func TestMaintenanceNoticeEcosystems(t *testing.T) {
 	separateMaintenanceNotices(analyses, facts, facts)
 	for eco, a := range analyses {
 		n, _ := a.ReleaseInfo.LatestAdvisories()
+		vd := a.ReleaseInfo.LatestVersionDetail()
 		if eco == "fallback" {
+			checkMaintenanceNotice(t, vd, 0, "", "")
 			if n != 1 {
 				t.Error("requested-only entry removed")
 			}
@@ -404,21 +418,71 @@ func TestMaintenanceNoticeEcosystems(t *testing.T) {
 		res := assessNotice(t, a)
 		switch eco {
 		case "marked":
+			checkMaintenanceNotice(t, vd, 1, domain.AdvisoryRelationDirect, "")
 			if n != 0 || res.Label != "Stalled" || res.Reason != "Flagged unmaintained by "+noticeID {
 				t.Errorf("marked: count=%d assessment=%+v", n, res)
 			}
 		case "unmarked":
+			checkMaintenanceNotice(t, vd, 0, "", "")
 			if n != 1 || res.Label != "EOL-Effective" || res.Reason != "Unmaintained, unpatched vulnerabilities" {
 				t.Errorf("unmarked: count=%d assessment=%+v", n, res)
 			}
 		case "cargo":
+			checkMaintenanceNotice(t, vd, 1, domain.AdvisoryRelationTransitive, "lzw@0.10.0")
 			if n != 0 || res.Label != "Legacy-Safe" {
 				t.Errorf("cargo: count=%d assessment=%+v", n, res)
 			}
 		default:
+			checkMaintenanceNotice(t, vd, 0, "", "")
 			if n != 1 || res.Label != "Stalled" || res.Reason != "Unmaintained; dependency advisories of unknown severity" {
 				t.Errorf("%s: count=%d assessment=%+v", eco, n, res)
 			}
+		}
+	}
+}
+
+// TestMaintenanceNoticeOrder checks per-slot provenance across repeated partitioning.
+func TestMaintenanceNoticeOrder(t *testing.T) {
+	t.Parallel()
+	const mirror = "GHSA-lzw-mirror"
+	const other = "RUSTSEC-dependency"
+	own := domain.Advisory{ID: noticeID, Relation: domain.AdvisoryRelationDirect, Title: "Maintenance notice"}
+	alias := domain.Advisory{ID: mirror, Relation: domain.AdvisoryRelationDirect}
+	dep := domain.Advisory{ID: other, Relation: domain.AdvisoryRelationTransitive, DependencyName: "lzw@0.9.0"}
+	real := domain.Advisory{ID: "GHSA-real"}
+	r := lzwRecord()
+	r.NoSeverityEntries = true
+	r.Aliases = []string{mirror}
+	direct := map[string]domain.AdvisoryRecord{noticeID: r, mirror: {ID: mirror, NoSeverityEntries: true}}
+	r.ID, r.Aliases = other, nil
+	transitive := map[string]domain.AdvisoryRecord{other: r}
+	a := analysisFor(noticePURL, "cargo")
+	a.AdvisoryDBState = &domain.AdvisoryDBState{Unmaintained: true, AdvisoryID: noticeID, MarkerIDs: []string{mirror}}
+	stable := &domain.VersionDetail{Version: "0.10.0", Advisories: []domain.Advisory{alias, real, own, dep}}
+	maxVersion := &domain.VersionDetail{Version: "0.11.0", Advisories: []domain.Advisory{own, alias}}
+	a.ReleaseInfo = &domain.ReleaseInfo{StableVersion: stable, MaxSemverVersion: maxVersion}
+	for pass := range 2 {
+		separateMaintenanceNotices(map[string]*domain.Analysis{noticePURL: a}, direct, transitive)
+		if !slices.Equal(stable.MaintenanceNotices, []domain.Advisory{alias, own, dep}) || !slices.Equal(stable.Advisories, []domain.Advisory{real}) {
+			t.Errorf("pass %d stable = %+v", pass, stable)
+		}
+		if !slices.Equal(maxVersion.MaintenanceNotices, []domain.Advisory{own, alias}) || len(maxVersion.Advisories) != 0 {
+			t.Errorf("pass %d max = %+v", pass, maxVersion)
+		}
+	}
+}
+
+func checkMaintenanceNotice(t *testing.T, vd *domain.VersionDetail, count int, relation, via string) {
+	t.Helper()
+	if vd == nil {
+		t.Fatal("missing version detail")
+	}
+	if len(vd.MaintenanceNotices) != count {
+		t.Fatalf("notices = %v, want %d", vd.MaintenanceNotices, count)
+	}
+	for _, n := range vd.MaintenanceNotices {
+		if n.ID != noticeID || n.Relation != relation || n.DependencyName != via {
+			t.Errorf("notice = %+v, want %s %s via %q", n, noticeID, relation, via)
 		}
 	}
 }
