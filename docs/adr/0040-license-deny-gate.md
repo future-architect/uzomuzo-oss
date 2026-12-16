@@ -209,6 +209,11 @@ denied is each organization's policy; uzomuzo cannot infer it.
   passing run shows how many were not checked; the nonexistent package above
   was counted. The gate only fails on licenses
   it can name.
+- Limit: Hex packages (`pkg:hex/*`) have no `version_license` even with a
+  version, because the hex.pm integration (ADR-0039) does not fetch licenses.
+  `uzomuzo scan pkg:hex/jason@1.4.4 --deny-licenses Apache-2.0` exits 0
+  although hex.pm lists `Apache-2.0`, and the package is counted on the
+  `license-unchecked` line (2026-12-16).
 - Limit: the gate can check the project license instead of the version's, when
   uzomuzo copied the project license into `version_license` (see "Which
   license is checked").

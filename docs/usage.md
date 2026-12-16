@@ -554,6 +554,9 @@ with code 1 when a dependency version's license is on it:
     a `version_license` for it (`pkg:npm/lodash` gets `CC0-1.0 OR MIT`). When
     it could not, as for `pkg:pypi/pymupdf`, the dependency is not checked and
     is counted on the `license-unchecked` line.
+  - Hex packages (`pkg:hex/*`) have no `version_license` yet, with or without a
+    version, so they are never checked and are counted on the
+    `license-unchecked` line.
   - When the version has no license data, or only text that is not an SPDX
     expression, and the project license is an SPDX expression,
     `version_license` holds the project license, and the gate checks that.
