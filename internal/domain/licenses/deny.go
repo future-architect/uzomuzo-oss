@@ -35,6 +35,17 @@ func NewDenySet(ids []string) (DenySet, error) {
 		if leaf.Identifier == "" {
 			return DenySet{}, fmt.Errorf("%q is not an SPDX license ID (license family names are not supported; list exact IDs such as GPL-3.0-only)", entry)
 		}
+		// Why not accept whatever Normalize maps to an SPDX ID: it also maps
+		// common names ("MIT License", "Apache 2.0") and stray characters
+		// ("Apache-2.0++"), so a typo in the deny list would silently become
+		// a different entry instead of an error.
+		base := toks[0].text
+		if leaf.OrLater {
+			base = strings.TrimSuffix(base, "+")
+		}
+		if !strings.EqualFold(base, leaf.Normalization.CanonicalID) {
+			return DenySet{}, fmt.Errorf("%q is not an SPDX license ID (did you mean %s?)", entry, leaf.Identifier)
+		}
 		if d.keys == nil {
 			d.keys = make(map[string]struct{}, len(ids))
 		}

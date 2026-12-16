@@ -581,8 +581,9 @@ with code 1 when a dependency version's license is on it:
   becomes `GPL-3.0-only`, which is denied. The gate fails only on licenses it
   can name.
 - Each entry must be one SPDX ID (optionally with `+`). A compound expression,
-  a `WITH` clause, parentheses, extra words, `NOASSERTION`, `NONE` or a family
-  name such as `GPL` stops the scan with an error naming the entry.
+  a `WITH` clause, parentheses, extra words, `NOASSERTION`, `NONE`, a family
+  name such as `GPL`, or a common name such as `MIT License` stops the scan
+  with an error naming the entry.
 - Any non-empty list also fails on malicious versions, like `--fail-on`. The
   two flags can be combined; the scan fails when either matches.
   `license-denied` is not a `--fail-on` value.

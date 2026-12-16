@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/future-architect/uzomuzo-oss/internal/application"
@@ -173,6 +174,50 @@ func TestSARIFWrittenBeforePolicyFailure(t *testing.T) {
 				t.Fatal("policy match must be error")
 			}
 		})
+	}
+}
+
+// TestLicenseDenyFailsDespiteDisplayFilter pins that a deny-only policy fails
+// the scan and names the dependency on stderr even when --show-only hides the
+// dependency from the rendered output.
+func TestLicenseDenyFailsDespiteDisplayFilter(t *testing.T) {
+	svc, err := scanapp.NewService(application.NewAnalysisService(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := scan.ParseFailPolicyWithDeny("", []string{"GPL-3.0-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := sarifTestEntry("pkg:npm/gpl@1", analysis.LabelActive, audit.VerdictOK)
+	entry.Analysis.RequestedVersionLicense = analysis.ResolvedLicense{Expression: "GPL-3.0-only"}
+	entries := []audit.AuditEntry{entry}
+	result := &scanapp.Result{Entries: entries, HasFailure: policy.Evaluate(entries)}
+
+	stderr, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stderr
+	os.Stderr = stderr
+	t.Cleanup(func() { os.Stderr = previous; _ = stderr.Close() })
+
+	log, err := captureSARIF(t, func() error {
+		return finalizeScanOutput(svc, result, ScanOptions{Format: FormatSARIF, ShowOnlyRaw: "replace", renderOptions: scanRenderOptions{Policy: policy}}, 1)
+	})
+	os.Stderr = previous
+	if !errors.Is(err, ErrScanFailPolicy) {
+		t.Fatalf("error=%v, want ErrScanFailPolicy", err)
+	}
+	if len(log.Runs[0].Results) != 0 {
+		t.Fatalf("results=%+v, want none under --show-only replace", log.Runs[0].Results)
+	}
+	got, err := os.ReadFile(stderr.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "license-denied: pkg:npm/gpl@1 (GPL-3.0-only)\n"; !strings.Contains(string(got), want) {
+		t.Fatalf("stderr=%q, want it to contain %q", got, want)
 	}
 }
 

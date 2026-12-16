@@ -131,7 +131,9 @@ denies.
 optionally with `+`. Any other entry stops the scan before it starts, with an
 error that names the entry: a compound expression, a `WITH` clause,
 parentheses, extra words (`GPL-3.0-only OR`), `NOASSERTION` or `NONE`, or a
-name that is not an SPDX ID, such as the family name `GPL`. Blank items
+name that is not an SPDX ID, such as the family name `GPL` or a common name
+that uzomuzo maps to an SPDX ID elsewhere (`MIT License`, `Apache 2.0`; the
+error suggests the ID). IDs are matched without regard to case. Blank items
 (`a,,b`) are skipped, so a value made only of commas sets no gate.
 
 **Malicious versions.** Like every non-empty `--fail-on` selection, a non-empty

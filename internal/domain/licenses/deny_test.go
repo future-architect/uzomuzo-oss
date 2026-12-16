@@ -85,8 +85,15 @@ func TestDenySet_NewDenySetErrors(t *testing.T) {
 		{"trailing parenthesized comment", []string{"GPL-3.0-only (comment)"}, true, `"GPL-3.0-only (comment)" must be a single SPDX license ID`},
 		{"stray closing paren", []string{"GPL-3.0-only) MIT"}, true, `"GPL-3.0-only) MIT" must be a single SPDX license ID`},
 		{"two IDs separated by space", []string{"GPL-3.0-only MIT"}, true, `"GPL-3.0-only MIT" is not an SPDX license ID`},
+		{"common name mapped to an SPDX ID", []string{"MIT License"}, true, `"MIT License" is not an SPDX license ID (did you mean MIT?)`},
+		{"spaced version", []string{"Apache 2.0"}, true, `"Apache 2.0" is not an SPDX license ID (did you mean Apache-2.0?)`},
+		{"doubled plus", []string{"Apache-2.0++"}, true, `"Apache-2.0++" is not an SPDX license ID`},
 		{"bad entry named after a good one", []string{"MIT", "GPL-3.0-only OR"}, true, `"GPL-3.0-only OR"`},
 		{"or-later suffix accepted", []string{"GPL-3.0+"}, false, ""},
+		{"lower-case ID accepted", []string{"gpl-3.0-only"}, false, ""},
+		{"deprecated ID accepted", []string{"GPL-3.0"}, false, ""},
+		{"deprecated ID with exception accepted", []string{"GPL-2.0-with-classpath-exception"}, false, ""},
+		{"deprecated eCos ID accepted", []string{"eCos-2.0"}, false, ""},
 		{"empty items skipped", []string{"GPL-3.0-only", ""}, false, ""},
 		{"whitespace items skipped", []string{" ", "GPL-3.0-only"}, false, ""},
 	}
@@ -133,5 +140,19 @@ func TestDenySet_IsEmpty(t *testing.T) {
 				t.Errorf("IsEmpty() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestNewDenySet_AcceptsEverySPDXID(t *testing.T) {
+	for _, meta := range spdxCanonical {
+		entries := []string{meta.ID}
+		if !strings.HasSuffix(meta.ID, "+") {
+			entries = append(entries, meta.ID+"+")
+		}
+		for _, entry := range entries {
+			if _, err := NewDenySet([]string{entry}); err != nil {
+				t.Errorf("NewDenySet(%q) error = %v", entry, err)
+			}
+		}
 	}
 }

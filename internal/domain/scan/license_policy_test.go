@@ -36,6 +36,15 @@ func TestFailPolicyLicenseDenied_Matches(t *testing.T) {
 			}},
 			want: []Trigger{FailMalicious, FailLicenseDenied},
 		},
+		{
+			name: "blank-only deny list sets no gate, not even malicious",
+			deny: []string{"", " "},
+			entry: &audit.AuditEntry{Analysis: &analysis.Analysis{
+				MaliciousState:          &analysis.MaliciousState{Status: analysis.MaliciousStatusFlagged},
+				RequestedVersionLicense: analysis.ResolvedLicense{Expression: "GPL-3.0-only"},
+			}},
+			want: nil,
+		},
 		{name: "fail-on stalled with deny still denies license", raw: "stalled", deny: []string{"GPL-3.0-only"}, entry: licenseEntry("GPL-3.0-only"), want: []Trigger{FailLicenseDenied}},
 		{name: "no deny list never matches license-denied", entry: licenseEntry("GPL-3.0-only"), want: nil},
 		{
