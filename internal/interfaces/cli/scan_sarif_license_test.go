@@ -171,3 +171,37 @@ func TestSARIFLicenseDeniedFingerprintIgnoresVersion(t *testing.T) {
 		t.Fatalf("fingerprints = %v", prints)
 	}
 }
+
+// TestSARIFLicenseDenyMaliciousOnly pins the one exception to "the lifecycle
+// result keeps its level": with only a deny list, a malicious version whose
+// license is allowed is still reported as an error under uzomuzo/malicious,
+// with no license-denied result.
+func TestSARIFLicenseDenyMaliciousOnly(t *testing.T) {
+	policy, err := scan.ParseFailPolicyWithDeny("", []string{"GPL-3.0-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := sarifTestEntry("pkg:npm/example@1.0.0", analysis.LabelActive, audit.VerdictReplace)
+	e.Analysis.RequestedVersionLicense = analysis.ResolvedLicense{Expression: "MIT"}
+	e.Analysis.MaliciousState = &analysis.MaliciousState{Status: analysis.MaliciousStatusFlagged}
+	entries := []audit.AuditEntry{e}
+	if !policy.Evaluate(entries) {
+		t.Fatal("policy must fail on a malicious version when a deny list is set")
+	}
+	var buf bytes.Buffer
+	if err := renderScanSARIF(&buf, entries, scanRenderOptions{Policy: policy}); err != nil {
+		t.Fatal(err)
+	}
+	var log sarifLog
+	if err := json.Unmarshal(buf.Bytes(), &log); err != nil {
+		t.Fatal(err)
+	}
+	type got struct{ rule, level string }
+	var results []got
+	for _, r := range log.Runs[0].Results {
+		results = append(results, got{r.RuleID, r.Level})
+	}
+	if want := []got{{"uzomuzo/malicious", "error"}}; !reflect.DeepEqual(results, want) {
+		t.Fatalf("results = %+v, want %+v", results, want)
+	}
+}
