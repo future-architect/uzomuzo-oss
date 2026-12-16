@@ -117,7 +117,9 @@ func ParseFailPolicyWithDeny(raw string, deny []string) (FailPolicy, error) {
 	}
 	p, err := parseFailOn(raw)
 	if err != nil {
-		return FailPolicy{}, fmt.Errorf("--fail-on: %w", err)
+		// The wrap and the inner text form the original message
+		// "invalid --fail-on label ...", which ADR-0040 keeps unchanged.
+		return FailPolicy{}, fmt.Errorf("invalid --fail-on %w", err)
 	}
 	p.deny = denySet
 	if !denySet.IsEmpty() {
@@ -234,7 +236,7 @@ func parseFailOn(raw string) (FailPolicy, error) {
 		}
 		ms, ok := labelMap[label]
 		if !ok {
-			return FailPolicy{}, fmt.Errorf("invalid label %q; valid labels: %s",
+			return FailPolicy{}, fmt.Errorf("label %q; valid labels: %s",
 				label, strings.Join(ValidFailLabels(), ", "))
 		}
 		triggers[ms] = struct{}{}
