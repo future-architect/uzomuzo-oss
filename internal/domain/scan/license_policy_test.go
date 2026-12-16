@@ -139,3 +139,16 @@ func TestParseFailPolicy_LicenseDeniedIsNotAFailOnLabel(t *testing.T) {
 		}
 	}
 }
+
+// TestParseFailPolicy_InvalidLabelError pins the error text for a bad
+// --fail-on label: the flag name appears once, as the wrapping context.
+func TestParseFailPolicy_InvalidLabelError(t *testing.T) {
+	_, err := ParseFailPolicy("stalled,bogus")
+	if err == nil {
+		t.Fatal("ParseFailPolicy(stalled,bogus) error = nil")
+	}
+	want := `--fail-on: invalid label "bogus"; valid labels: ` + strings.Join(ValidFailLabels(), ", ")
+	if err.Error() != want {
+		t.Fatalf("error = %q, want %q", err.Error(), want)
+	}
+}

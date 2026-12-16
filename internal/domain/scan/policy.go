@@ -117,7 +117,7 @@ func ParseFailPolicyWithDeny(raw string, deny []string) (FailPolicy, error) {
 	}
 	p, err := parseFailOn(raw)
 	if err != nil {
-		return FailPolicy{}, err
+		return FailPolicy{}, fmt.Errorf("--fail-on: %w", err)
 	}
 	p.deny = denySet
 	if !denySet.IsEmpty() {
@@ -197,6 +197,8 @@ func (p FailPolicy) Matches(e *domainaudit.AuditEntry) []Trigger {
 	return matches
 }
 
+// parseFailOn parses the --fail-on labels and facts into a FailPolicy with no
+// deny list. The error names the bad label; the caller adds the flag name.
 func parseFailOn(raw string) (FailPolicy, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -232,7 +234,7 @@ func parseFailOn(raw string) (FailPolicy, error) {
 		}
 		ms, ok := labelMap[label]
 		if !ok {
-			return FailPolicy{}, fmt.Errorf("invalid --fail-on label %q; valid labels: %s",
+			return FailPolicy{}, fmt.Errorf("invalid label %q; valid labels: %s",
 				label, strings.Join(ValidFailLabels(), ", "))
 		}
 		triggers[ms] = struct{}{}
