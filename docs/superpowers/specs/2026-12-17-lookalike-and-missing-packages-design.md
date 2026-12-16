@@ -1,344 +1,411 @@
 # Look-alike names, missing packages, an install-time hook, and purpose-based discovery — design
 
 Date: 2026-12-17
-Status: Draft (approach not yet chosen by the maintainer; see "Open decisions")
+Status: Draft, revision 2. Revision 1 was reviewed independently by Claude Fable
+and Codex (gpt-6.3-astra); see "Review record". The approach is not yet chosen
+by the maintainer; see "Open decisions".
 
 ## Summary
 
 An AI coding agent can type `npm install lodahs` or `pip install reqeusts` before
-anyone looks. Two kinds of name are dangerous there: a name that imitates a
-popular package, and a name that does not exist yet (an attacker can register a
-name an agent keeps inventing). This design adds three things, in this order:
+anyone looks. Three kinds of name are dangerous at that moment:
 
-1. `uzomuzo scan` says plainly when the registry confirms that a package (or the
-   pinned version) does not exist, instead of only `review`.
-2. `uzomuzo scan` marks a name that closely resembles a popular package, together
-   with how young the package is and how widely it is used.
-3. A small reference hook for Claude Code reads an install command before it runs,
-   passes the names to `uzomuzo scan`, and blocks the command on those facts.
+- a name, or a pinned version, that **does not exist** (an agent invented it);
+- a name that **exists but was registered days ago and nobody uses** (an
+  attacker registered a name agents keep inventing);
+- a name that **imitates a popular package** (`lodahs` for `lodash`).
 
-A fourth part, chosen separately by the maintainer, adds a "find candidates from a
-purpose sentence" stage to the repository's `/oss-select` skill. Its candidates go
-through the same checks.
+This design adds facts for these three cases to `uzomuzo scan`, a small
+reference hook for Claude Code that reads an install command and asks
+`uzomuzo scan` about it, and a "find candidates from a purpose sentence" stage
+for the `/oss-select` skill.
 
 What does not change: existing verdicts, lifecycle labels and exit codes stay as
-they are unless a caller opts in with a new `--fail-on` token. A scan that passes
-today still passes. A consumer that reads `verdict` sees the same value as before.
+they are. The new facts are additional JSON fields, and they make a scan fail
+only when the caller asks for it with a new `--fail-on` token. A scan that
+passes today still passes, and a consumer that reads `verdict` sees the same
+value as before.
 
-## What uzomuzo does today (measured on `main`, 2026-12-17)
+## What uzomuzo does today (measured on `main`, 2026-12-17, no `GITHUB_TOKEN`)
 
-```
-uzomuzo scan pkg:npm/lodahs pkg:npm/lodash pkg:pypi/reqeusts \
-             pkg:npm/definitely-not-real-pkg-zz9 --format json
-```
-
-| PURL | verdict | lifecycle | what decided it |
+| PURL scanned | verdict | lifecycle | what decided it |
 |---|---|---|---|
 | `pkg:npm/lodahs` | replace | EOL-Effective | `malicious.advisory_id: MAL-2025-25502`, `scope: package` |
 | `pkg:npm/lodash` | ok | Active | — |
-| `pkg:pypi/reqeusts` | review | Review Needed | `error: package not found in deps.dev` |
-| `pkg:npm/definitely-not-real-pkg-zz9` | review | Review Needed | `error: package not found in deps.dev` |
-
-The registries say: `https://pypi.org/pypi/reqeusts/json` → 404,
-`https://registry.npmjs.org/definitely-not-real-pkg-zz9` → 404, and
-`https://registry.npmjs.org/lodahs` → 200 (npm keeps a `0.0.1-security` holding
-package after removing the malware).
+| `pkg:npm/lodash@999.0.0` (version does not exist) | ok | Active | no error; `stable_version: 4.18.1` |
+| `pkg:pypi/reqeusts` (PyPI answers 404) | review | Review Needed | `error: package not found in deps.dev` |
+| `pkg:npm/definitely-not-real-pkg-zz9` (npm answers 404) | review | Review Needed | `error: package not found in deps.dev` |
+| `pkg:npm/chalk@5.6.1` | replace | Active | `MAL-2025-46969`, `scope: version` |
+| `pkg:npm/chalk` (no version) | ok | Active | a version-specific advisory is not applied without a version (ADR-0027) |
 
 How to read this:
 
 - The example in the original question, `lodahs`, is already stopped — not by its
-  name, but because OSV.dev has a malicious-package record for it (ADR-0027).
-  Name similarity matters for the gap *before* such a record exists: ADR-0028
-  measured that most recorded incidents were detected within seven days.
-- A name that does not exist anywhere comes back as `review`, the same answer as
-  "deps.dev has not indexed it yet" or "deps.dev failed". The `scan-before-add`
-  skill (claude-skills/scan-before-add/SKILL.md, Step 3) currently asks the agent
-  to check the registry link by hand to tell these apart. That check belongs in
-  the tool.
-- `internal/infrastructure/integration/purl_batch.go` sets the "not found in
-  deps.dev" error. No registry lookup follows it, although registry clients with
-  404 handling already exist for npm, PyPI, crates.io, RubyGems, Packagist, NuGet
-  and Maven (`internal/infrastructure/<registry>/client.go`).
+  name, but because OSV.dev has a malicious-package record for every version
+  (ADR-0027). The new facts matter for the gap *before* such a record exists.
+- A name that does not exist comes back as `review`, the same answer as "deps.dev
+  has not indexed it yet". A pinned version that does not exist comes back `ok`.
+  Both are wrong answers for an install-time check.
+- A scan without a version does not see an advisory that names one version.
+  `npm install chalk` while 5.6.1 was the latest would have installed the
+  malicious version; scanning `pkg:npm/chalk` would have said `ok`. Any
+  install-time check must scan the version that will actually be installed.
+- When deps.dev has no package, uzomuzo already asks registry resolvers for a
+  repository URL (`internal/infrastructure/depsdev/batch_details.go`, Step 4.1),
+  and `internal/application/analysis_service.go` clears the "not found" error
+  when a registry EOL evaluator or that repository lookup succeeds. A new check
+  must therefore record its result separately from `Analysis.Error`, and reuse
+  those registry responses instead of fetching twice.
 
-## What mekiki does (read from its source, 2026-12-17; not run)
+## What mekiki does (read from source at commit `4f361a9`; not run)
 
-[sahenjp/mekiki](https://github.com/sahenjp/mekiki) (MIT, Rust) is a tool with the
-same goal at install time. Read from `src/hook.rs`, `src/verify.rs`,
-`src/typosquat.rs`, `src/clients/depsdev.rs` and `config/default_policy.toml`:
+[sahenjp/mekiki](https://github.com/sahenjp/mekiki) (MIT, Rust) has the same goal
+at install time.
 
 | Check | How mekiki does it |
 |---|---|
-| Command parsing | `mekiki hook` reads the Claude Code PreToolUse JSON, splits shell segments, strips wrappers (`sudo`, `env`, `npx`…), and extracts names for npm/pnpm/yarn/bun, pip/uv/pipx, cargo, go, gem, composer, dotnet (~2,000 lines). Exit code 2 blocks. |
-| Registry overrides | `--index-url`, `PIP_EXTRA_INDEX_URL`, `npm config set registry` and remote URL installs are blocked unless a policy file allows a specific URL prefix and package list. |
-| Existence | Registry 404 → `target_missing`, a blocking flag. Network failure → a warning; blocks only in fail-closed mode. |
-| Look-alike names | A hand-curated list compiled into the binary (npm 197, PyPI 182, crates 252, RubyGems 96, Go 48, Packagist 57, NuGet 54 names). Checks homoglyphs, separator-only differences, reversed hyphen parts, prefixes/suffixes such as `-utils`/`py-`, and edit distance (1 for short names, 2 when both names have 7+ characters). The edit-distance match is suppressed when the package is at least 365 days old. |
-| Young and unused | `slopsquat_max_age_days = 45` and `slopsquat_min_downloads = 500`: a package younger than 45 days with fewer than 500 downloads is flagged. |
-| Advisories | deps.dev `advisoryKeys` for the version. Any advisory (`known_vulnerabilities`) is a blocking flag. mekiki does not query OSV.dev itself, so it has no rule specific to `MAL-` records; a malicious package that the registry removed is caught by the existence check instead. |
+| Command parsing | `mekiki hook` reads the Claude Code PreToolUse JSON, splits shell segments, strips wrappers, and extracts names for npm/pnpm/yarn/bun, pip/uv/pipx, cargo, go, gem, composer, dotnet (`src/hook.rs`, ~2,000 lines). Versions in the command are dropped. |
+| Registry overrides | `--index-url`, `PIP_EXTRA_INDEX_URL`, `npm config set registry`, remote URL installs are blocked. A policy file may allow a URL prefix for listed packages; that exception never covers remote URL installs or persistent registry changes. |
+| Existence | Registry 404 → blocked. Network failure → warning; blocks only in fail-closed mode. |
+| New and unused | Younger than or equal to 45 days with fewer than 500 downloads → blocked, for any name. |
+| Look-alike names | A hand-written list compiled into the binary (npm 197, PyPI 182, crates 252, RubyGems 96, Go 48, Packagist 57, NuGet 54 names). Homoglyphs, separator-only differences, reversed hyphen parts, prefixes/suffixes such as `-utils`/`py-`, edit distance 1 (2 when both names have 7+ characters), names under 4 characters skipped. An edit-distance match is suppressed only when the package is at least 365 days old **and** has 1,000,000 total or 50,000 recent downloads. |
+| Advisories, deprecation | deps.dev advisories for deps.dev's default version (the requested version is not passed). Any advisory, deprecation or yank blocks. mekiki does not query OSV.dev itself. |
+| Other commands | `audit` checks a whole manifest or lock file; `discover` lists candidates from a purpose sentence. |
 
-The consequence for this design: mekiki already parses install commands for seven
-ecosystems with tests, and its look-alike list is small and fixed. uzomuzo
-already has direct OSV malicious-package lookups, version-level facts and
-registry clients, but no command parser and no popularity list.
+What this means for the choice: mekiki already parses install commands for seven
+ecosystems with tests, and it blocks more than uzomuzo would (any CVE, any
+deprecation). It does not check the version actually being installed against
+malicious-package records. uzomuzo has those records, version-level facts and
+registry clients, but no command parser and no popularity list. If a user runs
+both hooks, Claude Code applies the stricter answer, so the combined set of
+blocked installs is the union of both.
 
 ## Goals
 
-- When the registry answers 404 for a package or a pinned version, say so as a
-  fact, distinct from "could not tell".
-- Mark names that imitate a popular package, with the evidence (which package, how
-  the names differ, how old the look-alike is, how many dependents it has).
-- Give Claude Code users a way to stop an install command on these facts and on
-  malicious-package records, before the package manager runs code.
-- Give `/oss-select` a way to start from a purpose sentence, with every candidate
-  passing the same checks.
+- When the registry confirms that a package or an exact pinned version does not
+  exist, say so as a fact, distinct from "could not tell".
+- Say when a package is new and barely used, whatever its name.
+- Mark names that imitate a popular package, with the evidence.
+- Let Claude Code users stop an install command on these facts and on
+  malicious-package records for the version that would be installed.
+- Let `/oss-select` start from a purpose sentence, with every candidate passing
+  the same checks.
 
 ## Non-goals
 
-- A general shell parser for every package-manager flag. Command coverage beyond
-  the common forms is left to mekiki (see "Approaches").
-- Registry-override policy (`--index-url` allow lists). mekiki covers it.
-- Ranking candidates by a composite score. uzomuzo reports evidence; the skills
-  keep facts and the agent's reading apart.
+- A complete parser for every package-manager syntax. Command coverage beyond
+  the listed forms is left to mekiki.
+- Registry-override allow lists. mekiki covers them.
+- Transitive dependencies of the installed package. The hook checks the names
+  in the command only, and says so.
+- Ranking candidates by a composite score.
 
 ## Anti-goals (would count as failure even if it works)
 
-- **Private packages flagged as fake.** An SBOM scan of a company project contains
-  `@company/internal-lib`, which is not on the public npm registry. If that turns
-  into a failing exit code without the caller asking for it, the change breaks CI
-  for every company that scans its own SBOM.
-- **Popular-but-similar legitimate names flagged.** `react-dom` and `react-dnd`,
-  `colors` and `color`, `request` and `requests` are all real and widely used. A
-  marker that fires on them teaches people to ignore it.
-- **A verdict change for downstream consumers.** A service that already consumes
-  `verdict` must not see new values without a decision (this repository's
-  catalog consumer pins a tag and reads verdicts).
+- **Private packages treated as fake.** A company installs
+  `@company/internal-lib` from its own registry. Public npm answers 404. If the
+  hook refuses the command, or a default scan fails, the change breaks every
+  company that uses a private registry.
+- **Legitimate similar names flagged.** `react-dom`/`react-dnd`,
+  `colors`/`color`, `request`/`requests` are all real and widely used.
+- **A verdict change for downstream consumers.** A service that already reads
+  `verdict` must not see new values without a decision.
 
 ## Approaches
 
-### Approach 1 (recommended): uzomuzo reports the facts; a thin reference hook uses them; mekiki is documented for full command coverage
+### Approach 1 (recommended): uzomuzo reports the facts; a thin reference hook asks it; mekiki is documented for broader command coverage
 
-- uzomuzo adds two facts to its scan result: registry existence (part 1) and a
-  look-alike marker (part 2).
+- uzomuzo adds three facts to its scan result (parts 1 and 2).
 - The repository ships a small reference hook under `claude-skills/hooks/` that
-  handles the common install forms only and calls `uzomuzo scan` (part 3).
-  Commands it cannot parse are allowed and logged, not guessed.
-- The README and the hook's own page say: for full command coverage and
-  registry-override blocking, run mekiki's hook; the two hooks can run side by
-  side because each is one PreToolUse entry.
+  handles the forms listed in part 3 and calls `uzomuzo scan`.
+- The README and the hook page say what the reference hook does not parse, and
+  point to mekiki for broader command coverage and registry-override checks.
 
-Trade-off: uzomuzo does not compete with mekiki on command parsing, and keeps the
-check where its other facts already are (OSV malicious records, versions,
-dependents). The reference hook will miss forms such as `env X=1 npx pnpm add`
-that mekiki handles; that is stated, not hidden.
+Trade-off: uzomuzo does not duplicate mekiki's command parsing, and the facts
+also reach `scan`, SBOM and CI users. The reference hook misses forms that
+mekiki handles; the page lists them.
 
 ### Approach 2: everything inside uzomuzo, including an `uzomuzo hook` subcommand
 
-The binary gains a command parser and a Claude Code hook mode. One install gives
-everything. The cost is a shell-parsing surface comparable to mekiki's ~2,000
-lines plus tests, in a part of the problem that is not about package health, and
-a new CLI surface that the configuration policy (`project-conventions.md`) asks
-us to avoid without a recurring need. It is the right answer only if users
-refuse to install a second tool.
+One install gives everything, and version resolution and parsing are in Go with
+tests. The cost is a parsing surface comparable to mekiki's plus tests, and a new
+CLI surface. It becomes the better answer if the reference hook starts needing
+registry lookups or per-manager grammar beyond part 3, or if users will not
+install a second tool.
 
 ### Approach 3: build nothing; document mekiki next to uzomuzo
 
-The README and `scan-before-add` point to mekiki for install-time blocking. Zero
-code. But two gaps stay open: `scan`, SBOM and CI users still get `review` for a
-name that does not exist, and mekiki's look-alike list (~900 names in total) is a
-fixed hand-written list without dependents data. It also does not use OSV
-malicious records directly.
+Zero code. `scan`, SBOM and CI users still get `review` for a missing name and
+`ok` for a missing version, and the install-time check still does not compare
+the installed version with malicious-package records.
 
-Approaches 1 and 3 share the mekiki documentation; Approach 1 adds the two facts
-that only uzomuzo can produce cheaply and a small hook. Approach 2 is dropped
-unless the maintainer says users will not install mekiki.
+Approach 1 is recommended. Both reviewers reached the same conclusion
+independently, on the condition that the hook only refuses on malicious records
+and asks a person in the other cases (part 3).
 
 ### Discovery: chosen by the maintainer — `/oss-select` stage, not a binary command
 
-- **Chosen (A):** add a "candidates from a purpose sentence" stage to the
-  `/oss-select` skill (`.github/prompts/oss-select.prompt.md`, shim
-  `.claude/skills/oss-select/SKILL.md`). The agent searches registries and the
-  web, then scans the candidates with uzomuzo. The binary barely changes.
-- **Not chosen (B):** an `uzomuzo discover` command. Same input would give the
-  same candidates, and CI could use it, but each ecosystem searches differently,
-  PyPI has no official search API, and Go has no registry search at all. The
-  amount to build and maintain is large for a step whose output a person reviews
-  anyway.
+- **Chosen (A):** add a "candidates from a purpose sentence" stage to
+  `/oss-select` (`.github/prompts/oss-select.prompt.md`, shim
+  `.claude/skills/oss-select/SKILL.md`). The agent searches, then scans the
+  candidates with uzomuzo. The binary barely changes.
+- **Not chosen (B):** an `uzomuzo discover` command. The same input would give
+  the same candidates and CI could use it, but each registry searches
+  differently and PyPI has no official search API, so the amount to build and
+  maintain is large for a step whose output a person reviews anyway. B becomes
+  worth it if unattended, repeatable discovery becomes a real requirement.
 
-## Part 1 — Registry existence
+## Part 1 — Does the package, and the pinned version, exist?
 
-### Behavior
+### When the check runs
 
-When deps.dev has no package (or no requested version), uzomuzo asks the
-ecosystem's registry once, using the existing clients:
+The check records an `existence` result for every scanned PURL, independent of
+`Analysis.Error`:
 
-| Registry answer | `existence.status` | Reason text added |
-|---|---|---|
-| 200, version present (or no version requested) | `found` | — |
-| 200, requested version absent | `version_not_found` | `Version not found in registry` |
-| 404 for the package | `not_found` | `Package not found in registry` |
-| timeout, 5xx, 429, no client for this ecosystem | `unknown` | — |
+1. **Package**: when deps.dev has no package entry. The registry response
+   fetched by the existing fallback (Step 4.1) is reused; the existing error
+   clearing in `analysis_service.go` does not remove the `existence` result.
+2. **Version**: when the PURL has an exact version and that version is not in
+   the package's version list. For npm, membership is the packument's
+   `versions` (the existing `Installable` map), not `time`, because `time` keeps
+   removed versions. Version comparison follows each ecosystem's rules (PyPI
+   `1.0` equals `1.0.0`).
 
-JSON gains one object (example values are illustrative):
+Ranges, tags and wildcards (`^4.17.0`, `latest`, `1`) are not exact versions and
+never produce `version_not_found`.
+
+### Results
+
+| Situation | `existence.status` |
+|---|---|
+| package and (if given) exact version present | `found` |
+| package present, exact version absent | `version_not_found` |
+| registry answers 404 for the package | `not_found` |
+| registry answers a security holding package (npm: description "security holding package" and `dist-tags.latest` is a `*-security` version, e.g. `crossenv`, `lodahs`; older versions may still be listed) | `holding` |
+| timeout, 403, 429, 5xx, no client for this ecosystem | `unknown` |
+| Go and Maven, any negative answer (first version) | `unknown` |
 
 ```json
 "existence": { "status": "not_found", "source": "registry.npmjs.org", "checked_version": "" }
 ```
 
-- The lookup runs only on the deps.dev "not found" path, so scans of known
-  packages make no new requests.
-- Order with ADR-0027 is unchanged: a malicious-package record still makes the
-  verdict `replace`. `not_found` plus `malicious_check: "unknown"` is the case
-  `scan-before-add` already treats as "do not correct the name"; the skill text
-  is updated to read `existence` instead of asking the agent to open the
-  Registry link.
-- Go: `proxy.golang.org` answers 404/410 for a module it cannot fetch, but it
-  also fetches private paths it cannot reach the same way. Go therefore reports
-  `unknown` unless the proxy returns a definite "not found" body for a public
-  host (github.com, gitlab.com, bitbucket.org). The builder verifies the exact
-  bodies before relying on them.
-- npm holding packages (`0.0.1-security`) exist, so they are `found`; they are
-  handled by the malicious record, not by this part.
+- **Go is `unknown` on any negative answer.** `proxy.golang.org` returned the
+  same 404 body for a private repository and for a nonexistent one, and an
+  import path below the module root (`golang.org/x/tools/cmd/goimports`) also
+  returns 404. The existing Go proxy client also does not escape upper-case
+  letters (`!m`), so `github.com/Masterminds/semver/v3` returns 404 through it;
+  that is a separate fix.
+- **Maven is `unknown` on any negative answer.** `pkg:maven/androidx.core/core`
+  is "not found in deps.dev" in a scan although deps.dev's API has it, and Maven
+  Central answers 404 because the artifact lives on Google's repository.
+- A result never becomes `not_found` when the same scan resolved a
+  `stable_version`.
+- A `holding` result keeps its lifecycle verdict; it is a separate fact because
+  a holding package may have no OSV record: `crossenv` scans as `replace` / `EOL-Effective` with no `malicious` object, so the hook would not see it through the malicious rule.
 
-### Verdict and exit code
+### Who learns the names
 
-Default (see Open decision Q2): `verdict` stays `review` and `lifecycle` stays
-`Review Needed`. `existence` and the reason text carry the new fact. A new
-`--fail-on not-found` token lets CI and the hook fail on `not_found` and
-`version_not_found`. This keeps the private-package anti-goal: nothing fails
-unless asked.
+The registry lookup runs only where deps.dev had no entry, which is where the
+existing resolver fallback already asks the same registry today. No name is sent
+to a service that does not already receive it. The library facade gets the same
+fields.
 
-## Part 2 — Look-alike names
+### Output and exit codes
 
-### The comparison list
+- JSON: the `existence` object. Detailed view: one line for any status other
+  than `found`. Table and CSV: unchanged.
+- `verdict` and `lifecycle` do not change (see Q2).
+- `--fail-on not-found` fails on `not_found`, `version_not_found` and
+  `holding`. As for every non-empty `--fail-on` today, it also fails on a
+  malicious version (`internal/domain/scan/policy.go`, ADR-0027).
+- SARIF: `sarifRuleID` returns "analysis incomplete" whenever `Analysis.Error`
+  is set, before any other rule. A `not_found` entry needs its own rule, checked
+  after `malicious` and before "analysis incomplete" (ADR-0034's rule list gains
+  one entry).
 
-deps.dev has no "most popular packages" endpoint; it reports dependents per
-version only (ADR-0033). The list is therefore generated ahead of time and
-compiled into the binary, the same pattern as the SPDX list
-(`internal/domain/licenses/spdx_generated.go` and `update-spdx`):
+## Part 2 — New-and-unused packages, and look-alike names
 
-- A maintainer command (name left to the builder, e.g. `update-popular`) writes
-  `internal/.../popular_generated.go`: top N names per ecosystem with the count
-  used to rank them and the date.
-- Sources, per ecosystem, from public download or dependents rankings
-  (crates.io and RubyGems sort by downloads in their APIs; npm and PyPI need a
-  published ranking dataset or BigQuery). The builder picks sources whose terms
-  allow redistribution of the name list, and records the source in the generated
-  file header. N starts at 5,000 per ecosystem and is tuned by the measurement
-  below.
-- Covered ecosystems: npm, PyPI, crates.io, RubyGems, Packagist, NuGet. Maven
-  (group plus artifact) and Go (module paths) are out of the first version: their
-  imitation pattern is a look-alike group or host, which needs a separate rule.
+### 2a. New and barely used (any name)
 
-### Matching
-
-For a scanned name that is not itself on the list:
-
-- Normalize as the registry does (lowercase; PEP 503 for PyPI).
-- Match kinds: homoglyph fold, separator-only difference (`-`/`_`/`.`),
-  adjacent transposition or one edit for names under 7 characters, up to two
-  edits when both names have 7 or more characters, and a popular name plus a
-  common prefix/suffix (`-js`, `py-`, `-utils`). These are the same kinds mekiki
-  uses; they are a starting point, not a commitment.
-- The closest popular match wins; ties go to the more popular name.
-
-### When the marker is shown
-
-A match alone is not enough, because legitimate packages resemble each other.
-The marker `name_resemblance` is recorded only when the look-alike is also
-**young or little used**:
-
-- package first published no more than 45 days ago (npm `time.created`, PyPI
-  earliest upload; the same sources ADR-0031 uses for version age), **or**
-- deps.dev dependents for the selected version below a threshold (start: 10),
-  measured as in ADR-0033; a missing measurement counts as "not shown", never as
-  zero.
+`package_age` records the first publish date of the package (not of the version)
+and the adoption measurement already collected:
 
 ```json
-"name_resemblance": {
-  "resembles": "lodash", "kind": "transposition", "distance": 1,
-  "package_age_days": 3, "dependents_total": 0, "list_date": "2026-12-01"
-}
+"package_age": { "first_published": "2026-12-14", "days": 3, "dependents_total": 0, "dependents_scope": "version" }
 ```
 
-The marker does not change `verdict` (same pattern as ADR-0031's `release_age`).
-`--fail-on lookalike` opts in. See Open decision Q3.
+`new_and_unused: true` is set when `days` is at most 45 **and** a measured
+adoption value is below a per-ecosystem threshold. A missing measurement is
+reported as missing, never as zero, and never makes the flag true on its own.
 
-### Measuring noise before release (required in the PR)
+| Ecosystem | First publish date | Adoption measurement |
+|---|---|---|
+| npm | packument `time.created` (currently discarded by `npmjs/client.go`) | deps.dev dependents of the selected version |
+| PyPI | earliest upload among surviving releases (deleted releases are invisible) | deps.dev dependents |
+| crates.io | crate `created_at` | crate `downloads` |
+| RubyGems | first entry of the versions list | gem `downloads` |
+| Packagist | earliest version `time` | `downloads.total` |
+| NuGet | earliest `published` in the registration index | `totalDownloads` from search |
 
-- **Recall:** take package names from OSV `MAL-` records for each covered
-  ecosystem (the malicious-packages dataset is public) and count how many the
-  matcher flags. This is the ground truth of real look-alikes.
-- **False positives:** run the matcher over the list's own entries ranked
-  5,001–20,000 (popular, legitimate, not on the list) and count markers.
-- Both numbers, with the thresholds used, go in the PR body. The thresholds in
-  this document are starting values and may change with the measurement.
+The builder confirms each source before relying on it. Package age is fetched
+only for packages deps.dev knows little about (no dependents measurement, or a
+first version within the last 45 days according to data already fetched), so
+normal scans make no new requests.
+
+### 2b. Look-alike names
+
+**The list.** deps.dev has no "most popular" endpoint (ADR-0033 reports per
+version). The list is generated ahead of time and compiled in, like the SPDX
+list (`spdx_generated.go`, `update-spdx`): a maintainer command writes top N
+names per ecosystem with the ranking count, the source and the date. Sources
+must allow redistributing the names and be reproducible; the source and refresh
+cadence are written in the generated file. Ecosystems: npm, PyPI, crates.io,
+RubyGems, Packagist, NuGet. Go and Maven are out of the first version.
+
+**Comparing names.** The scanned name is normalized as its registry does (PyPI:
+`NormalizePyPIName`; npm: lower case, scope kept). Rules, with the expected
+result for each example pinned as a test:
+
+| Scanned | Expected | Rule |
+|---|---|---|
+| `lodahs` | resembles `lodash` | adjacent transposition |
+| `reqeusts` | resembles `requests` | edit distance ≤ 2 when both names have 7+ characters |
+| `react-dnd` | none | the scanned name is itself on the list |
+| `Friendly_Bard` vs list entry `friendly.bard` | same package, none | PyPI normalization before any comparison |
+| `cross_env` | resembles `cross-env` | separator-only difference (npm) |
+| `types-node` | resembles `@types/node` | scope folded into the name |
+| `@typescript_eslinter/eslint` | resembles `@typescript-eslint/eslint-plugin` scope | scopes are compared with list scopes |
+| `@company/lodash` | none | a leaf that equals a popular name under a different scope is not a look-alike |
+| `ab` | none | names under 4 characters are skipped |
+| `lodash-utils` | resembles `lodash` | popular name plus a common suffix |
+
+**When the marker is set.** A match alone is not enough, because legitimate
+packages resemble each other. `name_resemblance` is recorded when the name
+matches **and** the package is not established (`package_age.days` at most 365,
+or a measured adoption below the threshold of 2a).
+
+```json
+"name_resemblance": { "resembles": "lodash", "kind": "transposition", "distance": 1, "list_date": "2026-12-01" }
+```
+
+### Output and exit codes
+
+Neither marker changes `verdict` (same pattern as ADR-0031's `release_age`).
+`--fail-on new-unused` and `--fail-on lookalike` opt in, with the same malicious
+implication as every other token. Detailed view: one line each. Table and CSV:
+unchanged. SARIF: one rule each, after malicious and existence.
+
+### Measuring before release (required in the PR)
+
+- **False positives**: the direct dependencies of a sample of real public
+  projects per ecosystem (they are what agents install), plus a random sample of
+  little-used legitimate packages. Report how many get each marker.
+- **Recall**: OSV `MAL-` records whose package a person has confirmed is an
+  impersonation (takeovers of legitimate packages are excluded). Report name
+  matches and final markers separately, by ecosystem.
+- The thresholds in this document are starting values. The PR states the
+  measured numbers and the thresholds chosen.
 
 ## Part 3 — Install-time hook for Claude Code
 
 ### What ships
 
 `claude-skills/hooks/uzomuzo-install-guard` (language left to the builder; it
-must run with only `uzomuzo` and a standard interpreter on `PATH`) and a page
-that shows the `settings.json` snippet:
+needs only `uzomuzo` and a standard interpreter) and a page with the
+`settings.json` snippet, installation steps, and the list of forms it does not
+read.
 
-```json
-{ "hooks": { "PreToolUse": [ { "matcher": "Bash",
-  "hooks": [ { "type": "command", "command": "uzomuzo-install-guard" } ] } ] } }
-```
+### Decisions the hook returns
 
-### Flow
+The hook answers with Claude Code's structured PreToolUse output
+(`permissionDecision` and a reason), not only an exit code, because stderr from
+a hook that exits 0 is not shown to Claude.
 
-```
-Claude Code ──PreToolUse JSON (tool_input.command)──▶ guard
-guard ──"npm install lodahs"──▶ extracts pkg:npm/lodahs
-guard ──uzomuzo scan --format json pkg:npm/lodahs──▶ uzomuzo
-uzomuzo ──malicious / existence / name_resemblance──▶ guard
-guard ──exit 2 + reason on stderr──▶ Claude Code shows the reason, command not run
-```
+| Fact for any extracted name | Decision |
+|---|---|
+| `malicious` object for the version that would be installed | `deny`, with the advisory ID |
+| `existence` `not_found`, `version_not_found`, `holding` | `ask` |
+| `new_and_unused` or `name_resemblance` | `ask` |
+| `malicious_check: unknown` together with `not_found` | `ask` (the `scan-before-add` rule) |
+| a non-default registry is configured for this name (see below) | `ask`, "not checked: private registry" |
+| `uzomuzo` fails, times out, returns no entry for a name, or returns unparsable JSON | `ask`, with the reason |
+| form not read by the hook | allow, with `additionalContext` saying it was not checked |
+| everything `found`, no marker, no malicious record | allow |
 
-- Parsed forms (first version): `npm install|i|add`, `pnpm add`, `yarn add`,
-  `bun add`, `pip install` / `pip3 install` / `python -m pip install` with plain
-  names, `uv add`, `uv pip install`, `cargo add`, `cargo install`, `go get`,
-  `go install`, `gem install`, `composer require`, `dotnet add package`.
-  Versions in the command become the PURL version (`lodash@4.17.21`,
-  `requests==2.32.3`).
-- Not parsed: `-r requirements.txt`, lock-file installs (`npm ci`), URLs, local
-  paths, wrappers (`sudo`, `env`, `npx`), `&&` chains beyond splitting on `&&`
-  and `;`. Not-parsed commands are allowed; the guard prints one stderr line
-  saying it did not check them, so the agent and the person can see the gap.
-- Block (exit 2) when any extracted name has a `malicious` object,
-  `existence.status` `not_found`/`version_not_found`, or `name_resemblance`.
-- Allow with a warning on lookup failure (`existence: unknown`,
-  `malicious_check: unknown`), except `unknown` malicious check together with
-  `not_found`, which blocks — the same rule as `scan-before-add` Step 3.
-- Latency: a full `uzomuzo scan` also queries GitHub and Scorecard. The builder
-  measures the time for one install name; if it is above a few seconds, the
-  guard uses the narrowest existing output (no new flag unless the measurement
-  shows a need, per `project-conventions.md`).
+`ask` puts the decision in front of the person, who can approve after reading
+the reason. This keeps `scan-before-add`'s rule that a person may add a package
+after seeing the evidence. Only malicious records refuse outright. In headless
+runs (`claude -p`), where nobody answers `ask`, the builder verifies what Claude
+Code does and documents it.
+
+### The version that would be installed
+
+- Exact version in the command (`lodash@4.17.21`, `requests==2.32.3`): scan that
+  PURL.
+- No version, `latest`, or a range: scan once without a version, take
+  `stable_version`, and scan `name@stable_version` before deciding. For npm the
+  builder checks that `stable_version` equals `dist-tags.latest`; if it can
+  differ, the hook reads `dist-tags.latest` from the registry instead. If the
+  version cannot be determined, the decision is `ask`.
+- npm aliases (`foo@npm:bar@1.2.3`): check `bar@1.2.3`.
+
+### Forms read (first version)
+
+`npm install|i|add`, `pnpm add`, `yarn add`, `bun add`, `npx`, `bunx`,
+`pnpm dlx`, `pip install`/`pip3 install`/`python -m pip install` with plain
+names and extras stripped, `uv add`, `uv pip install`, `uvx`, `pipx install`,
+`pipx run`, `cargo add`, `cargo install`, `gem install`, `composer require`,
+`dotnet add package`. Go (`go get`, `go install`) is read, but existence is
+`unknown` for Go in the first version, so only malicious records and the new
+markers apply. Commands are split on `&&`, `||`, `;` and `|`; arguments are
+tokenized without evaluating the shell.
+
+Not read: `-r requirements.txt`, lock-file installs (`npm ci`), URLs, local
+paths, `sudo`/`env` wrappers, subshells. Each per-manager form has a fixture
+test (input command → extracted PURLs), including quoted arguments, option
+values (`--save-dev`, `-D`), mixed batches and aliases.
+
+### Private registries
+
+Before scanning, the hook looks for a non-default registry for each name: a
+scope registry in `.npmrc` (project and user), `--registry`, `--index-url`,
+`--extra-index-url`, `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, `UV_INDEX_URL`,
+`GOPRIVATE`/`GONOSUMDB`/`GOFLAGS`. A name covered by one is not sent to
+`uzomuzo` and gets `ask` with "not checked: private registry". This keeps
+private names away from public services and avoids refusing a private install.
+
+### Time limits
+
+The hook sets an explicit timeout in its settings snippet. Measured on one
+machine, a scan of one name took 2–4 seconds, with three runs of 25–34 seconds
+(cause not investigated). If the median after the builder's measurement is above
+a few seconds, the builder measures where the time goes; the scan does analysis
+before rendering, so a different `--format` alone does not help. A narrower scan
+path is a later decision, under the configuration policy in
+`project-conventions.md`.
 
 ### Relation to `scan-before-add`
 
-`scan-before-add` is an instruction the agent follows when it chooses to; it
-produces a written record of who decided. The hook runs whether or not the agent
-remembered the skill, and only answers "stop or go" for three facts. They
-complement each other: the skill reads the same three fields, so the reasons the
-hook gives and the reasons in a selection record are the same words.
+`scan-before-add` is an instruction the agent follows when it chooses to, and it
+writes a record of who decided. The hook runs whether or not the agent used the
+skill, and only asks or refuses. Both read the same JSON fields, so the reasons
+the hook gives and the reasons in a selection record are the same words.
 
 ## Part 4 — `/oss-select`: candidates from a purpose sentence
 
 ### The weakness to manage
 
 The agent picks the candidates, so two runs with the same sentence can list
-different packages. The stage cannot remove that, but it can make each run
-reviewable and repeatable by hand.
+different packages. The stage cannot remove that; it makes each run reviewable
+and repeatable by hand.
 
-### Stage S0 "discover" (added before S1)
+### Stage S0 "discover" (before S1)
 
-Trigger: the argument is a sentence, not PURLs (e.g. "async HTTP client for
-Rust").
+Trigger: the argument is a sentence, not PURLs.
 
 1. **Ecosystem**: from the sentence, else from the manifest in the working
    directory, else ask.
-2. **Sources, in this fixed order** (official search APIs first):
+2. **Sources, in this fixed order**:
 
    | Ecosystem | Primary source | Secondary |
    |---|---|---|
@@ -348,69 +415,119 @@ Rust").
    | Packagist | `packagist.org/search.json` | web search |
    | NuGet | `azuresearch-usnc.nuget.org/query` | web search |
    | Maven | `search.maven.org/solrsearch/select` | web search |
-   | PyPI | web search (no official search API), each name confirmed via `pypi.org/pypi/<name>/json` | — |
-   | Go | `pkg.go.dev` search page via web fetch | web search |
+   | Go | `pkg.go.dev/v1/search` (returns `modulePath`; candidates are deduplicated by module) | web search |
+   | PyPI | web search (no official search API), each name confirmed with `pypi.org/pypi/<name>/json` | — |
 
-3. **How many**: at most 5 candidates from the primary source and at most 3 more
-   from the secondary, after dropping duplicates. Always consider the standard
-   library as candidate zero (as `scan-before-add` Step 1 already says).
-4. **Record**, per candidate, in the output: source, query text, rank in that
-   source, and one sentence on why it fits the purpose — labelled as the agent's
-   reading. Also record the date, so a person can rerun the same queries.
-5. **Check**: scan all candidates in one `uzomuzo scan` call. Candidates with a
-   `malicious` object, `existence` `not_found`, or `name_resemblance` are listed
-   in a "dropped" table with the field that dropped them, never silently removed
-   and never ranked.
-6. Continue with the existing compare flow on the rest.
+3. **How many**: at most 5 from the primary source and at most 3 more from the
+   secondary, after removing duplicates. The standard library is always
+   considered first, as `scan-before-add` Step 1 already says.
+4. **Record**, per candidate: source, query text, rank in that source, and one
+   sentence on why it fits, labelled as the agent's reading. Record the date so a
+   person can rerun the same queries.
+5. **Check**: scan all candidates in one `uzomuzo scan --format json` call.
+   Then follow `scan-before-add`'s rules: a `review` result is retried once; a
+   candidate with a `malicious` object, or (once parts 1–2 ship) an `existence`
+   other than `found`/`unknown`, `new_and_unused` or `name_resemblance`, goes in
+   a "set aside" table with the field and value that set it aside. Nothing is
+   removed silently. Before parts 1–2 ship, a `review` result with "not found in
+   deps.dev" is shown as "could not confirm the package exists", not set aside.
+6. **Pinned rescan**: before recommending, scan the exact version that would be
+   recommended, as `scan-before-add` Step 2 requires.
+7. Continue with the compare flow on the rest.
 
 ### Housekeeping in the same change
 
-`oss-select.prompt.md` is older than `scan-before-add` and conflicts with it: S2.1
-runs `go run .` (the binary lives under `cmd/uzomuzo`), and S4 maps results to
-"Approved / Not Approved", which `scan-before-add` forbids ("Do not map them to
-approved, safe, rejected"). See Open decision Q4.
+`oss-select.prompt.md` is older than `scan-before-add` and conflicts with it.
+The same PR fixes, in both the prompt and the shim:
+
+- S2.1: `GOWORK=off go run .` (the binary is under `cmd/uzomuzo`), the Go module
+  list that drops versions, and `xargs GOWORK=off go run .` (`xargs` does not
+  read environment assignments). Use `uzomuzo scan --format json`, and
+  `uzomuzo scan --file go.mod` for scan mode.
+- S2.2: reading `scorecard.csv`, which is no longer written by default.
+- S3 samples and S4: the "Approved / Conditional / Not Approved" mapping, which
+  `scan-before-add` forbids ("Do not map them to approved, safe, rejected").
+  Replace with uzomuzo's own words and the facts/reading split.
 
 ## Shared rules across the hook and the two skills
 
-- One judge: the three facts come from `uzomuzo scan` output. Neither skill nor
-  the hook reimplements similarity or existence.
-- Same words: the hook's stderr message, the `scan-before-add` record and the
-  `/oss-select` dropped table quote the same JSON field names and values.
-- Same order of precedence: malicious record, then existence, then look-alike.
+- One source of facts: `uzomuzo scan` JSON. Neither skill nor the hook
+  reimplements similarity, age or existence.
+- Same words: the hook's reason text, the `scan-before-add` record and the
+  `/oss-select` set-aside table quote the same JSON field names and values.
+- Same order: malicious record, then existence, then new-and-unused, then
+  look-alike.
+- Same version rule: decide on the exact version that would be installed or
+  recommended.
 
 ## Delivery: one design, separate PRs
 
-The two requests (look-alike/missing/hook, and discovery) are designed together
-because discovery's candidates must pass the same checks. They ship as separate
-PRs because they touch different things and fail differently:
+The two requests are designed together because discovery's candidates must pass
+the same checks. They ship as separate PRs because they touch different code and
+fail differently:
 
 | PR | Touches | Depends on |
 |---|---|---|
-| D — `/oss-select` discover stage + housekeeping | prompt files only | nothing; can go first. Uses `existence`/`name_resemblance` once PRs 1–2 land; until then it reads `error` and `malicious` |
-| 1 — registry existence + `--fail-on not-found` + ADR | infrastructure, domain, CLI, docs | nothing |
-| 2 — look-alike list generator, matcher, marker, `--fail-on lookalike` + ADR + noise measurement | new generated file, domain, CLI | PR 1 (shares the registry lookups for package age) |
-| 3 — reference hook + README/mekiki page + `scan-before-add` update | `claude-skills/` | PRs 1 and 2 |
+| D1 — `/oss-select` housekeeping + discover stage (reads `malicious` and `review` only) | prompt and shim | nothing; can go first |
+| 1 — `existence` (package and exact version), `--fail-on not-found`, SARIF rule, ADR | infrastructure, domain, CLI, docs | nothing |
+| 2 — `package_age` / `new_and_unused`, list generator, `name_resemblance`, `--fail-on` tokens, measurement, ADR | infrastructure, generated file, domain, CLI | PR 1 |
+| 3 — reference hook, hook page, README section with mekiki, `scan-before-add` update | `claude-skills/` | PRs 1 and 2 |
+| D2 — `/oss-select` reads the new fields when setting candidates aside | prompt | PRs 1 and 2 |
 
 Each code PR adds an ADR (next free numbers after 0039) and a runtime
-verification section with real commands, per `git-workflow.md`.
+verification section with real commands, per `git-workflow.md`. The Go proxy
+upper-case escaping bug found during review is filed separately.
 
 ## Open decisions (for the maintainer)
 
-- **Q1 Approach** — recommended: Approach 1.
-- **Q2 Missing packages: keep `review` plus a new field, or a new verdict?** —
-  recommended: keep `verdict: review`, add `existence` and `--fail-on not-found`.
-  It flips if no consumer depends on `verdict` values and the maintainer wants
-  `uzomuzo scan` to fail by default on a name that does not exist.
-- **Q3 Look-alike marker: marker only, or does it change the verdict?** —
-  recommended: marker only with `--fail-on lookalike`, until the noise
-  measurement is in. It flips if the measured false-positive count is near zero.
-- **Q4 `/oss-select` housekeeping** — recommended: fix the command and replace
-  the Approved/Not Approved mapping with `scan-before-add`'s wording in the same
-  PR D.
+- **Q1 Approach** — recommended: Approach 1. Flips to Approach 2 if the hook
+  needs per-manager grammar or registry lookups beyond part 3, or if users will
+  not install a second tool; to Approach 3 if maintaining the popularity list is
+  judged too costly (then only part 1 and 2a are built).
+- **Q2 Missing packages and versions: keep the verdict plus a new field, or a
+  new verdict?** — recommended: keep `verdict` (`review` for a missing package,
+  whatever it is today for a missing version), add `existence`, and
+  `--fail-on not-found`. Flips if private packages can be told apart reliably
+  and every consumer of `verdict` agrees to a new value.
+- **Q3 What the hook does with markers and missing names** — recommended: `deny`
+  only on malicious records; `ask` for missing names, new-and-unused packages
+  and look-alikes. Flips to `deny` for a marker once the measurement in part 2
+  shows almost no markers on real projects' direct dependencies.
+- **Q4 `/oss-select` housekeeping** — recommended: fix the prompt and the shim in
+  PR D1 as listed. Flips if `/oss-select` is to be merged into `scan-before-add`,
+  in which case it is removed instead.
+- **Q5 Reach of the discover stage** — `/oss-select` is not in the distributed
+  `claude-skills/`, so only this repository's developers get the stage.
+  Recommended: keep it in `/oss-select` as decided, and revisit if outside users
+  ask for it (then it would go into `scan-before-add` Step 1).
 
 ## Left to the builder
 
-Names of the new commands, files and JSON keys (the ones above are proposals);
-the hook's language; the exact ranking sources and N; matcher details within
-the stated kinds; how Go `proxy.golang.org` bodies are classified, after
-verifying them.
+Names of commands, files and JSON keys (the ones above are proposals); the
+hook's language; ranking sources and N within the stated constraints; adoption
+thresholds per ecosystem, after measurement; how holding packages are detected
+in ecosystems other than npm.
+
+## Review record
+
+Revision 1 was read independently by Claude Fable (high effort) and Codex
+gpt-6.3-astra (read-only), neither told the author's conclusion. Both supported
+Approach 1 and both rejected revision 1's hook. Changes in revision 2:
+
+| Finding (both unless noted) | Change |
+|---|---|
+| Versionless installs passed a malicious latest version (`chalk`) | hook scans the version that would be installed; shared version rule |
+| Missing exact versions are `ok` today and the trigger in revision 1 never fired | part 1 checks exact versions independently; ranges and tags excluded |
+| Registry fallback and error clearing already exist | `existence` recorded apart from `Analysis.Error`, responses reused |
+| Hook refused private packages | private-registry detection; `ask` instead of refusal |
+| Go 404s cannot separate private from missing; Maven 404 is not absence (Fable) | Go and Maven `unknown` in the first version |
+| stderr from an exit-0 hook is invisible; timeouts and failures undefined | structured output, explicit decision table, timeouts |
+| New names with no resemblance passed (Fable) | part 2a, new-and-unused for any name |
+| Package age and adoption sources missing | per-ecosystem table; selective fetching |
+| Measurement could not justify blocking | new false-positive and recall sets |
+| `npx` treated as a wrapper (Fable) | `npx`, `bunx`, `pnpm dlx`, `uvx`, `pipx run` read; aliases resolved |
+| Holding packages without OSV records (`crossenv`) | `holding` status |
+| Name comparison undefined for scopes and short names | example table |
+| mekiki description errors | table corrected at commit `4f361a9` |
+| SARIF, `--fail-on` implication, output formats undefined | stated per part |
+| Go has an official search API (Codex); housekeeping wider than S4 | discover table and housekeeping list corrected |
