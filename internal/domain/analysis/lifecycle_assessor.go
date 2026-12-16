@@ -175,10 +175,7 @@ func (s *LifecycleAssessorService) assessInternal(ctx context.Context, in Assess
 		if analysis.IsDisabled() {
 			signals = append(signals, sig(SignalRepoDisabled, "true"))
 		}
-		// AdvisoryID is passed alongside MarkerIDs, which already contains it for
-		// any state ClassifyUnmaintained built: a caller of the library facade can
-		// hand-build a state with only the evidence ID set, and that one must still
-		// be excluded.
+		// Library callers can supply AdvisoryID without populating MarkerIDs.
 		label, t := string(LabelStalled), "advisory_db_unmaintained"
 		switch s.advisorySeverityExcluding(analysis, append([]string{ad.AdvisoryID}, ad.MarkerIDs...)) {
 		case severityOwnHigh:

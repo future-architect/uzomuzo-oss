@@ -121,7 +121,7 @@ func FuzzDecodeAndClassify(f *testing.F) {
 				recs = append(recs, rec)
 			}
 		}
-		state := domain.ClassifyUnmaintained(recs, "crates.io", name, now)
+		state := domain.ClassifyUnmaintainedForRelease(recs, "crates.io", name, now, nil)
 		if !state.Unmaintained {
 			if state.AdvisoryID != "" {
 				t.Fatalf("negative verdict carried evidence %q", state.AdvisoryID)
@@ -292,8 +292,7 @@ func FuzzCheckUnambiguousByIDKeys(f *testing.F) {
 	})
 }
 
-// checkAdmissible restates every admission rule ClassifyUnmaintained applies,
-// so a positive verdict can be checked against the input that produced it.
+// checkAdmissible checks the admission rules when no release is supplied.
 func checkAdmissible(rec *domain.AdvisoryRecord, name string, now time.Time) error {
 	if !strings.HasPrefix(rec.ID, "RUSTSEC-") {
 		return fmt.Errorf("non-RustSec advisory %q", rec.ID)

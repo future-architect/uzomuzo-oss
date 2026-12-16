@@ -416,6 +416,43 @@ func TestGetVulnMaintenanceEvidence(t *testing.T) {
 	}
 }
 
+// TestGetVulnMirrorWithoutClassification checks a GHSA that names the crate but omits informational.
+func TestGetVulnMirrorWithoutClassification(t *testing.T) {
+	t.Parallel()
+	const rust = "RUSTSEC-2022-0054"
+	const ghsa = "GHSA-rc23-xxgq-x27g"
+	const body = `{"id":"GHSA-rc23-xxgq-x27g","aliases":["RUSTSEC-2022-0054"],"affected":[{"package":{"ecosystem":"crates.io","name":"wee_alloc"}}]}`
+	c := NewClient()
+	c.SetHTTPClient(&http.Client{Transport: byIDRoundTripper(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/vulns/"+ghsa {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
+	})})
+	rec, found, err := c.GetVuln(t.Context(), ghsa)
+	if err != nil || !found || len(rec.Affected) != 1 || rec.Affected[0].Name != "wee_alloc" || rec.Affected[0].Ecosystem != "crates.io" || rec.Affected[0].Informational != "" {
+		t.Fatalf("record=%+v found=%v err=%v", rec, found, err)
+	}
+	facts := map[string]domain.AdvisoryRecord{
+		ghsa: rec,
+		rust: {ID: rust, Aliases: []string{ghsa}, NoSeverityEntries: true, Affected: []domain.AdvisoryAffected{{Name: "wee_alloc", Ecosystem: "crates.io", Informational: "unmaintained"}}},
+	}
+	mark := &domain.AdvisoryDBState{Unmaintained: true, AdvisoryID: rust, MarkerIDs: []string{ghsa}}
+	for _, rel := range []string{domain.AdvisoryRelationDirect, domain.AdvisoryRelationTransitive} {
+		t.Run(rel, func(t *testing.T) {
+			via := ""
+			if rel == domain.AdvisoryRelationTransitive {
+				via = "wee_alloc@0.4.5"
+			}
+			entries := []domain.Advisory{{ID: rust, Relation: rel, DependencyName: via}, {ID: ghsa, Relation: rel, DependencyName: via}}
+			kept, moved := domain.PartitionMaintenanceNotices("wee_alloc", mark, entries, facts, facts)
+			if len(kept) != 0 || !slices.Equal(moved, entries) {
+				t.Fatalf("kept=%v moved=%v, want both entries moved", kept, moved)
+			}
+		})
+	}
+}
+
 // TestGetVulnMaintenanceCache checks that a reset replaces all classification evidence.
 func TestGetVulnMaintenanceCache(t *testing.T) {
 	t.Parallel()

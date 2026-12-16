@@ -212,6 +212,37 @@ func TestMaintenanceNoticeMirrors(t *testing.T) {
 	}
 }
 
+// TestMaintenanceNoticeMirrorClassification checks what a GHSA may omit about the affected crate.
+func TestMaintenanceNoticeMirrorClassification(t *testing.T) {
+	t.Parallel()
+	for _, rel := range []string{AdvisoryRelationDirect, AdvisoryRelationTransitive} {
+		rust, mirror := noticeEntry(rustNotice, rel), noticeEntry(mirrorNotice, rel)
+		for _, tc := range []struct {
+			name, crate, informational string
+			kept, moved                []Advisory
+		}{
+			{"omitted", "wee_alloc", "", nil, []Advisory{rust, mirror}},
+			{"unsound", "wee_alloc", "unsound", []Advisory{mirror}, []Advisory{rust}},
+			{"other crate", "other", "", []Advisory{mirror}, []Advisory{rust}},
+		} {
+			t.Run(rel+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				facts := map[string]AdvisoryRecord{
+					rustNotice: noticeRecord(),
+					mirrorNotice: {
+						ID: mirrorNotice, NoSeverityEntries: true, Aliases: []string{rustNotice},
+						Affected: []AdvisoryAffected{{Ecosystem: "crates.io", Name: tc.crate, Informational: tc.informational}},
+					},
+				}
+				kept, moved := PartitionMaintenanceNotices("wee_alloc", noticeMark(), []Advisory{rust, mirror}, facts, facts)
+				if !slices.Equal(kept, tc.kept) || !slices.Equal(moved, tc.moved) {
+					t.Fatalf("kept=%v moved=%v, want kept=%v moved=%v", kept, moved, tc.kept, tc.moved)
+				}
+			})
+		}
+	}
+}
+
 // TestMaintenanceNoticeIdentity keeps aliases local to the release, relation and dependency.
 func TestMaintenanceNoticeIdentity(t *testing.T) {
 	t.Parallel()

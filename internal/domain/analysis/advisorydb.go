@@ -113,15 +113,9 @@ type AdvisoryDBState struct {
 	MarkerIDs []string
 }
 
-// ClassifyUnmaintained considers only package-wide maintenance markers.
-// See ADR-0025.
-func ClassifyUnmaintained(recs []AdvisoryRecord, ecosystem, name string, now time.Time) AdvisoryDBState {
-	return ClassifyUnmaintainedForRelease(recs, ecosystem, name, now, nil)
-}
-
-// ClassifyUnmaintainedForRelease also admits markers whose SEMVER ranges cover
-// the stable release, falling back to MaxSemver only when Stable is absent.
-// A nil release leaves only package-wide markers eligible. See ADR-0041.
+// ClassifyUnmaintainedForRelease admits package-wide markers and those whose
+// SEMVER ranges cover Stable, falling back to MaxSemver when Stable is absent.
+// A nil release admits only package-wide markers. See ADR-0025 and ADR-0041.
 func ClassifyUnmaintainedForRelease(recs []AdvisoryRecord, ecosystem, name string, now time.Time, release *ReleaseInfo) AdvisoryDBState {
 	var version string
 	if selected := release.stableOrMax(); selected != nil {

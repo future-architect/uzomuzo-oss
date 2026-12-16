@@ -232,7 +232,7 @@ func TestClassifyUnmaintained_PackageWideQuantifier(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := ClassifyUnmaintained([]AdvisoryRecord{tt.rec()}, "crates.io", "atty", unmaintainedNow)
+			got := ClassifyUnmaintainedForRelease([]AdvisoryRecord{tt.rec()}, "crates.io", "atty", unmaintainedNow, nil)
 			if got.Unmaintained != tt.want {
 				t.Fatalf("Unmaintained: got %v, want %v", got.Unmaintained, tt.want)
 			}
@@ -359,7 +359,7 @@ func TestClassifyUnmaintained_AdmissionFilters(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := ClassifyUnmaintained(tt.recs(), "crates.io", "atty", unmaintainedNow)
+			got := ClassifyUnmaintainedForRelease(tt.recs(), "crates.io", "atty", unmaintainedNow, nil)
 			if got.Unmaintained != tt.want {
 				t.Fatalf("Unmaintained: got %v, want %v", got.Unmaintained, tt.want)
 			}
@@ -407,7 +407,7 @@ func TestClassifyUnmaintained_CooldownBoundary(t *testing.T) {
 			t.Parallel()
 			r := goodAtty()
 			r.Published = tt.published()
-			got := ClassifyUnmaintained([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow)
+			got := ClassifyUnmaintainedForRelease([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow, nil)
 			if got.Unmaintained != tt.want {
 				t.Fatalf("Unmaintained: got %v, want %v", got.Unmaintained, tt.want)
 			}
@@ -442,7 +442,7 @@ func TestClassifyUnmaintained_DeterministicWinner(t *testing.T) {
 	for _, o := range orders {
 		t.Run(o.name, func(t *testing.T) {
 			t.Parallel()
-			got := ClassifyUnmaintained(o.recs, "crates.io", "atty", unmaintainedNow)
+			got := ClassifyUnmaintainedForRelease(o.recs, "crates.io", "atty", unmaintainedNow, nil)
 			if got.AdvisoryID != winner.ID {
 				t.Fatalf("AdvisoryID: got %q, want %q", got.AdvisoryID, winner.ID)
 			}
@@ -470,7 +470,7 @@ func TestClassifyUnmaintained_ReturnedEvidence(t *testing.T) {
 		t.Parallel()
 		r := goodAtty()
 		r.Summary = "  Crate is unmaintained.\n  See advisory.  "
-		got := ClassifyUnmaintained([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow)
+		got := ClassifyUnmaintainedForRelease([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow, nil)
 
 		if !got.Unmaintained {
 			t.Fatalf("Unmaintained: got false, want true")
@@ -499,7 +499,7 @@ func TestClassifyUnmaintained_ReturnedEvidence(t *testing.T) {
 		r := goodAtty()
 		r.ID = "RUSTSEC-2022-0054"
 		r.Aliases = []string{"GHSA-rc23-xxgq-x27g", "RUSTSEC-2022-0054"}
-		got := ClassifyUnmaintained([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow)
+		got := ClassifyUnmaintainedForRelease([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow, nil)
 
 		if want := []string{"GHSA-rc23-xxgq-x27g", "RUSTSEC-2022-0054"}; !slices.Equal(got.MarkerIDs, want) {
 			t.Errorf("MarkerIDs: got %v, want %v (sorted, deduplicated)", got.MarkerIDs, want)
@@ -518,8 +518,8 @@ func TestClassifyUnmaintained_ReturnedEvidence(t *testing.T) {
 		second.Summary = "a summary"
 		second.Reference = "https://rustsec.org/a.html"
 
-		one := ClassifyUnmaintained([]AdvisoryRecord{first, second}, "crates.io", "atty", unmaintainedNow)
-		two := ClassifyUnmaintained([]AdvisoryRecord{second, first}, "crates.io", "atty", unmaintainedNow)
+		one := ClassifyUnmaintainedForRelease([]AdvisoryRecord{first, second}, "crates.io", "atty", unmaintainedNow, nil)
+		two := ClassifyUnmaintainedForRelease([]AdvisoryRecord{second, first}, "crates.io", "atty", unmaintainedNow, nil)
 		if one.Summary != two.Summary || one.Reference != two.Reference {
 			t.Errorf("evidence depends on input order: %q/%q vs %q/%q",
 				one.Summary, one.Reference, two.Summary, two.Reference)
@@ -532,7 +532,7 @@ func TestClassifyUnmaintained_ReturnedEvidence(t *testing.T) {
 		// reaches a terminal, so the domain strips control runes itself.
 		r := goodAtty()
 		r.Summary = "atty\u001b[31m is\n\n  unmaintained\u200b"
-		got := ClassifyUnmaintained([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow)
+		got := ClassifyUnmaintainedForRelease([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow, nil)
 		if want := "atty[31m is unmaintained"; got.Summary != want {
 			t.Errorf("Summary: got %q, want %q", got.Summary, want)
 		}
@@ -547,7 +547,7 @@ func TestClassifyUnmaintained_ReturnedEvidence(t *testing.T) {
 		r.ID = "RUSTSEC-2020-0036"
 		r.Aliases = []string{"CVE-2019-25010", "CVE-2020-25575", "GHSA-jq66-xh47-j9f3",
 			"GHSA-r98r-j25q-rmpr", "RUSTSEC-2019-0036"}
-		got := ClassifyUnmaintained([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow)
+		got := ClassifyUnmaintainedForRelease([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow, nil)
 
 		if want := []string{"RUSTSEC-2020-0036"}; !slices.Equal(got.MarkerIDs, want) {
 			t.Errorf("MarkerIDs: got %v, want %v", got.MarkerIDs, want)
@@ -559,7 +559,7 @@ func TestClassifyUnmaintained_ReturnedEvidence(t *testing.T) {
 		r := goodAtty()
 		r.Withdrawn = true
 		r.Aliases = []string{"GHSA-rc23-xxgq-x27g"}
-		got := ClassifyUnmaintained([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow)
+		got := ClassifyUnmaintainedForRelease([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow, nil)
 		if got.MarkerIDs != nil {
 			t.Errorf("MarkerIDs: got %v, want nil", got.MarkerIDs)
 		}
@@ -569,7 +569,7 @@ func TestClassifyUnmaintained_ReturnedEvidence(t *testing.T) {
 		t.Parallel()
 		r := goodAtty()
 		r.Withdrawn = true
-		got := ClassifyUnmaintained([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow)
+		got := ClassifyUnmaintainedForRelease([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow, nil)
 
 		if got.Unmaintained {
 			t.Errorf("Unmaintained: got true, want false")
