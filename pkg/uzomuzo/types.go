@@ -82,7 +82,7 @@ type RegistryState = domain.RegistryState
 
 // AdvisoryDBState reports RustSec maintenance markers for the whole crate or
 // for a range covering Stable, falling back to MaxSemver when Stable is absent.
-// Nil means the lookup did not run or failed. See ADR-0025.
+// Nil means the lookup did not run or failed. See ADR-0025 and ADR-0041.
 type AdvisoryDBState = domain.AdvisoryDBState
 
 // MaliciousState is the result of checking a package against OSV malicious advisories.

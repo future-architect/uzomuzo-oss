@@ -121,7 +121,7 @@ func ClassifyUnmaintained(recs []AdvisoryRecord, ecosystem, name string, now tim
 
 // ClassifyUnmaintainedForRelease also admits markers whose SEMVER ranges cover
 // the stable release, falling back to MaxSemver only when Stable is absent.
-// A nil release leaves only package-wide markers eligible.
+// A nil release leaves only package-wide markers eligible. See ADR-0041.
 func ClassifyUnmaintainedForRelease(recs []AdvisoryRecord, ecosystem, name string, now time.Time, release *ReleaseInfo) AdvisoryDBState {
 	var version string
 	if selected := release.stableOrMax(); selected != nil {
@@ -202,7 +202,6 @@ func admitsUnmaintained(rec *AdvisoryRecord, ecosystem, name, version string, no
 		if !affectedMatchesPackage(af, ecosystem, name) {
 			continue
 		}
-		// A matching range cannot resolve conflicting classifications.
 		if af.Informational != InformationalUnmaintained {
 			return false
 		}

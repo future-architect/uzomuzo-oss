@@ -8,6 +8,7 @@ import (
 // PartitionMaintenanceNotices separates unscored RustSec notices from a Cargo
 // release's advisories. The two evidence maps contain only successful zero-v3
 // detail lookups with matching active OSV answers from their respective passes.
+// See ADR-0041.
 func PartitionMaintenanceNotices(crate string, state *AdvisoryDBState, entries []Advisory, direct, transitive map[string]AdvisoryRecord) (kept, moved []Advisory) {
 	// Resolve mirrors within this release before splitting, independent of list order.
 	type mirrorKey struct{ dependency, id string }
@@ -78,8 +79,7 @@ func noticeEvidence(a Advisory, crate string, state *AdvisoryDBState, direct, tr
 	if crate == "" || !strings.EqualFold(rec.ID, a.ID) || rec.Withdrawn || !rec.NoSeverityEntries || rec.CVSS4Known || a.CVSS3Score != 0 || a.CVSS4Known || a.CVSS4LookupFailed {
 		return rec, false
 	}
-	// A mirror may omit RustSec's classification. Its listed RustSec owner
-	// must independently supply that classification for the same target.
+	// A mirror may omit the RustSec classification. See ADR-0041.
 	mirror := strings.HasPrefix(a.ID, "GHSA-")
 	matched := false
 	for i := range rec.Affected {

@@ -4,7 +4,7 @@
 //
 // The client decodes and sanitises records. The domain decides which markers
 // cover the package or its selected release in analysis.ClassifyUnmaintainedForRelease.
-// See ADR-0025.
+// See ADR-0025 and ADR-0041.
 //
 // DDD Layer: Infrastructure
 // Responsibility: External HTTP calls to https://api.osv.dev/v1/query,
@@ -1014,7 +1014,7 @@ func projectByID(raw []byte, rec domain.AdvisoryRecord, severity json.RawMessage
 }
 
 // checkNoticeFields checks every raw affected entry, including unnamed ones
-// omitted by toRecord. Nested scores block removal without changing v4 scoring.
+// omitted by toRecord. See ADR-0041.
 func checkNoticeFields(raw []byte) (valid, unscored bool) {
 	fields, err := strictFields(raw, "aliases", "affected")
 	if err != nil {

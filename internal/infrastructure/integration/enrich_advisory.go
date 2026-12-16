@@ -76,8 +76,7 @@ func (s *IntegrationService) enrichAdvisorySeverity(ctx context.Context, analyse
 	return withdrawn, noticeRecords(details, facts)
 }
 
-// noticeRecords excludes withdrawal-only and age-only lookups. A missing
-// detail cannot establish that the advisory lacks a v3 score.
+// noticeRecords excludes withdrawal-only and age-only lookups. See ADR-0041.
 func noticeRecords(details map[string]*depsdev.AdvisoryDetail, facts map[string]osvFact) map[string]domain.AdvisoryRecord {
 	var records map[string]domain.AdvisoryRecord
 	for id, f := range facts {

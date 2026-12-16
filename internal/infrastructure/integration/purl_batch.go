@@ -196,7 +196,7 @@ func (s *IntegrationService) analyzeFromPURLs(ctx context.Context, purls []strin
 	return analyses, nil
 }
 
-// separateMaintenanceNotices runs after deduplication so direct IDs keep precedence.
+// separateMaintenanceNotices partitions Cargo advisories after deduplication. See ADR-0041.
 func separateMaintenanceNotices(analyses map[string]*domain.Analysis, direct, transitive map[string]domain.AdvisoryRecord) {
 	if len(direct) == 0 && len(transitive) == 0 {
 		return
