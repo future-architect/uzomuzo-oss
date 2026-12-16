@@ -416,6 +416,43 @@ func TestGetVulnMaintenanceEvidence(t *testing.T) {
 	}
 }
 
+// TestGetVulnRustSecWithoutAffected keeps unscored RustSec IDs that name no affected crate.
+func TestGetVulnRustSecWithoutAffected(t *testing.T) {
+	t.Parallel()
+	const id = "RUSTSEC-2022-0054"
+	for _, tc := range []struct{ name, body string }{
+		{"omitted", `{"id":"RUSTSEC-2022-0054"}`},
+		{"empty", `{"id":"RUSTSEC-2022-0054","affected":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := NewClient()
+			c.SetHTTPClient(&http.Client{Transport: byIDRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/vulns/"+id {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body)), Header: make(http.Header), Request: r}, nil
+			})})
+			rec, found, err := c.GetVuln(t.Context(), id)
+			if err != nil || !found || rec.ID != id || !rec.NoSeverityEntries || len(rec.Affected) != 0 {
+				t.Fatalf("record=%+v found=%v err=%v", rec, found, err)
+			}
+			facts := map[string]domain.AdvisoryRecord{id: rec}
+			mark := &domain.AdvisoryDBState{Unmaintained: true, AdvisoryID: id}
+			for _, a := range []domain.Advisory{
+				{ID: id},
+				{ID: id, Relation: domain.AdvisoryRelationDirect},
+				{ID: id, Relation: domain.AdvisoryRelationTransitive, DependencyName: "wee_alloc@0.4.5"},
+			} {
+				kept, moved := domain.PartitionMaintenanceNotices("wee_alloc", mark, []domain.Advisory{a}, facts, facts)
+				if !slices.Equal(kept, []domain.Advisory{a}) || len(moved) != 0 {
+					t.Errorf("relation=%q kept=%v moved=%v, want only the original advisory", a.Relation, kept, moved)
+				}
+			}
+		})
+	}
+}
+
 // TestGetVulnMirrorWithoutClassification checks a GHSA that names the crate but omits informational.
 func TestGetVulnMirrorWithoutClassification(t *testing.T) {
 	t.Parallel()

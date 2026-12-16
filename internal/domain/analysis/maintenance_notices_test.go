@@ -45,6 +45,7 @@ func TestPartitionMaintenanceNotices(t *testing.T) {
 			{"mismatched ID", func(_ *Advisory, r *AdvisoryRecord) { r.ID = "RUSTSEC-other" }, false},
 			{"unsound", func(_ *Advisory, r *AdvisoryRecord) { r.Affected[0].Informational = "unsound" }, false},
 			{"notice", func(_ *Advisory, r *AdvisoryRecord) { r.Affected[0].Informational = "notice" }, false},
+			{"no affected entries", func(_ *Advisory, r *AdvisoryRecord) { r.Affected = nil }, false},
 			{"no classification", func(a *Advisory, r *AdvisoryRecord) { a.Title = "unmaintained"; r.Affected[0].Informational = "" }, false},
 			{"wrong ecosystem", func(_ *Advisory, r *AdvisoryRecord) { r.Affected[0].Ecosystem = "npm" }, false},
 			{"wrong crate", func(_ *Advisory, r *AdvisoryRecord) { r.Affected[0].Name = "another" }, false},
