@@ -395,8 +395,9 @@ Before scanning, the hook looks for a non-default registry for each name: a
 scope registry in `.npmrc` (project and user), `--registry`, `--index-url`,
 `--extra-index-url`, `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, `UV_INDEX_URL`,
 `GOPRIVATE`/`GONOSUMDB`/`GOFLAGS`. A name covered by one is not sent to
-`uzomuzo` and gets `ask` with "not checked: private registry". This keeps
-private names away from public services and avoids refusing a private install.
+`uzomuzo`; the hook returns no decision and adds "not checked: private registry"
+as context (see the decision table). This keeps private names away from public
+services and avoids refusing a private install, including in headless runs.
 
 ### Time limits
 
