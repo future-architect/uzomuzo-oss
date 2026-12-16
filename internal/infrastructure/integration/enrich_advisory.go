@@ -13,9 +13,9 @@ import (
 // verifyWithdrawal is true, it makes OSV by-ID requests to confirm withdrawal
 // (including on the selected fallback version) and to score zero-v3 details
 // on Stable and MaxSemver. When false, it preserves prior v4 evidence without
-// making by-ID requests.
+// making by-ID requests. Returns confirmed withdrawals and active v4 candidates.
 // See ADR-0010, ADR-0036, and ADR-0037.
-func (s *IntegrationService) enrichAdvisorySeverity(ctx context.Context, analyses map[string]*domain.Analysis, verifyWithdrawal bool) map[string]struct{} {
+func (s *IntegrationService) enrichAdvisorySeverity(ctx context.Context, analyses map[string]*domain.Analysis, verifyWithdrawal bool) (map[string]struct{}, map[string]domain.AdvisoryRecord) {
 	idSet := make(map[string]struct{})
 	v4Scope := make(map[string]struct{})
 	for _, a := range analyses {
@@ -32,7 +32,7 @@ func (s *IntegrationService) enrichAdvisorySeverity(ctx context.Context, analyse
 	}
 
 	if len(idSet) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	ids := make([]string, 0, len(idSet))
@@ -73,7 +73,24 @@ func (s *IntegrationService) enrichAdvisorySeverity(ctx context.Context, analyse
 			filterSelectedWithdrawnAdvisories(a.ReleaseInfo, withdrawn)
 		}
 	}
-	return withdrawn
+	return withdrawn, noticeRecords(details, facts)
+}
+
+// noticeRecords excludes withdrawal-only and age-only lookups. A missing
+// detail cannot establish that the advisory lacks a v3 score.
+func noticeRecords(details map[string]*depsdev.AdvisoryDetail, facts map[string]osvFact) map[string]domain.AdvisoryRecord {
+	var records map[string]domain.AdvisoryRecord
+	for id, f := range facts {
+		detail := details[id]
+		if detail == nil || detail.CVSS3Score != 0 || f.lookup != domain.AdvisoryRecordFound {
+			continue
+		}
+		if records == nil {
+			records = make(map[string]domain.AdvisoryRecord)
+		}
+		records[id] = f.rec
+	}
+	return records
 }
 
 // filterSelectedWithdrawnAdvisories applies the same version scope to either
@@ -128,7 +145,7 @@ func enrichVersionAdvisories(vd *domain.VersionDetail, details map[string]*depsd
 	}
 	for i := range vd.Advisories {
 		adv := &vd.Advisories[i]
-		if detail, ok := details[adv.ID]; ok {
+		if detail := details[adv.ID]; detail != nil {
 			adv.Title = detail.Title
 			adv.CVSS3Score = detail.CVSS3Score
 			if detail.CVSS3Score > 0 {

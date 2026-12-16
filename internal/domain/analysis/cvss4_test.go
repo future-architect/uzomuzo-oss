@@ -58,7 +58,10 @@ func TestVersionDetailEffectiveSeverity(t *testing.T) {
 
 func TestCountCVSS4LookupFailures(t *testing.T) {
 	analyses := map[string]*Analysis{
-		"one":  {ReleaseInfo: &ReleaseInfo{StableVersion: &VersionDetail{Advisories: []Advisory{{CVSS4LookupFailed: true}}}}},
+		"one": {ReleaseInfo: &ReleaseInfo{
+			StableVersion:    &VersionDetail{Advisories: []Advisory{{ID: "RUSTSEC-a", CVSS4LookupFailed: true}}},
+			MaxSemverVersion: &VersionDetail{Advisories: []Advisory{{ID: "RUSTSEC-a", CVSS4LookupFailed: true}, {ID: "RUSTSEC-b", Relation: AdvisoryRelationTransitive, CVSS4LookupFailed: true}}},
+		}},
 		"two":  {ReleaseInfo: &ReleaseInfo{StableVersion: &VersionDetail{Advisories: []Advisory{{CVSS4LookupFailed: true}, {CVSS4LookupFailed: true}}}}},
 		"none": {ReleaseInfo: &ReleaseInfo{StableVersion: &VersionDetail{Advisories: []Advisory{{CVSS4Known: true}}}}},
 	}

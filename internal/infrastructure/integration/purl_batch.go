@@ -166,7 +166,7 @@ func (s *IntegrationService) analyzeFromPURLs(ctx context.Context, purls []strin
 
 	// Advisory severity enrichment (best-effort).
 	// Runs after populateReleaseInfo (via populateAnalysisFromBatchResult) so advisory IDs are available.
-	confirmedDirect := s.enrichAdvisorySeverity(ctx, analyses, true)
+	confirmedDirect, direct := s.enrichAdvisorySeverity(ctx, analyses, true)
 
 	// Hex advisories from hex.pm (best-effort). After enrichAdvisorySeverity so
 	// deps.dev's zero CVSS3 score and title for Hex GHSA records cannot
@@ -176,7 +176,8 @@ func (s *IntegrationService) analyzeFromPURLs(ctx context.Context, purls []strin
 	// Transitive advisory enrichment (best-effort).
 	// Reuses dependency graph data from enrichDependencyCounts to avoid redundant API calls.
 	// Runs after enrichAdvisorySeverity so direct advisories are already enriched.
-	s.enrichTransitiveAdvisories(ctx, purls, analyses, depsGraphResults, confirmedDirect)
+	transitive := s.enrichTransitiveAdvisories(ctx, purls, analyses, depsGraphResults, confirmedDirect)
+	separateMaintenanceNotices(analyses, direct, transitive)
 
 	total := len(analyses)
 	pct := func(n int) float64 {
@@ -193,6 +194,30 @@ func (s *IntegrationService) analyzeFromPURLs(ctx context.Context, purls []strin
 
 	slog.Debug("completed_purl_batch", "count", total, "missing_repo_count", missingRepoCount, "missing_project_count", missingProjectCount, "missing_scorecard_count", missingScorecardCount)
 	return analyses, nil
+}
+
+// separateMaintenanceNotices runs after deduplication so direct IDs keep precedence.
+func separateMaintenanceNotices(analyses map[string]*domain.Analysis, direct, transitive map[string]domain.AdvisoryRecord) {
+	if len(direct) == 0 && len(transitive) == 0 {
+		return
+	}
+	parser := purl.NewParser()
+	for _, a := range analyses {
+		if a == nil || a.Package == nil || a.ReleaseInfo == nil {
+			continue
+		}
+		parsed, err := parser.Parse(a.Package.PURL)
+		if err != nil || parsed.Ecosystem() != "cargo" || parsed.Namespace() != "" {
+			continue
+		}
+		ri := a.ReleaseInfo
+		for i, vd := range []*domain.VersionDetail{ri.StableVersion, ri.MaxSemverVersion} {
+			if vd == nil || len(vd.Advisories) == 0 || (i == 1 && vd == ri.StableVersion) {
+				continue
+			}
+			vd.Advisories, _ = domain.PartitionMaintenanceNotices(strings.TrimSpace(parsed.PackageName()), a.AdvisoryDBState, vd.Advisories, direct, transitive)
+		}
+	}
 }
 
 // enrichDependentCounts fetches dependent counts from deps.dev (npm/Maven/PyPI/Cargo),

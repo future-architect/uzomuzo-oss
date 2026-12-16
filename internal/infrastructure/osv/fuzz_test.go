@@ -29,8 +29,8 @@ func FuzzCVSS4SeverityResponse(f *testing.F) {
 		if err := json.Unmarshal(body, &vuln); err != nil {
 			return
 		}
-		score, known := scoreCVSS4(vuln.Severity)
-		if known && (math.IsNaN(score) || math.IsInf(score, 0) || score < 0 || score > 10) {
+		score, known, empty := scoreCVSS4(vuln.Severity)
+		if known && (empty || math.IsNaN(score) || math.IsInf(score, 0) || score < 0 || score > 10) {
 			t.Fatalf("invalid score %v for %q", score, body)
 		}
 	})
@@ -257,6 +257,7 @@ func FuzzCheckUnambiguousKeys(f *testing.F) {
 // FuzzCheckUnambiguousByIDKeys exercises the by-ID response parser on valid,
 // ambiguous, malformed, and truncated OSV bodies. It must not panic or hang.
 func FuzzCheckUnambiguousByIDKeys(f *testing.F) {
+	f.Add(`{"id":"RUSTSEC-2022-0054","affected":[{"package":{"ecosystem":"crates.io","name":"wee_alloc"},"database_specific":{"informational":"unmaintained","cvss":null},"severity":[]}]}`)
 	for _, s := range osvFuzzSeeds {
 		f.Add(s)
 	}
@@ -274,7 +275,20 @@ func FuzzCheckUnambiguousByIDKeys(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, body string) {
-		_ = checkUnambiguousByIDKeys([]byte(body))
+		raw := []byte(body)
+		if checkUnambiguousByIDKeys(raw) != nil {
+			return
+		}
+		var v wireVuln
+		if json.Unmarshal(raw, &v) != nil {
+			return
+		}
+		if rec, ok := toRecord(&v); ok {
+			got := projectByID(raw, rec, v.Severity)
+			if got.NoSeverityEntries && (got.Withdrawn || got.CVSS4Known) {
+				t.Fatalf("inconsistent evidence: %+v", got)
+			}
+		}
 	})
 }
 

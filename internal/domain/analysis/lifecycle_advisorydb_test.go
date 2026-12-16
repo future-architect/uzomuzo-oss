@@ -480,3 +480,16 @@ func TestLifecycleAssessor_AdvisoryDBMarkerSeverity(t *testing.T) {
 		}
 	}
 }
+
+// TestMaintenanceNoticePreservesParentMarker checks that removing a dependency
+// notice leaves only the parent's maintenance reason.
+func TestMaintenanceNoticePreservesParentMarker(t *testing.T) {
+	t.Parallel()
+	mark := flagged("RUSTSEC-parent", "")
+	kept, moved := PartitionMaintenanceNotices("parent", mark, []Advisory{noticeEntry(rustNotice, AdvisoryRelationTransitive)}, nil, map[string]AdvisoryRecord{rustNotice: noticeRecord()})
+	a := &Analysis{AdvisoryDBState: mark, ReleaseInfo: &ReleaseInfo{StableVersion: &VersionDetail{Advisories: kept}}}
+	res, err := NewLifecycleAssessorService().Assess(t.Context(), AssessmentInput{Analysis: a})
+	if err != nil || res == nil || len(moved) != 1 || len(kept) != 0 || res.Label != "Stalled" || res.Reason != "Flagged unmaintained by RUSTSEC-parent" || hasSignal(res.Signals, SignalTransitiveAdvisoryCount) {
+		t.Fatalf("got %+v err=%v kept=%v moved=%v", res, err, kept, moved)
+	}
+}

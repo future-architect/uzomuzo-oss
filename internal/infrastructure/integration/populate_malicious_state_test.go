@@ -112,8 +112,10 @@ func TestCargoAnalysisSharesOSVFetch(t *testing.T) {
 	rec := &osvRecorder{}
 	srv := httptest.NewServer(rec.handler(func(string) string { return `{"vulns":[]}` }))
 	defer srv.Close()
-	s := newAdvisoryDBService(t, srv.URL)
-	s.osvClient.SetCacheTTL(10 * time.Minute)
+	client := osv.NewClient()
+	client.SetBaseURL(srv.URL)
+	client.SetCacheTTL(10 * time.Minute)
+	s := &IntegrationService{osvClient: client}
 	a := analysisFor("pkg:cargo/x@1.0.0", "cargo")
 	analyses := map[string]*domain.Analysis{"pkg:cargo/x@1.0.0": a}
 	s.enrichAdvisoryDBState(context.Background(), analyses)

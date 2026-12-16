@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -50,7 +51,7 @@ func TestGetVulnCVSS4(t *testing.T) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
 			})})
 			rec, found, err := c.GetVuln(context.Background(), tc.id)
-			if err != nil || !found || rec.CVSS4Known != tc.known || rec.CVSS4Score != tc.score || rec.Severity != tc.reviewed || domain.SeverityFromScore(rec.CVSS4Score, rec.CVSS4Known) != tc.band {
+			if err != nil || !found || rec.NoSeverityEntries || rec.CVSS4Known != tc.known || rec.CVSS4Score != tc.score || rec.Severity != tc.reviewed || domain.SeverityFromScore(rec.CVSS4Score, rec.CVSS4Known) != tc.band {
 				t.Fatalf("GetVuln: rec=%+v found=%v err=%v; want score=%v known=%v band=%s reviewed=%s", rec, found, err, tc.score, tc.known, tc.band, tc.reviewed)
 			}
 		})
@@ -78,7 +79,7 @@ func TestGetVulnAmbiguousSeverityKey(t *testing.T) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
 			})})
 			rec, found, err := c.GetVuln(context.Background(), id)
-			if err != nil || !found || rec.CVSS4Known || rec.CVSS4Score != 0 || calls.Load() != 1 {
+			if err != nil || !found || rec.NoSeverityEntries || rec.CVSS4Known || rec.CVSS4Score != 0 || calls.Load() != 1 {
 				t.Fatalf("record=%+v found=%v err=%v calls=%d", rec, found, err, calls.Load())
 			}
 		})
@@ -313,5 +314,154 @@ func TestClient_GetVuln_ResetDuringRequest(t *testing.T) {
 				t.Errorf("requests: got %d, want 2 (the answer to the request sent before the reset must not be cached)", got)
 			}
 		})
+	}
+}
+
+// TestGetVulnMaintenanceEvidence checks both the by-ID projection and its use in a release.
+func TestGetVulnMaintenanceEvidence(t *testing.T) {
+	t.Parallel()
+	const rust = "RUSTSEC-2022-0054"
+	const ghsa = "GHSA-rc23-xxgq-x27g"
+	const v3 = `{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}`
+	const v4 = `{"type":"CVSS_V4","score":"CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H"}`
+	const pkg = `"package":{"ecosystem":"crates.io","name":"wee_alloc"},`
+	const info = `"informational":"unmaintained"`
+	const ranges = `"versions":["0.4.5"],"ranges":[{"type":"SEMVER","events":[{"introduced":"0"}]}],`
+	for _, tc := range []struct {
+		name, top, affected, db, sibling string
+		clean                            bool
+	}{
+		{"absent", "", "", "", "", true},
+		{"null", `"severity":null,`, "", "", "", true},
+		{"empty", `"severity":[],`, "", "", "", true},
+		{"nested null", "", `"severity":null,`, `"cvss":null,`, "", true},
+		{"nested empty", "", `"severity":[],`, "", "", true},
+		{"duplicate", `"severity":[` + v3 + `],"severity":[],`, "", "", "", false},
+		{"variant", `"Severity":[],`, "", "", "", false},
+		{"wrong type", `"severity":{},`, "", "", "", false},
+		{"bad element", `"severity":[null],`, "", "", "", false},
+		{"two v4", `"severity":[` + v4 + "," + v4 + `],`, "", "", "", false},
+		{"broken v4", `"severity":[{"type":"CVSS_V4","score":"bad"}],`, "", "", "", false},
+		{"only v3", `"severity":[` + v3 + `],`, "", "", "", false},
+		{"affected v3", "", `"severity":[` + v3 + `],`, "", "", false},
+		{"affected malformed", "", `"severity":"bad",`, "", "", false},
+		{"affected duplicate", "", `"severity":[` + v3 + `],"severity":[],`, "", "", false},
+		{"affected variant", "", `"Severity":null,`, "", "", false},
+		{"nested cvss", "", "", `"cvss":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",`, "", false},
+		{"cvss array", "", "", `"cvss":[],`, "", false},
+		{"cvss duplicate", "", "", `"cvss":"bad","cvss":null,`, "", false},
+		{"cvss variant", "", "", `"CVSS":null,`, "", false},
+		{"other affected", "", "", "", `,{"package":{"name":"other","ecosystem":"crates.io"},"severity":[` + v3 + `]}`, false},
+		{"unnamed affected", "", "", "", `,{"database_specific":{"cvss":"bad"}}`, false},
+		{"duplicate affected", `"affected":[],`, "", "", "", false},
+		{"duplicate package", "", pkg, "", "", false},
+		{"variant package", "", `"Package":{"name":"other"},`, "", "", false},
+		{"duplicate database", "", `"database_specific":{},`, "", "", false},
+		{"variant classification", "", "", `"Informational":"unsound",`, "", false},
+		{"duplicate aliases", `"aliases":["RUSTSEC-other"],`, "", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, id := range []string{rust, ghsa} {
+				alias := ghsa
+				if id == ghsa {
+					alias = rust
+				}
+				body := `{"id":"` + id + `",` + tc.top + `"aliases":["` + alias + `"],"affected":[{` + pkg + tc.affected + ranges + `"database_specific":{` + tc.db + info + `}}` + tc.sibling + `]}`
+				c := NewClient()
+				c.SetCacheTTL(time.Minute)
+				calls := 0
+				c.SetHTTPClient(&http.Client{Transport: byIDRoundTripper(func(r *http.Request) (*http.Response, error) {
+					calls++
+					if r.URL.Path != "/v1/vulns/"+id {
+						t.Errorf("unexpected path %s", r.URL.Path)
+					}
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
+				})})
+				for range 2 {
+					rec, found, err := c.GetVuln(t.Context(), id)
+					if err != nil || !found || rec.CVSS4Known || rec.NoSeverityEntries != tc.clean {
+						t.Fatalf("%s: rec=%+v found=%v err=%v", id, rec, found, err)
+					}
+					if tc.clean && (len(rec.Affected) != 1 || len(rec.Affected[0].Ranges) != 0 || len(rec.Affected[0].Versions) != 0 || rec.Affected[0].Informational != "unmaintained" || !slices.Equal(rec.Aliases, []string{alias})) {
+						t.Fatalf("projection=%+v", rec)
+					}
+					other := domain.AdvisoryRecord{ID: alias, Aliases: []string{id}, NoSeverityEntries: true, Affected: []domain.AdvisoryAffected{{Name: "wee_alloc", Ecosystem: "crates.io", Informational: "unmaintained"}}}
+					facts := map[string]domain.AdvisoryRecord{id: rec, alias: other}
+					mark := &domain.AdvisoryDBState{Unmaintained: true, AdvisoryID: rust, MarkerIDs: []string{ghsa}}
+					for _, relation := range []string{domain.AdvisoryRelationDirect, domain.AdvisoryRelationTransitive} {
+						a := domain.Advisory{ID: id, Relation: relation}
+						if relation == domain.AdvisoryRelationTransitive {
+							a.DependencyName = "wee_alloc@0.4.5"
+						}
+						b := a
+						b.ID = alias
+						for _, list := range [][]domain.Advisory{{a}, {a, b}} {
+							kept, moved := domain.PartitionMaintenanceNotices("wee_alloc", mark, list, facts, facts)
+							wantMove := tc.clean && (id == rust || len(list) == 2)
+							if slices.Contains(kept, a) == wantMove || slices.Contains(moved, a) != wantMove || len(kept)+len(moved) != len(list) {
+								t.Fatalf("%s %s kept=%v moved=%v", id, relation, kept, moved)
+							}
+							if len(list) == 2 && slices.Contains(moved, b) != (tc.clean || alias == rust) {
+								t.Fatalf("counterpart %s kept=%v moved=%v", alias, kept, moved)
+							}
+						}
+					}
+				}
+				if calls != 1 {
+					t.Errorf("GETs=%d, want 1", calls)
+				}
+			}
+		})
+	}
+}
+
+// TestGetVulnMaintenanceCache checks that a reset replaces all classification evidence.
+func TestGetVulnMaintenanceCache(t *testing.T) {
+	t.Parallel()
+	const id = "RUSTSEC-2022-0054"
+	const prefix = `{"id":"RUSTSEC-2022-0054","published":"2022-01-01T00:00:00Z","database_specific":{"severity":"LOW"},`
+	const affected = `"affected":[{"package":{"ecosystem":"crates.io","name":"wee_alloc"},"database_specific":{"informational":`
+	c := NewClient()
+	var body string
+	calls := 0
+	c.SetHTTPClient(&http.Client{Transport: byIDRoundTripper(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
+	})})
+	for _, tc := range []struct {
+		suffix                       string
+		wantErr, unscored, withdrawn bool
+		info                         string
+	}{
+		{affected + `"unmaintained"`, true, false, false, ""},
+		{affected + `false}}]}`, true, false, false, ""},
+		{affected + `"unmaintained"}}]}`, false, true, false, "unmaintained"},
+		{affected + `null}}]}`, false, true, false, ""},
+		{affected + `" unmaintained "}}]}`, false, false, false, ""},
+		{`"affected":null}`, false, false, false, ""},
+		{`"withdrawn":"2022-02-01T00:00:00Z",` + affected + `"unmaintained"}}]}`, false, false, true, ""},
+	} {
+		c.SetCacheTTL(time.Minute)
+		body = prefix + tc.suffix
+		calls = 0
+		for range 2 {
+			rec, found, err := c.GetVuln(t.Context(), id)
+			if (err != nil) != tc.wantErr || found == tc.wantErr {
+				t.Fatalf("%s: found=%v err=%v", body, found, err)
+			}
+			if tc.wantErr {
+				continue
+			}
+			if rec.Published.IsZero() || rec.Severity != "LOW" || rec.Withdrawn != tc.withdrawn || rec.NoSeverityEntries != tc.unscored {
+				t.Fatalf("%s: record=%+v", body, rec)
+			}
+			if tc.unscored && (len(rec.Affected) != 1 || rec.Affected[0].Informational != tc.info) {
+				t.Fatalf("%s: classification=%v", body, rec.Affected)
+			}
+		}
+		if (tc.wantErr && calls != 2) || (!tc.wantErr && calls != 1) {
+			t.Fatalf("%s: calls=%d", body, calls)
+		}
 	}
 }

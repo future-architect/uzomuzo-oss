@@ -72,6 +72,8 @@ type AdvisoryRecord struct {
 	// CVSS4Score is the published CVSS v4 score when a usable vector was present.
 	CVSS4Score float64
 	CVSS4Known bool
+	// NoSeverityEntries confirms that the by-ID record has no top-level or affected scores.
+	NoSeverityEntries bool
 	// Aliases are other identifiers of the same advisory (a GHSA or CVE ID).
 	Aliases  []string
 	Affected []AdvisoryAffected
