@@ -40,9 +40,11 @@ value as before.
 
 How to read this:
 
-- The example in the original question, `lodahs`, is already stopped — not by its
-  name, but because OSV.dev has a malicious-package record for every version
-  (ADR-0027). The new facts matter for the gap *before* such a record exists.
+- The example in the original question, `lodahs`, already scans as `replace` —
+  not because of its name, but because OSV.dev has a malicious-package record for
+  every version (ADR-0027). Nothing stops the install itself today: a plain scan
+  exits 0, and only a caller that runs it and reads the result can act. The new
+  facts matter for the gap *before* such a record exists.
 - A name that does not exist comes back as `review`, the same answer as "deps.dev
   has not indexed it yet". A pinned version that does not exist comes back `ok`.
   Both are wrong answers for an install-time check.
@@ -219,9 +221,10 @@ fields.
   `holding`. As for every non-empty `--fail-on` today, it also fails on a
   malicious version (`internal/domain/scan/policy.go`, ADR-0027).
 - SARIF: `sarifRuleID` returns "analysis incomplete" whenever `Analysis.Error`
-  is set, before any other rule. A `not_found` entry needs its own rule, checked
-  after `malicious` and before "analysis incomplete" (ADR-0034's rule list gains
-  one entry).
+  is set, before any other rule. One new rule covers `not_found`,
+  `version_not_found` and `holding`; it is checked after `malicious` and before
+  "analysis incomplete" (ADR-0034's rule list gains one entry). The SARIF
+  message names which of the three it is.
 
 ## Part 2 — New-and-unused packages, and look-alike names
 
@@ -243,14 +246,15 @@ reported as missing, never as zero, and never makes the flag true on its own.
 | npm | packument `time.created` (currently discarded by `npmjs/client.go`) | deps.dev dependents of the selected version |
 | PyPI | earliest upload among surviving releases (deleted releases are invisible) | deps.dev dependents |
 | crates.io | crate `created_at` | crate `downloads` |
-| RubyGems | first entry of the versions list | gem `downloads` |
+| RubyGems | earliest `created_at` across the versions list (the list is ordered by version, not by date) | gem `downloads` |
 | Packagist | earliest version `time` | `downloads.total` |
 | NuGet | earliest `published` in the registration index | `totalDownloads` from search |
 
 The builder confirms each source before relying on it. Package age is fetched
-only for packages deps.dev knows little about (no dependents measurement, or a
-first version within the last 45 days according to data already fetched), so
-normal scans make no new requests.
+only when it can change a result: for packages deps.dev knows little about (no
+dependents measurement, or a first version within the last 45 days according to
+data already fetched), and for every name that matches the look-alike list (2b
+needs the age up to 365 days). Other scans make no new requests.
 
 ### 2b. Look-alike names
 
@@ -281,8 +285,11 @@ result for each example pinned as a test:
 
 **When the marker is set.** A match alone is not enough, because legitimate
 packages resemble each other. `name_resemblance` is recorded when the name
-matches **and** the package is not established (`package_age.days` at most 365,
-or a measured adoption below the threshold of 2a).
+matches **and** the package is young: `package_age.days` at most 365. When the
+age could not be obtained, a measured adoption below the threshold of 2a is used
+instead. Low adoption of one version never flags a package whose age shows it is
+older than 365 days (a long-established package that just released a new major
+version has few dependents on that version).
 
 ```json
 "name_resemblance": { "resembles": "lodash", "kind": "transposition", "distance": 1, "list_date": "2026-12-01" }
@@ -327,26 +334,43 @@ a hook that exits 0 is not shown to Claude.
 | `existence` `not_found`, `version_not_found`, `holding` | `ask` |
 | `new_and_unused` or `name_resemblance` | `ask` |
 | `malicious_check: unknown` together with `not_found` | `ask` (the `scan-before-add` rule) |
-| a non-default registry is configured for this name (see below) | `ask`, "not checked: private registry" |
-| `uzomuzo` fails, times out, returns no entry for a name, or returns unparsable JSON | `ask`, with the reason |
-| form not read by the hook | allow, with `additionalContext` saying it was not checked |
-| everything `found`, no marker, no malicious record | allow |
+| a non-default registry is configured for this name (see below) | no decision; `additionalContext` says "not checked: private registry" |
+| `uzomuzo` fails, times out, is older than the version the hook needs, returns no entry for a requested name, or returns unparsable JSON | no decision; `additionalContext` gives the reason |
+| form not read by the hook | no decision; `additionalContext` says it was not checked |
+| everything `found`, no marker, no malicious record | no decision |
+
+"No decision" means the hook returns no `permissionDecision`, so Claude Code's
+normal permission rules apply. The hook never returns `allow`: an explicit
+`allow` skips the permission prompt the person would otherwise see, so a guard
+that only checks package names must not grant it.
 
 `ask` puts the decision in front of the person, who can approve after reading
 the reason. This keeps `scan-before-add`'s rule that a person may add a package
-after seeing the evidence. Only malicious records refuse outright. In headless
-runs (`claude -p`), where nobody answers `ask`, the builder verifies what Claude
-Code does and documents it.
+after seeing the evidence. Only malicious records refuse outright.
+
+Headless runs (`claude -p`): Claude Code can deny an `ask` when nobody can
+answer. That is acceptable for the facts in the `ask` rows (a missing name or a
+look-alike should not be installed unattended), and it is why private-registry
+names and tool failures return no decision instead of `ask`. The trade-off: a
+network outage leaves installs unchecked rather than stopping unattended work.
+The hook page states this. The builder confirms the headless behavior against
+the Claude Code version current at implementation time.
 
 ### The version that would be installed
 
-- Exact version in the command (`lodash@4.17.21`, `requests==2.32.3`): scan that
-  PURL.
-- No version, `latest`, or a range: scan once without a version, take
-  `stable_version`, and scan `name@stable_version` before deciding. For npm the
-  builder checks that `stable_version` equals `dist-tags.latest`; if it can
-  differ, the hook reads `dist-tags.latest` from the registry instead. If the
-  version cannot be determined, the decision is `ask`.
+- Exact version in the command (`lodash@4.17.21`, `requests==2.32.3`): scan
+  that version, spelled as the registry spells it. For PyPI the registry's own
+  version string is used (`==1.0` installs `1.0.0`, and malicious-package
+  records list `1.0.0`), so the existence check and the malicious check look at
+  the same string.
+- No version, or `latest`: the version the package manager picks is the
+  registry's latest (npm `dist-tags.latest`; PyPI the highest non-prerelease;
+  the others as the builder verifies). Scan once without a version, then scan
+  that exact version before deciding. If it cannot be determined, `ask`.
+- A range or any other selector (`^1.0.0`, `~=2.1`, `1`): the latest version may
+  not satisfy it (`example@^1.0.0` installs 1.x even when `latest` is 2.0.0), so
+  the first version does not guess: the decision is `ask`, with "version range
+  not resolved". Resolving ranges under each manager's rules is a later step.
 - npm aliases (`foo@npm:bar@1.2.3`): check `bar@1.2.3`.
 
 ### Forms read (first version)
@@ -443,7 +467,8 @@ The same PR fixes, in both the prompt and the shim:
 - S2.1: `GOWORK=off go run .` (the binary is under `cmd/uzomuzo`), the Go module
   list that drops versions, and `xargs GOWORK=off go run .` (`xargs` does not
   read environment assignments). Use `uzomuzo scan --format json`, and
-  `uzomuzo scan --file go.mod` for scan mode.
+  `uzomuzo scan --file go.mod --show-transitive` for scan mode. The stage checks
+  `uzomuzo --version` first and says which fields it can rely on.
 - S2.2: reading `scorecard.csv`, which is no longer written by default.
 - S3 samples and S4: the "Approved / Conditional / Not Approved" mapping, which
   `scan-before-add` forbids ("Do not map them to approved, safe, rejected").
@@ -490,9 +515,13 @@ upper-case escaping bug found during review is filed separately.
   `--fail-on not-found`. Flips if private packages can be told apart reliably
   and every consumer of `verdict` agrees to a new value.
 - **Q3 What the hook does with markers and missing names** — recommended: `deny`
-  only on malicious records; `ask` for missing names, new-and-unused packages
-  and look-alikes. Flips to `deny` for a marker once the measurement in part 2
-  shows almost no markers on real projects' direct dependencies.
+  only on malicious records; `ask` for missing names, new-and-unused packages,
+  look-alikes and unresolved ranges; no decision (normal permission rules, with
+  a visible note) for private-registry names and tool failures. Flips to `deny`
+  for a marker once the measurement in part 2 shows almost no markers on real
+  projects' direct dependencies. Flips to `ask` on tool failures if the
+  maintainer prefers stopping unattended installs during an outage to letting
+  them through unchecked.
 - **Q4 `/oss-select` housekeeping** — recommended: fix the prompt and the shim in
   PR D1 as listed. Flips if `/oss-select` is to be merged into `scan-before-add`,
   in which case it is removed instead.
@@ -530,4 +559,5 @@ Approach 1 and both rejected revision 1's hook. Changes in revision 2:
 | Name comparison undefined for scopes and short names | example table |
 | mekiki description errors | table corrected at commit `4f361a9` |
 | SARIF, `--fail-on` implication, output formats undefined | stated per part |
+| Verification of revision 2 (Codex): explicit `allow` skips the permission prompt; ranges resolved to `latest`; PyPI version spelling; headless `ask`; RubyGems ordering | no `allow` ever; ranges → `ask`; registry spelling; failures and private names return no decision; earliest `created_at` |
 | Go has an official search API (Codex); housekeeping wider than S4 | discover table and housekeeping list corrected |
