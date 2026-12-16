@@ -51,6 +51,7 @@ type Evaluator struct {
 
 // NewEvaluator creates a new Evaluator with the specified GitHub token.
 // If githubToken is empty, it falls back to the GITHUB_TOKEN environment variable.
+// The optional hex.pm API key is read from HEX_API_KEY, as the CLI does.
 //
 // Example:
 //
@@ -64,6 +65,8 @@ func NewEvaluator(githubToken string, opts ...Option) *Evaluator {
 	// Create config with defaults and override GitHub token
 	cfg := config.NewConfigWithDefaults()
 	cfg.GitHub.Token = githubToken
+	// No config loader runs here, so the key is read directly, as GITHUB_TOKEN is.
+	cfg.Hex.APIKey = os.Getenv("HEX_API_KEY")
 
 	service := application.NewAnalysisServiceFromConfig(cfg, opts...)
 	return &Evaluator{service: service}
@@ -104,7 +107,7 @@ func isNilService(service EvaluationService) bool {
 
 // EvaluatePURLs performs full evaluation for multiple PURLs.
 // Each PURL should follow the Package URL specification (https://github.com/package-url/purl-spec).
-// Supported ecosystems: npm, pypi, maven, cargo, golang, gem, nuget.
+// Supported ecosystems: npm, pypi, maven, cargo, golang, gem, nuget, composer, hex.
 func (e *Evaluator) EvaluatePURLs(ctx context.Context, purls []string) (map[string]*Analysis, error) {
 	return e.service.ProcessBatchPURLs(ctx, purls)
 }

@@ -22,8 +22,9 @@ const DormantBurstMinLines = 2
 // published, including versions that have since been removed.
 //
 // A nil pointer means the record was not obtained: the ecosystem is not npm,
-// the npm client is unwired, the PURL did not parse, has an empty name or has
-// no version, the package was not found, the request or decode failed, or the
+// the npm client is unwired, the PURL did not parse or has an empty name,
+// the PURL is versionless and the maintainer domain check is off,
+// the package was not found, the request or decode failed, or the
 // analysis was detached from its package identity (a GitHub-URL input whose
 // package was not found).
 type ReleaseHistory struct {

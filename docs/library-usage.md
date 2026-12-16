@@ -34,7 +34,8 @@ import (
 func main() {
   ctx := context.Background()
 
-  // Create full evaluator (GitHub token strongly recommended for commit-based assessment precision)
+  // Create full evaluator (GitHub token strongly recommended for commit-based assessment precision).
+  // An optional hex.pm API key is read from HEX_API_KEY for a higher hex.pm rate limit.
   client := uzomuzo.NewEvaluator(os.Getenv("GITHUB_TOKEN"))
 
   // Full evaluation (includes lifecycle heuristics + EOL / successor integration)
@@ -171,7 +172,7 @@ Currently only the lifecycle assessment axis is provided. Additional axes (e.g.,
 
 ## Custom EOL Catalog via AnalysisEnricher
 
-uzomuzo provides built-in EOL detection from registry signals (PyPI classifiers, npm deprecated, Packagist abandoned, NuGet deprecated, Maven relocated). For **comprehensive EOL coverage**, you can inject your own EOL catalog enricher using the `WithEnricher` hook.
+uzomuzo provides built-in EOL detection from registry signals (PyPI classifiers, npm deprecated, Packagist abandoned, NuGet deprecated, Maven relocated, Hex retired releases). For **comprehensive EOL coverage**, you can inject your own EOL catalog enricher using the `WithEnricher` hook.
 
 ### Architecture
 

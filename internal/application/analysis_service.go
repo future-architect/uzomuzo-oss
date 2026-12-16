@@ -19,6 +19,7 @@ import (
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/eolevaluator"
 	exportcsv "github.com/future-architect/uzomuzo-oss/internal/infrastructure/export/csv"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/github"
+	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/hex"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/integration"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/maven"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/npmjs"
@@ -46,6 +47,12 @@ type AnalysisSource interface {
 	AnalyzeFromPURLs(ctx context.Context, purls []string) (map[string]*domain.Analysis, error)
 	// AnalyzeFromGitHubURLs fetches analysis data for a batch of GitHub repository URLs.
 	AnalyzeFromGitHubURLs(ctx context.Context, urls []string) (map[string]*domain.Analysis, error)
+}
+
+// versionlessHistorySource can fetch npm release history for versionless PURLs.
+// See ADR-0030.
+type versionlessHistorySource interface {
+	AnalyzeFromPURLsWithVersionlessReleaseHistory(ctx context.Context, purls []string) (map[string]*domain.Analysis, error)
 }
 
 // eolBatchEvaluator is the unexported seam for EOL batch evaluation. It is
@@ -76,8 +83,9 @@ type rdapBootstrapRefresher interface {
 	RefreshBootstrap(context.Context) domain.RDAPBootstrapInfo
 }
 
-// WithMaintainerDomain enables the optional npm maintainer domain check. The
-// RDAP service list is refreshed from IANA once per service and cached under
+// WithMaintainerDomain enables the optional npm maintainer domain check.
+// PURL batches request release history for versionless npm inputs when the source supports it.
+// The RDAP service list is refreshed from IANA once per service and cached under
 // the user cache directory. See ADR-0030.
 func WithMaintainerDomain() Option {
 	return func(s *AnalysisService) {
@@ -118,6 +126,9 @@ type AnalysisService struct {
 	// ProcessBatch* methods pass it to eolevaluator.NewEvaluator to share
 	// the same instance (and its 5-min TTL cache) across calls.
 	packagistClient *packagist.Client
+	// hexClient is shared with the depsdev repo resolver and the EOL evaluator so
+	// both reuse one cached hex.pm response per package.
+	hexClient *hex.Client
 	// pypiClient is shared across IntegrationService (Summary enrichment) and
 	// the per-batch eolevaluator instance so both consumers reuse the same
 	// 10-min in-memory cache and avoid duplicate PyPI fetches per package.
@@ -193,6 +204,8 @@ func NewAnalysisServiceFromConfig(cfg *config.Config, opts ...Option) *AnalysisS
 	githubClient := github.NewClient(cfg)
 	rgClient := rubygems.NewClient()
 	pkgClient := packagist.NewClient()
+	hxClient := hex.NewClient()
+	hxClient.SetAPIKey(cfg.Hex.APIKey)
 	pyClient := pypi.NewClient()
 	mvClient := maven.NewClient()
 	if u := strings.TrimSpace(cfg.Maven.BaseURL); u != "" {
@@ -203,13 +216,14 @@ func NewAnalysisServiceFromConfig(cfg *config.Config, opts ...Option) *AnalysisS
 	osvClient := osv.NewClient()
 	cdClient := clearlydefined.NewClient()
 	depsdevClient := depsdev.NewDepsDevClient(&cfg.DepsDev)
-	// Attach npmjs, RubyGems and Packagist clients to enable repository URL fallbacks
+	// Attach registry clients (npmjs, NuGet, Maven, RubyGems, Packagist, Hex, PyPI) to enable repository URL fallbacks
 	depsdevClient = depsdevClient.
 		WithNPM(npmjs.NewClient()).
 		WithNuGet(nuget.NewClient()).
 		WithMaven(mvClient).
 		WithRubyGems(rgClient).
 		WithPackagist(pkgClient).
+		WithHex(hxClient).
 		WithPyPI(pyClient)
 	integrationService := integration.NewIntegrationService(githubClient, depsdevClient,
 		integration.WithConfig(cfg),
@@ -221,12 +235,14 @@ func NewAnalysisServiceFromConfig(cfg *config.Config, opts ...Option) *AnalysisS
 		integration.WithNpmClient(npmjs.NewPackumentClient()),
 		integration.WithMavenClient(mvClient),
 		integration.WithClearlyDefinedClient(cdClient),
+		integration.WithHexClient(hxClient),
 	)
 
 	s := &AnalysisService{
 		integrationService: integrationService,
 		cfg:                cfg,
 		packagistClient:    pkgClient,
+		hexClient:          hxClient,
 		pypiClient:         pyClient,
 	}
 	for _, o := range opts {
@@ -240,6 +256,9 @@ func NewAnalysisServiceFromConfig(cfg *config.Config, opts ...Option) *AnalysisS
 			// Reuse the integration-phase PyPI client so the cache populated by
 			// enrichPyPISummary is reused here, eliminating duplicate fetches per package.
 			ev.SetPyPIClient(s.pypiClient)
+		}
+		if s.hexClient != nil {
+			ev.SetHexClient(s.hexClient)
 		}
 		if s.cfg != nil { // mirror alignment
 			if u := s.cfg.Maven.BaseURL; strings.TrimSpace(u) != "" {
@@ -264,7 +283,11 @@ func (s *AnalysisService) ProcessBatchPURLs(ctx context.Context, purls []string)
 	}
 
 	// Delegate parallel processing to Infrastructure layer
-	analyses, err := s.integrationService.AnalyzeFromPURLs(ctx, purls)
+	analyze := s.integrationService.AnalyzeFromPURLs
+	if src, ok := s.integrationService.(versionlessHistorySource); ok && s.maintainerDomainChecker != nil {
+		analyze = src.AnalyzeFromPURLsWithVersionlessReleaseHistory
+	}
+	analyses, err := analyze(ctx, purls)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch batch analyses: %w", err)
 	}
@@ -336,7 +359,7 @@ func (s *AnalysisService) enrichAndAssess(ctx context.Context, analyses map[stri
 		}
 		// Registry fallback: when deps.dev cannot find a package but a registry-based
 		// evaluator (PyPI classifier, Packagist abandoned, NuGet deprecated, npm
-		// deprecated, Maven relocated) determines a terminal EOL state, apply the
+		// deprecated, Maven relocated, Hex retired release) determines a terminal EOL state, apply the
 		// result and clear the not-found error so the analysis enters the normal
 		// assessment pipeline.
 		if common.IsResourceNotFoundError(analysis.Error) && isRegistryResolvedEOL(e) {

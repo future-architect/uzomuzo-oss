@@ -25,6 +25,16 @@ import (
 //
 // NOTE: This was extracted from service.go to reduce file size and isolate the PURL-centric workflow.
 func (s *IntegrationService) AnalyzeFromPURLs(ctx context.Context, purls []string) (map[string]*domain.Analysis, error) {
+	return s.analyzeFromPURLs(ctx, purls, false)
+}
+
+// AnalyzeFromPURLsWithVersionlessReleaseHistory also fetches release history for versionless npm PURLs.
+// See ADR-0030.
+func (s *IntegrationService) AnalyzeFromPURLsWithVersionlessReleaseHistory(ctx context.Context, purls []string) (map[string]*domain.Analysis, error) {
+	return s.analyzeFromPURLs(ctx, purls, true)
+}
+
+func (s *IntegrationService) analyzeFromPURLs(ctx context.Context, purls []string, versionlessReleaseHistory bool) (map[string]*domain.Analysis, error) {
 	if len(purls) == 0 {
 		return make(map[string]*domain.Analysis), nil
 	}
@@ -116,7 +126,7 @@ func (s *IntegrationService) AnalyzeFromPURLs(ctx context.Context, purls []strin
 	// Registry release history (best-effort): npm's publish time for every
 	// version, removed ones included, read by the lifecycle assessor to detect a
 	// release burst after a long silence. See ADR-0026.
-	s.enrichReleaseHistory(ctx, analyses)
+	s.enrichReleaseHistory(ctx, analyses, versionlessReleaseHistory)
 
 	// Manifest-level license fallback (best-effort): when deps.dev and GitHub
 	// `licenseInfo` left ProjectLicense or RequestedVersionLicenses missing /
@@ -157,6 +167,11 @@ func (s *IntegrationService) AnalyzeFromPURLs(ctx context.Context, purls []strin
 	// Advisory severity enrichment (best-effort).
 	// Runs after populateReleaseInfo (via populateAnalysisFromBatchResult) so advisory IDs are available.
 	confirmedDirect := s.enrichAdvisorySeverity(ctx, analyses, true)
+
+	// Hex advisories from hex.pm (best-effort). After enrichAdvisorySeverity so
+	// deps.dev's zero CVSS3 score and title for Hex GHSA records cannot
+	// overwrite the hex.pm v3 score and title.
+	s.enrichHexAdvisories(ctx, analyses)
 
 	// Transitive advisory enrichment (best-effort).
 	// Reuses dependency graph data from enrichDependencyCounts to avoid redundant API calls.
