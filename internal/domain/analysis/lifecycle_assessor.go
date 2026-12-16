@@ -387,32 +387,31 @@ func (s *LifecycleAssessorService) residualVulnsMeetThreshold(vd *VersionDetail)
 	return true
 }
 
-// getStableOrMaxAdvisory returns the advisory count and slice choosing Stable over MaxSemver fallback.
-// Order: Stable > MaxSemver > PreRelease > Requested (mirrors ReleaseInfo.LatestAdvisories logic
-// but we explicitly only use Stable or MaxSemver for override rationale text).
 func (s *LifecycleAssessorService) getStableOrMaxAdvisory(a *Analysis) (int, []Advisory) {
-	if a == nil || a.ReleaseInfo == nil {
+	vd := s.getStableOrMaxVersionDetail(a)
+	if vd == nil {
 		return 0, nil
 	}
-	if a.ReleaseInfo.StableVersion != nil {
-		return len(a.ReleaseInfo.StableVersion.Advisories), a.ReleaseInfo.StableVersion.Advisories
-	}
-	if a.ReleaseInfo.MaxSemverVersion != nil {
-		return len(a.ReleaseInfo.MaxSemverVersion.Advisories), a.ReleaseInfo.MaxSemverVersion.Advisories
-	}
-	return 0, nil
+	return len(vd.Advisories), vd.Advisories
 }
 
-// getStableOrMaxVersionDetail returns the VersionDetail used for advisory analysis,
-// choosing Stable over MaxSemver fallback.
 func (s *LifecycleAssessorService) getStableOrMaxVersionDetail(a *Analysis) *VersionDetail {
-	if a == nil || a.ReleaseInfo == nil {
+	if a == nil {
 		return nil
 	}
-	if a.ReleaseInfo.StableVersion != nil {
-		return a.ReleaseInfo.StableVersion
+	return a.ReleaseInfo.stableOrMax()
+}
+
+// stableOrMax selects the release for lifecycle assessment. Display-only
+// fallbacks to PreRelease and Requested do not apply here.
+func (ri *ReleaseInfo) stableOrMax() *VersionDetail {
+	if ri == nil {
+		return nil
 	}
-	return a.ReleaseInfo.MaxSemverVersion
+	if ri.StableVersion != nil {
+		return ri.StableVersion
+	}
+	return ri.MaxSemverVersion
 }
 
 // advisorySeverity is what the HIGH-severity check found.

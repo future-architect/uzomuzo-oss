@@ -582,3 +582,154 @@ func TestClassifyUnmaintained_ReturnedEvidence(t *testing.T) {
 		}
 	})
 }
+
+// TestClassifyUnmaintainedForRelease_Ranges checks the selected version against OSV event boundaries.
+func TestClassifyUnmaintainedForRelease_Ranges(t *testing.T) {
+	t.Parallel()
+	start := AdvisoryRangeEvent{Introduced: "0"}
+	lzw := []AdvisoryRangeEvent{start, {Fixed: "0.10.1-0"}}
+	disjoint := []AdvisoryRangeEvent{start, {Fixed: "0.2.0"}, {Introduced: "0.3.0"}, {LastAffected: "0.4.0"}}
+	for _, tt := range []struct {
+		name, crate, version string
+		events               []AdvisoryRangeEvent
+		want                 bool
+	}{
+		{"before fixed", "lzw", "0.10.0", lzw, true},
+		{"at fixed", "lzw", "0.10.1-0", lzw, false},
+		{"above fixed", "lzw", "0.10.1", lzw, false},
+		{"open interval", "trust-dns-proto", "0.23.2", []AdvisoryRangeEvent{{Introduced: "0.23.1-0"}}, true},
+		{"below introduced", "trust-dns-proto", "0.23.0", []AdvisoryRangeEvent{{Introduced: "0.23.1-0"}}, false},
+		{"between intervals", "atty", "0.2.1", disjoint, false},
+		{"at introduced", "atty", "0.3.0", disjoint, true},
+		{"at last affected", "atty", "0.4.0", disjoint, true},
+		{"above last affected", "atty", "0.4.1", disjoint, false},
+		{"at limit", "atty", "0.2.0", []AdvisoryRangeEvent{start, {Limit: "0.2.0"}}, false},
+		{"ring", "ring", "0.17.14", []AdvisoryRangeEvent{start, {Fixed: "0.17.0"}}, false},
+		{"term", "term", "1.2.1", []AdvisoryRangeEvent{start, {Fixed: "0.6.2-0"}}, false},
+		{"tiberius", "tiberius", "0.13.0", []AdvisoryRangeEvent{start, {Fixed: "0.3.3-0"}}, false},
+		{"no Go prefix", "lzw", "v0.10.0", lzw, false},
+		{"invalid events", "atty", "0.2.0", []AdvisoryRangeEvent{start, {}}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := goodAtty()
+			r.Affected[0].Name = tt.crate
+			r.Affected[0].Ranges[0].Events = tt.events
+			release := &ReleaseInfo{
+				StableVersion:    &VersionDetail{Version: tt.version},
+				RequestedVersion: &VersionDetail{Version: "0.1.0"},
+			}
+			got := ClassifyUnmaintainedForRelease([]AdvisoryRecord{r}, "crates.io", tt.crate, unmaintainedNow, release)
+			if got.Unmaintained != tt.want {
+				t.Errorf("%s@%s: Unmaintained = %v, want %v", tt.crate, tt.version, got.Unmaintained, tt.want)
+			}
+		})
+	}
+}
+
+// TestClassifyUnmaintainedForRelease_Selection checks lifecycle release priority.
+func TestClassifyUnmaintainedForRelease_Selection(t *testing.T) {
+	t.Parallel()
+	inside := &VersionDetail{Version: "0.2.14"}
+	outside := &VersionDetail{Version: "0.2.15"}
+	for _, tt := range []struct {
+		name    string
+		release *ReleaseInfo
+		want    bool
+	}{
+		{"stable wins", &ReleaseInfo{StableVersion: inside, MaxSemverVersion: outside}, true},
+		{"no substitution", &ReleaseInfo{StableVersion: outside, MaxSemverVersion: inside, RequestedVersion: inside}, false},
+		{"max fallback", &ReleaseInfo{MaxSemverVersion: inside}, true},
+		{"display versions only", &ReleaseInfo{RequestedVersion: inside, PreReleaseVersion: inside}, false},
+		{"no release", nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := goodAtty()
+			r.Affected[0].Ranges[0].Events = []AdvisoryRangeEvent{{Introduced: "0"}, {Fixed: "0.2.15"}}
+			got := ClassifyUnmaintainedForRelease([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow, tt.release)
+			if got.Unmaintained != tt.want {
+				t.Errorf("Unmaintained = %v, want %v", got.Unmaintained, tt.want)
+			}
+		})
+	}
+}
+
+// TestClassifyUnmaintainedForRelease_Admission checks that a range match respects every admission filter.
+func TestClassifyUnmaintainedForRelease_Admission(t *testing.T) {
+	t.Parallel()
+	release := &ReleaseInfo{StableVersion: &VersionDetail{Version: "0.2.14"}}
+	for _, tt := range []struct {
+		name string
+		edit func(*AdvisoryRecord)
+		want bool
+	}{
+		{"exactly 14 days", func(r *AdvisoryRecord) { r.Published = unmaintainedNow.Add(-14 * 24 * time.Hour) }, true},
+		{"under 14 days", func(r *AdvisoryRecord) { r.Published = unmaintainedNow.Add(-14*24*time.Hour + time.Nanosecond) }, false},
+		{"undated", func(r *AdvisoryRecord) { r.Published = time.Time{} }, false},
+		{"withdrawn", func(r *AdvisoryRecord) { r.Withdrawn = true }, false},
+		{"other source", func(r *AdvisoryRecord) { r.ID = "GHSA-example" }, false},
+		{"other package", func(r *AdvisoryRecord) { r.Affected[0].Name = "other" }, false},
+		{"other ecosystem", func(r *AdvisoryRecord) { r.Affected[0].Ecosystem = "npm" }, false},
+		{"unsupported range", func(r *AdvisoryRecord) { r.Affected[0].Ranges[0].Type = "ECOSYSTEM" }, false},
+		{"versions only", func(r *AdvisoryRecord) {
+			r.Affected[0].Ranges = nil
+			r.Affected[0].Versions = []string{"0.2.14"}
+		}, false},
+		{"conflicting classification", func(r *AdvisoryRecord) {
+			other := r.Affected[0]
+			other.Informational = "unsound"
+			r.Affected = append(r.Affected, other)
+		}, false},
+		{"second range matches", func(r *AdvisoryRecord) {
+			r.Affected[0].Ranges = append([]AdvisoryRange{{Type: "SEMVER", Events: []AdvisoryRangeEvent{{Introduced: "1.0.0"}}}}, r.Affected[0].Ranges...)
+		}, true},
+		{"second affected entry matches", func(r *AdvisoryRecord) {
+			other := r.Affected[0]
+			other.Ranges = []AdvisoryRange{{Type: "SEMVER", Events: []AdvisoryRangeEvent{{Introduced: "1.0.0"}}}}
+			r.Affected = append([]AdvisoryAffected{other}, r.Affected...)
+		}, true},
+		{"only another package matches", func(r *AdvisoryRecord) {
+			r.Affected[0].Name = "other"
+			r.Affected = append(r.Affected, AdvisoryAffected{Ecosystem: "crates.io", Name: "atty", Informational: "unmaintained"})
+		}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := goodAtty()
+			r.Affected[0].Ranges[0].Events = []AdvisoryRangeEvent{{Introduced: "0.2.0"}}
+			tt.edit(&r)
+			got := ClassifyUnmaintainedForRelease([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow, release)
+			if got.Unmaintained != tt.want {
+				t.Errorf("Unmaintained = %v, want %v", got.Unmaintained, tt.want)
+			}
+		})
+	}
+}
+
+// TestClassifyUnmaintainedForRelease_Evidence checks ordering and alias safety across both marker scopes.
+func TestClassifyUnmaintainedForRelease_Evidence(t *testing.T) {
+	t.Parallel()
+	whole, bounded := goodAtty(), goodAtty()
+	whole.Aliases = []string{"RUSTSEC-2019-0036", "GHSA-unrelated"}
+	bounded.ID = "RUSTSEC-2021-0999"
+	bounded.Aliases = []string{"GHSA-marker", bounded.ID}
+	bounded.Affected[0].Ranges[0].Events = []AdvisoryRangeEvent{{Introduced: "0.2.0"}}
+	release := &ReleaseInfo{StableVersion: &VersionDetail{Version: "0.2.14"}}
+	for _, tt := range []struct {
+		name    string
+		records []AdvisoryRecord
+	}{
+		{"whole first", []AdvisoryRecord{whole, bounded}},
+		{"bounded first", []AdvisoryRecord{bounded, whole}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := ClassifyUnmaintainedForRelease(tt.records, "crates.io", "atty", unmaintainedNow, release)
+			want := []string{"GHSA-marker", "RUSTSEC-2021-0999", "RUSTSEC-2024-0375"}
+			if got.AdvisoryID != bounded.ID || !slices.Equal(got.MarkerIDs, want) {
+				t.Errorf("winner = %q, markers = %v, want %q and %v", got.AdvisoryID, got.MarkerIDs, bounded.ID, want)
+			}
+		})
+	}
+}

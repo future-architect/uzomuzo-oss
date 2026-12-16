@@ -2,7 +2,6 @@ package integration
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"time"
 
@@ -15,8 +14,8 @@ import (
 const osvCratesEcosystem = "crates.io"
 
 // enrichAdvisoryDBState populates Analysis.AdvisoryDBState for cargo analyses
-// with the advisory database's package-level maintenance fact. No-op when the
-// OSV client is unwired.
+// using one lookup per crate and a separate decision for each selected release.
+// It does nothing when the OSV client is unwired.
 //
 // Cargo only: crates.io publishes no deprecation signal of its own, so RustSec
 // is the Rust ecosystem's only machine-readable "this package is unmaintained"
@@ -28,7 +27,7 @@ const osvCratesEcosystem = "crates.io"
 // always writes it, including the Unmaintained=false case.
 //
 // DDD Layer: Infrastructure (best-effort parallel enrichment). The admission
-// rules live in analysis.ClassifyUnmaintained, not here.
+// rules live in analysis.ClassifyUnmaintainedForRelease.
 func (s *IntegrationService) enrichAdvisoryDBState(ctx context.Context, analyses map[string]*domain.Analysis) {
 	if len(analyses) == 0 || s.osvClient == nil {
 		return
@@ -36,22 +35,22 @@ func (s *IntegrationService) enrichAdvisoryDBState(ctx context.Context, analyses
 	// One evaluation time for the whole batch, so two versions of the same crate
 	// cannot straddle the cooldown boundary within a single run.
 	now := time.Now()
-	jobs := collectPackageJobs(analyses, func(parsed *purl.ParsedPURL) (packageJobKey, packageFetch[domain.AdvisoryDBState]) {
+	type crateAdvisories struct {
+		name    string
+		records []domain.AdvisoryRecord
+	}
+	jobs := collectPackageJobs(analyses, func(parsed *purl.ParsedPURL) (packageJobKey, packageFetch[crateAdvisories]) {
 		name := strings.TrimSpace(parsed.PackageName())
 		if parsed.Ecosystem() != "cargo" || parsed.Namespace() != "" || name == "" {
 			return packageJobKey{}, nil
 		}
-		return packageJobKey{ecosystem: "cargo", name: name}, func(ctx context.Context, name string) (domain.AdvisoryDBState, bool, error) {
+		return packageJobKey{ecosystem: "cargo", name: name}, func(ctx context.Context, name string) (crateAdvisories, bool, error) {
 			recs, err := s.osvClient.QueryPackage(ctx, osvCratesEcosystem, name)
-			if err != nil {
-				return domain.AdvisoryDBState{}, false, err
-			}
-			return domain.ClassifyUnmaintained(recs, osvCratesEcosystem, name, now), true, nil
+			return crateAdvisories{name: name, records: recs}, err == nil, err
 		}
 	})
-	runPackageJobs(ctx, "advisory_db_state", jobs, func(a *domain.Analysis, state domain.AdvisoryDBState) {
-		cp := state
-		cp.MarkerIDs = slices.Clone(state.MarkerIDs)
-		a.AdvisoryDBState = &cp
+	runPackageJobs(ctx, "advisory_db_state", jobs, func(a *domain.Analysis, crate crateAdvisories) {
+		state := domain.ClassifyUnmaintainedForRelease(crate.records, osvCratesEcosystem, crate.name, now, a.ReleaseInfo)
+		a.AdvisoryDBState = &state
 	})
 }

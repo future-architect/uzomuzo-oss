@@ -2,9 +2,9 @@
 // analysis pipeline asks it: which advisories exist for a package, in a shape
 // the domain can classify.
 //
-// The client decodes and sanitises; it decides nothing. Which curator is
-// trusted, which marker counts and whether an advisory covers the whole package
-// are business rules and live in analysis.ClassifyUnmaintained. See ADR-0025.
+// The client decodes and sanitises records. The domain decides which markers
+// cover the package or its selected release in analysis.ClassifyUnmaintainedForRelease.
+// See ADR-0025.
 //
 // DDD Layer: Infrastructure
 // Responsibility: External HTTP calls to https://api.osv.dev/v1/query,
