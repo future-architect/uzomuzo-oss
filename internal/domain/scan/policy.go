@@ -126,54 +126,6 @@ func ParseFailPolicyWithDeny(raw string, deny []string) (FailPolicy, error) {
 	return p, nil
 }
 
-func parseFailOn(raw string) (FailPolicy, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return FailPolicy{}, nil
-	}
-
-	parts := strings.Split(raw, ",")
-	triggers := make(map[analysis.MaintenanceStatus]struct{}, len(parts))
-	malicious := false
-	dormant := false
-	archived := false
-	disabled := false
-	for _, part := range parts {
-		label := strings.TrimSpace(strings.ToLower(part))
-		if label == "" {
-			continue
-		}
-		if label == string(FailMalicious) {
-			malicious = true
-			continue
-		}
-		if label == string(FailDormantRelease) {
-			dormant = true
-			continue
-		}
-		if label == string(FailArchived) {
-			archived = true
-			continue
-		}
-		if label == string(FailDisabled) {
-			disabled = true
-			continue
-		}
-		ms, ok := labelMap[label]
-		if !ok {
-			return FailPolicy{}, fmt.Errorf("invalid --fail-on label %q; valid labels: %s",
-				label, strings.Join(ValidFailLabels(), ", "))
-		}
-		triggers[ms] = struct{}{}
-	}
-	// Any non-empty selection also fails on a malicious version, including one
-	// that names only a fact such as dormant-release or archived (ADR-0027).
-	if len(triggers) > 0 || dormant || archived || disabled {
-		malicious = true
-	}
-	return FailPolicy{triggers: triggers, malicious: malicious, dormant: dormant, archived: archived, disabled: disabled}, nil
-}
-
 // IsEmpty returns true when no triggers are configured.
 func (p FailPolicy) IsEmpty() bool {
 	return len(p.triggers) == 0 && !p.malicious && !p.dormant && !p.archived && !p.disabled && p.deny.IsEmpty()
@@ -243,4 +195,52 @@ func (p FailPolicy) Matches(e *domainaudit.AuditEntry) []Trigger {
 		}
 	}
 	return matches
+}
+
+func parseFailOn(raw string) (FailPolicy, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return FailPolicy{}, nil
+	}
+
+	parts := strings.Split(raw, ",")
+	triggers := make(map[analysis.MaintenanceStatus]struct{}, len(parts))
+	malicious := false
+	dormant := false
+	archived := false
+	disabled := false
+	for _, part := range parts {
+		label := strings.TrimSpace(strings.ToLower(part))
+		if label == "" {
+			continue
+		}
+		if label == string(FailMalicious) {
+			malicious = true
+			continue
+		}
+		if label == string(FailDormantRelease) {
+			dormant = true
+			continue
+		}
+		if label == string(FailArchived) {
+			archived = true
+			continue
+		}
+		if label == string(FailDisabled) {
+			disabled = true
+			continue
+		}
+		ms, ok := labelMap[label]
+		if !ok {
+			return FailPolicy{}, fmt.Errorf("invalid --fail-on label %q; valid labels: %s",
+				label, strings.Join(ValidFailLabels(), ", "))
+		}
+		triggers[ms] = struct{}{}
+	}
+	// Any non-empty selection also fails on a malicious version, including one
+	// that names only a fact such as dormant-release or archived (ADR-0027).
+	if len(triggers) > 0 || dormant || archived || disabled {
+		malicious = true
+	}
+	return FailPolicy{triggers: triggers, malicious: malicious, dormant: dormant, archived: archived, disabled: disabled}, nil
 }
