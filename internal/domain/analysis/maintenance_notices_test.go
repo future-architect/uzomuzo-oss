@@ -158,17 +158,14 @@ func TestMaintenanceNoticeMirrors(t *testing.T) {
 			edit     func(*Advisory, *AdvisoryRecord)
 			eligible bool
 		}{
-			{"absent severity", nil, true}, {"null severity", nil, true}, {"empty severity", nil, true},
-			{"nested null", nil, true}, {"nested empty", nil, true},
+			// The OSV decoder sets NoSeverityEntries; its input shapes are tested in osv/vuln_test.go.
+			{"unscored record", nil, true},
 			{"v3", func(a *Advisory, _ *AdvisoryRecord) { a.CVSS3Score = 9.8 }, false},
 			{"v4", func(a *Advisory, _ *AdvisoryRecord) { a.CVSS4Known = true; a.CVSS4Score = 9.8 }, false},
 			{"known zero", func(a *Advisory, _ *AdvisoryRecord) { a.CVSS4Known = true }, false},
 			{"failed lookup", func(a *Advisory, _ *AdvisoryRecord) { a.CVSS4LookupFailed = true }, false},
 			{"missing detail", func(_ *Advisory, r *AdvisoryRecord) { *r = AdvisoryRecord{} }, false},
-			{"duplicate severity", nil, false}, {"variant severity", nil, false}, {"wrong type", nil, false}, {"invalid element", nil, false},
-			{"two v4", nil, false}, {"malformed v4", nil, false}, {"only v3", nil, false},
-			{"affected v3", nil, false}, {"affected cvss", nil, false}, {"malformed affected severity", nil, false},
-			{"duplicate nested", nil, false}, {"variant nested", nil, false}, {"cvss array", nil, false},
+			{"scored record", nil, false},
 		} {
 			for _, id := range []string{rustNotice, mirrorNotice} {
 				t.Run(rel+"/"+tc.name+"/"+id, func(t *testing.T) {
