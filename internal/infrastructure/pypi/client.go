@@ -285,9 +285,16 @@ func (c *Client) GetProject(ctx context.Context, name string) (*ProjectInfo, boo
 
 // earlierUpload returns the earlier of current and raw parsed as RFC 3339, or
 // current when raw is not a valid time.
+//
+// A time that parses but cannot be written as JSON (a zone offset of 24 hours
+// or more) is treated as invalid here, before it can displace a valid upload
+// time of the same release and then be dropped by a later JSON-safety check.
 func earlierUpload(current time.Time, raw string) time.Time {
 	at, err := time.Parse(time.RFC3339Nano, raw)
 	if err != nil {
+		return current
+	}
+	if _, err := at.MarshalJSON(); err != nil {
 		return current
 	}
 	if current.IsZero() || at.Before(current) {

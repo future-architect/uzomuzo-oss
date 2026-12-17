@@ -47,3 +47,22 @@ func TestExistingPyPIResponsesCarryEarliestUploadWithoutAnotherRequest(t *testin
 		t.Fatalf("total calls=%d, want 2", calls.Load())
 	}
 }
+
+func TestProjectUploadTimeSkipsTimesThatCannotBeWrittenAsJSON(t *testing.T) {
+	// "+24:00" parses as RFC 3339 but MarshalJSON rejects it. Read first, it
+	// would be the earliest file of 1.0.0 and hide the valid 2026-12-02 upload.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"info":{"name":"mixed"},"releases":{"1.0.0":[{"upload_time_iso_8601":"2026-12-01T00:00:00+24:00"},{"upload_time_iso_8601":"2026-12-02T00:00:00Z"}]}}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient()
+	c.SetBaseURL(srv.URL)
+	project, found, err := c.GetProject(context.Background(), "mixed")
+	if err != nil || !found {
+		t.Fatalf("project: found=%v err=%v", found, err)
+	}
+	want := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	if got := project.ReleasePublishedAt["1.0.0"]; !got.Equal(want) {
+		t.Fatalf("release time=%v, want %v", got, want)
+	}
+}
