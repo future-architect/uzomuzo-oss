@@ -159,8 +159,8 @@ class DecideTest(unittest.TestCase):
             self.assertNotEqual(guard.combine(f, []).get("hookSpecificOutput", {}).get("permissionDecision"), "allow")
 
 
-class ReviewRegressionTest(unittest.TestCase):
-    """Inputs from the first review that were read wrongly."""
+class CommandFormsAndRegistryConfigTest(unittest.TestCase):
+    """Command forms that were once read wrongly, and registry and config lookups."""
 
     def test_forms(self):
         cases = [
@@ -271,8 +271,8 @@ class ReviewRegressionTest(unittest.TestCase):
                 self.assertIsNone(guard.run(payload, {}))
 
 
-class SecondReviewRegressionTest(unittest.TestCase):
-    """Inputs from the second review."""
+class RegistrySourceTest(unittest.TestCase):
+    """Registry source precedence, unreadable config, and secret masking."""
 
     def test_forms(self):
         cases = [
@@ -333,8 +333,8 @@ class SecondReviewRegressionTest(unittest.TestCase):
         self.assertEqual(f.decision, guard.NONE)
 
 
-class ThirdReviewRegressionTest(unittest.TestCase):
-    """Inputs from the third review."""
+class TokenMaskingTest(unittest.TestCase):
+    """Private names are not scanned and tokens are masked."""
 
     def test_private_names_are_not_scanned(self):
         with tempfile.TemporaryDirectory() as d:
@@ -374,8 +374,8 @@ class ThirdReviewRegressionTest(unittest.TestCase):
         self.assertNotIn("FAKE", guard._redact("npm config set //registry.npmjs.org/:_authToken FAKE && npm i x"))
 
 
-class FourthReviewRegressionTest(unittest.TestCase):
-    """Inputs from the fourth review."""
+class ConfigDiscoveryTest(unittest.TestCase):
+    """Where project, workspace, prefix and venv config files are found, and log masking."""
 
     def write(self, path: str, text: str) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -533,8 +533,8 @@ def read_jsonl(path: str) -> list:
         return [json.loads(line) for line in fh]
 
 
-class FifthReviewRegressionTest(unittest.TestCase):
-    """Findings from the fifth review."""
+class ShellContextTest(unittest.TestCase):
+    """Continuations, heredocs, pipelines, cd targets and dist tags."""
 
     def skipped(self, command, env=None, cwd="/nonexistent", home="/nonexistent"):
         e = guard.extract(command, env or {}, cwd, home)
@@ -651,8 +651,8 @@ class FifthReviewRegressionTest(unittest.TestCase):
             self.assertEqual(self.skipped("uv add internal", cwd=d, home=d)[0], [("internal", False)])
 
 
-class SixthReviewRegressionTest(unittest.TestCase):
-    """Findings from the sixth review: scopes the hook cannot model make the context unknown."""
+class ShellScopeTest(unittest.TestCase):
+    """Scopes the hook cannot model make the context unknown."""
 
     PUBLIC = "https://registry.npmjs.org"
     PRIVATE_ENV = {"npm_config_registry": "https://npm.corp.example"}
@@ -779,8 +779,8 @@ class SixthReviewRegressionTest(unittest.TestCase):
                 self.assertTrue(any("not read" in n for n in e.notes), e.notes)
 
 
-class SeventhReviewRegressionTest(unittest.TestCase):
-    """Findings from the seventh review: use the effective shell environment."""
+class ShellVariableTest(unittest.TestCase):
+    """Use the effective shell environment: exports, assignments, HOME, CDPATH."""
 
     PRIV = "https://private.example/simple"
     NPM_PRIV = "https://npm.corp.example/"
@@ -982,6 +982,13 @@ class MainTest(unittest.TestCase):
     def run_hook(self, command: str, data: dict):
         return run_hook(command, data)
 
+    def test_deeply_nested_stdin_exits_zero_without_a_decision(self):
+        proc = subprocess.run([sys.executable, os.path.join(HERE, "guard.py")], input="[" * 200000,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn("allow", proc.stdout)
+        self.assertEqual(proc.stdout.strip(), "")
+
     def test_deny_on_package_wide_record(self):
         out, scans, rows = self.run_hook("npm install lodahs", {"pkg:npm/lodahs": {"malicious": MAL_PKG, "stable_version": "0.0.1-security"}})
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
@@ -1062,8 +1069,8 @@ class MainTest(unittest.TestCase):
         self.assertEqual(rows, [])
 
 
-class MaintainerReviewRegressionTest(unittest.TestCase):
-    """Findings from the maintainer review."""
+class WrapperFlagAndLoggingTest(unittest.TestCase):
+    """Pip flag abbreviations, pnpm flags, wrappers, version spellings, and log failures."""
 
     NPM_PRIV = "https://npm.corp.example/"
 
@@ -1424,7 +1431,7 @@ class RandomInputTest(unittest.TestCase):
 
 
 class ConnectorAndConfigPrecedenceTest(unittest.TestCase):
-    """Copilot round 6: connectors survive newlines, fd numbers are read in place, config files follow tool precedence."""
+    """Connectors survive newlines, fd numbers are read in place, config files follow tool precedence."""
 
     PRIV = "https://private.example/simple"
     NPM_PRIV = "https://npm.corp.example/"

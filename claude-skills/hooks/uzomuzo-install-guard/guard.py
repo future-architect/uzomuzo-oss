@@ -1746,7 +1746,7 @@ def run(payload: object, env: dict[str, str]) -> dict | None:
 def main() -> int:
     try:
         payload = json.loads(sys.stdin.read() or "null")
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
         return 0
     try:
         output = run(payload, dict(os.environ))

@@ -1,9 +1,8 @@
 # Look-alike names, missing packages, an install-time hook, and purpose-based discovery — design
 
 Date: 2026-12-17
-Status: Accepted, revision 3. Revision 3 fixes the first milestone (see
-"First milestone") and records the maintainer's decisions (see "Decisions");
-"Changes between revisions" lists what changed after review.
+Status: Accepted. The first milestone is described under "First milestone" and
+the decisions under "Decisions".
 
 ## Summary
 
@@ -167,10 +166,10 @@ Zero code. `scan`, SBOM and CI users still get `review` for a missing name and
 `ok` for a missing version, and the install-time check still does not compare
 the installed version with malicious-package records.
 
-Approach 1 was chosen by the maintainer, on the condition that the hook only
+Approach 1 is chosen, on the condition that the hook only
 refuses on malicious records and asks a person in the other cases (part 3).
 
-### Discovery: chosen by the maintainer — `/oss-select` stage, not a binary command
+### Discovery: `/oss-select` stage, not a binary command
 
 - **Chosen (A):** add a "candidates from a purpose sentence" stage to
   `/oss-select` (`.github/prompts/oss-select.prompt.md`, shim
@@ -590,13 +589,11 @@ Before M1 is used unattended, the builder confirms how `claude -p` treats an
 
 Each code PR adds an ADR where it changes uzomuzo's output, and a runtime
 verification section with real commands, per `git-workflow.md`. The Go proxy
-upper-case escaping bug found during review is to be filed separately.
+upper-case escaping bug is to be filed separately.
 
-## Decisions (made by the maintainer on 2026-12-17)
+## Decisions
 
-All five were decided as recommended. The flip conditions are kept so that a
-later change can be judged against them.
-
+The flip conditions are kept so that a later change can be judged against them.
 
 - **Q1 Approach** — decided: Approach 1. Flips to Approach 2 if the hook
   needs per-manager grammar or registry lookups beyond part 3, or if users will
@@ -614,8 +611,8 @@ later change can be judged against them.
   first milestone, since the install fails anyway; no decision (normal permission rules, with
   a visible note) for private-registry names and tool failures. Flips to `deny`
   for a marker once the measurement in part 2 shows almost no markers on real
-  projects' direct dependencies. Flips to `ask` on tool failures if the
-  maintainer prefers stopping unattended installs during an outage to letting
+  projects' direct dependencies. Flips to `ask` on tool failures if
+  stopping unattended installs during an outage is preferred to letting
   them through unchecked.
 - **Q4 `/oss-select` housekeeping** — decided: fix the prompt and the shim in
   PR D1 as listed. Flips if `/oss-select` is to be merged into `scan-before-add`,
@@ -630,28 +627,3 @@ later change can be judged against them.
 Names of commands, files and JSON keys (the ones above are proposals); the
 hook's language; ranking sources and N within the stated constraints; how holding packages are detected
 in ecosystems other than npm.
-
-## Changes between revisions
-
-Revision 1's hook was rejected in review; Approach 1 was kept. Changes in
-revision 2:
-
-| Finding | Change |
-|---|---|
-| Versionless installs passed a malicious latest version (`chalk`) | hook scans the version that would be installed; shared version rule |
-| Missing exact versions are `ok` today and the trigger in revision 1 never fired | part 1 checks exact versions independently; ranges and tags excluded |
-| Registry fallback and error clearing already exist | `existence` recorded apart from `Analysis.Error`, responses reused |
-| Hook refused private packages | private-registry detection; `ask` instead of refusal |
-| Go 404s cannot separate private from missing; Maven 404 is not absence | Go and Maven `unknown` in the first version |
-| stderr from an exit-0 hook is invisible; timeouts and failures undefined | structured output, explicit decision table, timeouts |
-| New names with no resemblance passed | part 2a, new-and-unused for any name |
-| Package age and adoption sources missing | per-ecosystem table; selective fetching |
-| Measurement could not justify blocking | new false-positive and recall sets |
-| `npx` treated as a wrapper | `npx`, `bunx`, `pnpm dlx`, `uvx`, `pipx run` read; aliases resolved |
-| Holding packages without OSV records (`crossenv`) | `holding` status |
-| Name comparison undefined for scopes and short names | example table |
-| mekiki description errors | table corrected at commit `4f361a9` |
-| SARIF, `--fail-on` implication, output formats undefined | stated per part |
-| Revision 2 check: explicit `allow` skips the permission prompt; ranges resolved to `latest`; PyPI version spelling; headless `ask`; RubyGems ordering | no `allow` ever; ranges → `ask`; registry spelling; failures and private names return no decision; earliest `created_at` |
-| Go has an official search API; housekeeping wider than S4 | discover table and housekeeping list corrected |
-| Revision 3 (maintainer's choice): a missing name makes the install fail anyway, so the first milestone targets new names and malicious records | first milestone M1–M3; 2a uses age only; versionless installs not resolved beyond "latest as a candidate"; decision log required |
