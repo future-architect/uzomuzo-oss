@@ -48,7 +48,7 @@ _URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
 _QUOTED_PART = r"'[^']*(?:'|$)|\"(?:\\.|[^\"\\])*(?:\"|$)"
 _SECRET_ARG = re.compile(
     r"(?i)(\S*(?:auth|password|token|secret|otp)\S*?(?:\s*[=:]\s*|\s+))"
-    rf"(?:{_QUOTED_PART}|[^\s'\"=:])(?:{_QUOTED_PART}|[^\s'\"])*")
+    rf"(?:{_QUOTED_PART}|\\.|[^\s'\"=:])(?:{_QUOTED_PART}|\\.|[^\s'\"])*")
 
 # Per-manager options that take a separate value. Anything else starting with
 # "-" is a flag. Separate tables because the same letter means different
@@ -581,36 +581,53 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell) -> str
         return "registry configuration unknown (unexpanded shell variable)"
     userconfig = cli.get("userconfig") or _env_get(env, "npm_config_userconfig") or os.path.join(shell.home, ".npmrc")
     globalconfig = cli.get("globalconfig") or _env_get(env, "npm_config_globalconfig")
-    # The project .npmrc is the one in npm's local prefix: --prefix when given,
-    # otherwise the nearest directory up from cwd with package.json or node_modules.
-    prefix = cli.get("prefix") or cli.get("C") or ""
-    project = os.path.join(shell.cwd, os.path.expanduser(prefix)) if prefix else _nearest_dir_with(shell.cwd, ("package.json", "node_modules"))
-    for path in (os.path.join(project, ".npmrc"), userconfig, globalconfig):
-        if not path:
-            continue
-        entries = _read_npmrc(os.path.join(shell.cwd, path))
-        if entries is None:
-            return "npm configuration unreadable"
-        configs.append(entries)
     for key, value in cli.items():
         # A scope registry for another scope on the command line: treated as private for every name.
         if key.lower().endswith(":registry") and value and _host(value) not in PUBLIC_NPM_HOSTS:
             return f"registry override ({_host(value) or 'unparsable URL'})"
-    registry = ""
+    tail: list[dict[str, str]] = []
+    for path in (userconfig, globalconfig):
+        entries = _read_npmrc(os.path.join(shell.cwd, path)) if path else {}
+        if entries is None:
+            return "npm configuration unreadable"
+        tail.append(entries)
+    # The project .npmrc is the one in npm's local prefix: --prefix when given,
+    # otherwise the nearest directory up from cwd with package.json or node_modules.
+    # npm moves the prefix up to a workspace root, so every higher directory with
+    # package.json is a candidate too; any non-public answer skips the name.
+    prefix = cli.get("prefix") or cli.get("C") or ""
+    if prefix:
+        projects = [os.path.join(shell.cwd, os.path.expanduser(prefix))]
+    else:
+        projects = [_nearest_dir_with(shell.cwd, ("package.json", "node_modules"))]
+        d = os.path.dirname(projects[0])
+        while True:
+            if os.path.exists(os.path.join(d, "package.json")):
+                projects.append(d)
+            if os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
+    for project in projects:
+        entries = _read_npmrc(os.path.join(project, ".npmrc"))
+        if entries is None:
+            return "npm configuration unreadable"
+        registry = _npm_registry(configs + [entries] + tail, scope)
+        if registry and _host(registry) not in PUBLIC_NPM_HOSTS:
+            return f"registry override ({_host(registry) or 'unparsable URL'})"
+    return ""
+
+
+def _npm_registry(configs: list[dict[str, str]], scope: str) -> str:
+    """The registry npm uses for a name: a scope registry from any source beats the default registry."""
     if scope:
         for cfg in configs:
             value = _get_ci(cfg, f"{scope}:registry")
             if value:
-                registry = value
-                break
-    if not registry:
-        for cfg in configs:
-            value = _get_ci(cfg, "registry")
-            if value:
-                registry = value
-                break
-    if registry and _host(registry) not in PUBLIC_NPM_HOSTS:
-        return f"registry override ({_host(registry) or 'unparsable URL'})"
+                return value
+    for cfg in configs:
+        value = _get_ci(cfg, "registry")
+        if value:
+            return value
     return ""
 
 

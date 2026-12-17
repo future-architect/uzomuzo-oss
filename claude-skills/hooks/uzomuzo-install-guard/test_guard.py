@@ -202,6 +202,8 @@ class ReviewRegressionTest(unittest.TestCase):
 
     def test_scope_registry_beats_public_default(self):
         with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "package.json"), "w", encoding="utf-8") as fh:
+                fh.write("{}\n")
             with open(os.path.join(d, ".npmrc"), "w", encoding="utf-8") as fh:
                 fh.write("@corp:registry=https://npm.corp.example/\n")
             self.assertEqual(self.skipped("npm i @corp/lib --registry=https://registry.npmjs.org/", cwd=d), [("@corp/lib", True)])
@@ -209,6 +211,8 @@ class ReviewRegressionTest(unittest.TestCase):
     def test_cd_into_project_with_npmrc(self):
         with tempfile.TemporaryDirectory() as d:
             os.mkdir(os.path.join(d, "app"))
+            with open(os.path.join(d, "app", "package.json"), "w", encoding="utf-8") as fh:
+                fh.write("{}\n")
             with open(os.path.join(d, "app", ".npmrc"), "w", encoding="utf-8") as fh:
                 fh.write("registry=https://npm.corp.example/\n")
             self.assertEqual(self.skipped("cd app && npm i lib", cwd=d), [("lib", True)])
@@ -305,6 +309,8 @@ class SecondReviewRegressionTest(unittest.TestCase):
 
     def test_unreadable_npmrc_is_not_public(self):
         with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "package.json"), "w", encoding="utf-8") as fh:
+                fh.write("{}\n")
             with open(os.path.join(d, ".npmrc"), "wb") as fh:
                 fh.write(b"registry=\xff\xfe\n")
             e = guard.extract("pip install bad==1.0 && npm i x", {}, d, d)
@@ -430,6 +436,15 @@ class FourthReviewRegressionTest(unittest.TestCase):
             e = guard.extract("npm i internal", {}, os.path.join(d, "src"), "/nonexistent")
             self.assertEqual(skipped_names(e), ["internal"])
 
+    def test_workspace_root_npmrc_is_read(self):
+        # 5: npm moves its prefix up to a workspace root, whose .npmrc then applies.
+        with tempfile.TemporaryDirectory() as d:
+            self.write(os.path.join(d, "package.json"), '{"workspaces": ["packages/*"]}\n')
+            self.write(os.path.join(d, ".npmrc"), "registry=https://private.example/\n")
+            self.write(os.path.join(d, "packages", "a", "package.json"), "{}\n")
+            e = guard.extract("npm i internal", {}, os.path.join(d, "packages", "a"), "/nonexistent")
+            self.assertEqual(skipped_names(e), ["internal"])
+
     def test_prefix_npmrc_replaces_cwd_npmrc(self):
         # 6: with --prefix the project .npmrc is the one in the prefix directory.
         with tempfile.TemporaryDirectory() as d:
@@ -471,6 +486,7 @@ class FourthReviewRegressionTest(unittest.TestCase):
             ("npm i --otp 123456 lodash", "123456"),
             ("UV_INDEX_CORP_PASSWORD='two words' uv add requests", "words"),
             ('MY_SECRET="a b c" pip install x', "b c"),
+            ("PASSWORD=two\\ words npm i x", "words"),
             ("NPM_TOKEN=FAKE npm i x", "FAKE"),
         ]
         for command, secret in cases:

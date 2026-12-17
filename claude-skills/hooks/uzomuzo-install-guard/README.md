@@ -128,9 +128,12 @@ it does not send the name either.
   `npm_config_*` environment variables, the project `.npmrc`, the user
   `.npmrc` (or `--userconfig`, `npm_config_userconfig`), and `--globalconfig`
   or `npm_config_globalconfig`. The project `.npmrc` is the one in the
-  `--prefix`/`-C` directory, or else in the nearest directory up from the
-  working directory that has `package.json` or `node_modules` (the working
-  directory when none has).
+  `--prefix`/`-C` directory. Without `--prefix`, it is the one in the nearest
+  directory up from the working directory that has `package.json` or
+  `node_modules` (the working directory when none has); because npm uses a
+  workspace root above that directory instead, the `.npmrc` of every higher
+  directory with `package.json` is checked too, and a non-public registry in
+  any of them skips the name.
 - pip: `-i`/`--index-url`, `--extra-index-url`, `-f`/`--find-links`,
   `--no-index`, `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, `PIP_FIND_LINKS`,
   `PIP_NO_INDEX`, `PIP_CONFIG_FILE`, `pip.conf` in `/etc`, `/etc/xdg/pip`,
@@ -167,11 +170,14 @@ not read, to `$UZOMUZO_INSTALL_GUARD_LOG`, or
 `~/.cache/uzomuzo/install-guard.jsonl`). Each line has the time, session id,
 working directory, the command (first 500 characters, with credentials in
 URLs masked, and the whole value of any assignment or option whose name
-contains `auth`, `password`, `token`, `secret` or `otp` masked, quoted values
-with spaces included), name, requested version, the
+contains `auth`, `password`, `token`, `secret` or `otp` masked, quoted or
+escaped values with spaces included), name, requested version, the
 PURLs scanned, the facts read (`malicious`, `malicious_check`, `existence`,
 `package_age`, `stable_version`, `error`), the decision and the reason. The
 file is created readable only by you; it may contain private package names.
+The masking matches words, not options, so the word after a package whose
+name contains one of those words is masked too (`pip install pyotp qrcode` is
+logged as `pip install pyotp ***`); the per-package rows still have the names.
 
 ## Environment
 
