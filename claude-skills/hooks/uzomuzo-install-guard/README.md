@@ -100,18 +100,31 @@ command, and `export` and `cd` apply to the commands after them. An `export`
 or `cd` that may not have run (after `||`, or after `&&` when the chain then
 continues with `;`, `|` or `||`) makes the registry unknown for the commands
 after it, and so does `npm config`, `pnpm config`, `yarn config` or
-`pip config`. Commands in a pipeline (`cd x | cat`) run in subshells, so
-their `cd` and `export` do not change the state seen by later commands. `cd -`
+`pip config`. A `cd` may fail, so it stays pending until `&&` shows it
+succeeded: a later command after `;`, a newline, `||` or `&` gets an unknown
+directory (except `cd .`, which cannot fail). Commands in a pipeline
+(`cd x | cat`), in a `( ... )` subshell, or in a list that ends with `&` run in
+a copy of the shell: their `cd`, `export` and `unset` do not change the state
+seen by later commands, but an install inside the subshell sees the subshell's
+own changes. `npm config set` and its relatives edit a file, so they make the
+registry unknown in every scope. A `{ ...; }` group runs in the same shell
+and is read as plain commands, except when piped or backgrounded. `cd -`
 goes to `$OLDPWD` (or to the previous directory the hook saw), and is unknown
 when neither is known; a `$`, glob, brace or `~user` anywhere in a `cd` target
 makes the directory unknown.
+
+These forms make the directory and registry unknown for everything after them,
+so names are not sent (installs inside them are still read): `if`, `for`,
+`while`, `until`, `case`, function definitions (`f() { ...; }`, `function f`),
+`eval`, `source` and `.`, `pushd` and `popd`, `export -n`, and `declare`,
+`typeset`, `readonly` or `local` with a value. `unset` removes the variable.
 
 Not read (the hook adds a note instead): requirements files (`-r`), editable
 installs (`-e`), paths, tarballs, URLs and git specs (for example a package
 installed from a CDN URL), GitHub shorthand (`user/repo`, also after an
 alias: `x@user/repo`), `npm install`
 without names (installs from `package.json`), commands under `sudo`, `env`,
-`xargs` or a nested shell, commands that use `$(...)` or backticks, and the text of heredoc bodies
+`xargs`, `exec` or a nested shell (`sh -c`, `bash -c`, `env -C dir`), commands that use `$(...)` or backticks, and the text of heredoc bodies
 (`cat <<'EOF'`; a body fed to a shell, or one the shell expands, that looks like
 an install adds a note). A heredoc that cannot be read leaves a note and no
 decisions. A dist-tag other than `latest` (`--tag legacy`, `npm_config_tag`)

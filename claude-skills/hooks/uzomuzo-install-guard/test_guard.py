@@ -647,6 +647,134 @@ class FifthReviewRegressionTest(unittest.TestCase):
             self.assertEqual(self.skipped("uv add internal", cwd=d, home=d)[0], [("internal", False)])
 
 
+class SixthReviewRegressionTest(unittest.TestCase):
+    """Findings from the sixth review: scopes the hook cannot model make the context unknown."""
+
+    PUBLIC = "https://registry.npmjs.org"
+    PRIVATE_ENV = {"npm_config_registry": "https://npm.corp.example"}
+
+    def skipped(self, command, env=None, cwd="/nonexistent", home="/nonexistent"):
+        e = guard.extract(command, env or {}, cwd, home)
+        return [(p.name, bool(p.skip)) for p in e.packages], e
+
+    def project(self, d, name="app", registry="https://npm.corp.example/"):
+        path = os.path.join(d, name)
+        os.mkdir(path)
+        with open(os.path.join(path, "package.json"), "w", encoding="utf-8") as fh:
+            fh.write("{}\n")
+        if registry:
+            with open(os.path.join(path, ".npmrc"), "w", encoding="utf-8") as fh:
+                fh.write(f"registry={registry}\n")
+        return path
+
+    def check(self, command, want, env=None, cwd="/nonexistent"):
+        with self.subTest(command=command):
+            self.assertEqual(self.skipped(command, env, cwd)[0], want)
+
+    def test_subshell_export_does_not_leak(self):
+        self.check(f"(export npm_config_registry={self.PUBLIC}); npm i internal", [("internal", True)], self.PRIVATE_ENV)
+        self.check(f"(export npm_config_registry={self.PUBLIC}) && npm i internal", [("internal", True)], self.PRIVATE_ENV)
+        # An install inside the subshell sees the subshell's own state.
+        self.check(f"(export npm_config_registry={self.PUBLIC}; npm i internal)", [("internal", False)], self.PRIVATE_ENV)
+        self.check(f"(export npm_config_registry={self.PUBLIC} && npm i internal); npm i other",
+                   [("internal", False), ("other", True)], self.PRIVATE_ENV)
+
+    def test_background_export_does_not_leak(self):
+        self.check(f"export npm_config_registry={self.PUBLIC} & wait; npm i internal", [("internal", True)], self.PRIVATE_ENV)
+        self.check(f"true && export npm_config_registry={self.PUBLIC} & npm i internal", [("internal", True)], self.PRIVATE_ENV)
+        self.check(f"export npm_config_registry={self.PUBLIC} &\nnpm i internal", [("internal", True)], self.PRIVATE_ENV)
+
+    def test_substitution_state_is_not_modeled(self):
+        got, e = self.skipped(f"echo $(export npm_config_registry={self.PUBLIC}); npm i internal", self.PRIVATE_ENV)
+        self.assertEqual(got, [])
+        self.assertTrue(e.notes)
+
+    def test_failed_cd_leaves_directory_unknown(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = self.project(d)
+            self.check("cd /missing-directory; npm i internal", [("internal", True)], cwd=app)
+            self.check("cd /missing-directory\nnpm i internal", [("internal", True)], cwd=app)
+            self.check("cd /missing-directory || npm i internal", [("internal", True)], cwd=app)
+            plain = self.project(d, "plain", registry="")
+            # Unknown even where the target exists: the hook never checks, so a name stays private.
+            self.check("cd ..; npm i internal", [("internal", True)], cwd=plain)
+            self.check("cd .; npm i internal", [("internal", False)], cwd=plain)
+            self.check("pushd /missing-directory; npm i internal", [("internal", True)], cwd=plain)
+            self.check("pushd /missing-directory && npm i internal", [("internal", True)], cwd=plain)
+            self.check("popd && npm i internal", [("internal", True)], cwd=plain)
+            self.check("command cd /missing-directory; npm i internal", [("internal", True)], cwd=plain)
+            self.check("(cd /missing-directory; npm i internal)", [("internal", True)], cwd=plain)
+
+    def test_cd_in_subshell_or_background_stays_in_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = self.project(d)
+            self.check("(cd /elsewhere); npm i internal", [("internal", True)], cwd=app)
+            self.check("(cd /elsewhere) && npm i internal", [("internal", True)], cwd=app)
+            self.check("cd /elsewhere & npm i internal", [("internal", True)], cwd=app)
+            self.check("cd /elsewhere && cd /else & npm i internal", [("internal", True)], cwd=app)
+            self.check("(cd app && npm i internal)", [("internal", True)], cwd=d)
+
+    def test_config_change_in_subshell_reaches_the_parent(self):
+        for command in ("(npm config set registry https://npm.corp.example/); npm i internal",
+                        "npm config set registry https://npm.corp.example/ | cat; npm i internal",
+                        "npm config set registry https://npm.corp.example/ & npm i internal"):
+            self.check(command, [("internal", True)])
+
+    def test_brace_group_runs_in_the_same_shell(self):
+        self.check(f"{{ export npm_config_registry={self.PUBLIC}; }}; npm i internal", [("internal", False)], self.PRIVATE_ENV)
+        self.check(f"{{ export npm_config_registry={self.PUBLIC}; }} | cat; npm i internal", [("internal", True)], self.PRIVATE_ENV)
+        self.check(f"{{ export npm_config_registry={self.PUBLIC}; }} & npm i internal", [("internal", True)], self.PRIVATE_ENV)
+        self.check(f"cat | {{ export npm_config_registry={self.PUBLIC}; }}; npm i internal", [("internal", True)], self.PRIVATE_ENV)
+        with tempfile.TemporaryDirectory() as d:
+            app = self.project(d)
+            self.check("{ cd app && npm i internal; }", [("internal", True)], cwd=d)
+
+    def test_unset_removes_the_variable(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = self.project(d)
+            self.check(f"export npm_config_registry={self.PUBLIC}; unset npm_config_registry; npm i internal",
+                       [("internal", True)], cwd=app)
+            self.check(f"export npm_config_registry={self.PUBLIC}; (unset npm_config_registry); npm i internal",
+                       [("internal", False)], cwd=app)
+
+    def test_export_forms_that_are_not_plain_exports(self):
+        self.check(f"export -n npm_config_registry={self.PUBLIC}; npm i internal", [("internal", True)], self.PRIVATE_ENV)
+        self.check(f"declare npm_config_registry={self.PUBLIC}; npm i internal", [("internal", True)], self.PRIVATE_ENV)
+        self.check(f"readonly npm_config_registry={self.PUBLIC}; npm i internal", [("internal", True)], self.PRIVATE_ENV)
+
+    def test_control_flow_makes_context_unknown(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.project(d)
+            cases = [
+                "if true; then cd app; fi; npm i internal",
+                "if cd app; then npm i internal; fi",
+                "for x in 1; do npm i internal; done",
+                "while true; do cd app; done; npm i internal",
+                "case $X in a) cd app;; esac; npm i internal",
+                "f() { cd app; }; f; npm i internal",
+                "function f { cd app; }; f; npm i internal",
+            ]
+            for command in cases:
+                self.check(command, [("internal", True)], cwd=d)
+        # Before the construct the state is still known.
+        self.check("npm i first; if true; then :; fi", [("first", False)])
+
+    def test_shell_state_commands_make_context_unknown(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.project(d)
+            for command in ("eval 'cd app'; npm i internal", "source env.sh; npm i internal", ". ./env.sh; npm i internal",
+                            "builtin source env.sh; npm i internal"):
+                self.check(command, [("internal", True)], cwd=d)
+
+    def test_nested_shells_and_exec_are_not_read(self):
+        for command in ("sh -c 'cd app && npm i internal'", "bash -c 'npm i internal'", "env -C app npm i internal",
+                        "exec npm i internal", "sudo npm i internal", "dash -c 'npm i internal'"):
+            with self.subTest(command=command):
+                got, e = self.skipped(command)
+                self.assertEqual(got, [])
+                self.assertTrue(any("not read" in n for n in e.notes), e.notes)
+
+
 class MainTest(unittest.TestCase):
     def run_hook(self, command: str, data: dict):
         with tempfile.TemporaryDirectory() as d:

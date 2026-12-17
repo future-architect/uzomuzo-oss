@@ -119,6 +119,7 @@ class Extraction:
 
     packages: list[Package] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    config_changed: bool = False  # a `config set` ran: it edits a file, so it reaches every shell scope
 
 
 @dataclass
@@ -199,7 +200,17 @@ def tokenize(command: str) -> list[tuple[str, list[str]]] | None:
         if tok and set(tok) <= set("\n"):
             segments.append((";", []))
             continue
-        if tok in (";", "&&", "||", "|", "&", "(", ")", ";;", "|&", ";&"):
+        if tok == "(":
+            # A marker entry: words hold the operator written before the parenthesis.
+            lead = segments[-1][0] if not segments[-1][1] and len(segments) > 1 else ""
+            segments.append(("(", [lead or ";"]))
+            segments.append((";", []))
+            continue
+        if tok == ")":
+            segments.append((")", []))
+            segments.append((";", []))
+            continue
+        if tok in (";", "&&", "||", "|", "&", ";;", "|&", ";&"):
             segments.append((tok, []))
             continue
         if tok and set(tok) <= set("<>&|;()\n"):
@@ -210,7 +221,8 @@ def tokenize(command: str) -> list[tuple[str, list[str]]] | None:
             skip_next = True
             continue
         segments[-1][1].append(tok.translate(_UNPROTECT))
-    return [(sep, words) for sep, words in segments if words]
+    # Parenthesis markers and a trailing `&` carry meaning without words.
+    return [(sep, words) for sep, words in segments if words or sep in ("(", ")", "&")]
 
 
 _PUNCT = ";&|<>()\n"
@@ -343,30 +355,135 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
         return result
     shell = Shell(cwd=cwd, env=dict(env), home=home, oldpwd=env.get("OLDPWD", ""))
     # A cd/export after `&&` ran for every later command joined by `&&`; once the
-    # chain continues with anything else, it may not have run. After `||` it may
-    # not have run for any later command.
+    # chain continues with anything else, it may not have run. A cd may also have
+    # failed, so it stays pending after `;` too. After `||` it may not have run
+    # for any later command.
     pending = False
+    stack: list[tuple[Shell, bool]] = []  # shells outside the open parentheses
     for k, (sep, seg) in enumerate(segments):
-        if pending and sep != "&&":
-            shell.cwd_known = False
-            shell.env_known = False
+        if sep == "(":
+            lead = seg[0]
+            if pending and lead != "&&":
+                _forget_context(shell)
+                pending = False
+            if k + 1 < len(segments) and segments[k + 1][0] == ")":
+                _forget_context(shell)  # `f() { ...; }` defines a function that may cd or export when called
+            stack.append((shell, pending))
+            shell = replace(shell, env=dict(shell.env))  # a subshell: nothing it changes reaches the outer shell
             pending = False
-        # Every command of a pipeline runs in a subshell: its cd and export never reach the commands after it.
-        piped = sep in ("|", "|&") or (k + 1 < len(segments) and segments[k + 1][0] in ("|", "|&"))
+            continue
+        if sep == ")":
+            if stack:
+                shell, pending = stack.pop()
+            else:
+                _forget_context(shell)  # a `case` pattern's closing parenthesis
+            continue
+        if not seg:
+            continue  # a trailing `&`
+        if pending and sep != "&&":
+            _forget_context(shell)
+            pending = False
+        seg = list(seg)
+        seg, group_end = _strip_compound(seg, sep, shell)
+        if not seg:
+            if group_end and (_next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&"):
+                _forget_context(shell)  # `{ ...; } | cat` and `{ ...; } &` run the group in a subshell
+            continue
+        # Commands in a pipeline or ending in `&` run in a subshell: their cd and export never reach the commands after.
+        isolated = sep in ("|", "|&") or _next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&"
+        before = (shell.cwd, shell.cwd_known)
         try:
-            _extract_simple(sep, seg, replace(shell, env=dict(shell.env)) if piped else shell, result)
+            _extract_simple(sep, seg, replace(shell, env=dict(shell.env)) if isolated else shell, result)
         except Exception as exc:  # one unreadable command must not hide the others
             result.notes.append(f"not checked: a command could not be read ({type(exc).__name__})")
-        if piped:
-            continue
-        changes = seg and (os.path.basename(seg[0]) in ("cd", "export")
-                           or all(_ENV_ASSIGN.match(w) for w in seg))
-        if changes and sep == "||":
-            shell.cwd_known = False
+        if result.config_changed:
+            for outer, _ in stack:
+                outer.env_known = False
             shell.env_known = False
-        elif changes and sep == "&&":
+        if isolated:
+            continue
+        words = seg[1:] if os.path.basename(seg[0]) in ("command", "builtin") and len(seg) > 1 else seg
+        head = os.path.basename(words[0])
+        is_cd = head == "cd"
+        changes = is_cd or head == "export" or all(_ENV_ASSIGN.match(w) for w in words)
+        if changes and sep == "||":
+            _forget_context(shell)
+        elif is_cd and (shell.cwd, shell.cwd_known) == before:
+            pass  # `cd .` and the like cannot fail
+        elif is_cd or (changes and sep == "&&"):
             pending = True
     return result
+
+
+def _forget_context(shell: Shell) -> None:
+    shell.cwd_known = False
+    shell.env_known = False
+
+
+_OPENS_COMPOUND = {"if", "elif", "while", "until", "then", "else", "do"}
+_HEADER_ONLY = {"for", "select", "case", "function", "in", "esac", "done", "fi"}
+
+
+def _strip_compound(seg: list[str], sep: str, shell: Shell) -> tuple[list[str], bool]:
+    """Drop shell keywords from the front of a command.
+
+    Commands in `if`, `for`, `while` and `case` bodies may run zero or many
+    times, so the first such keyword makes the directory and registry unknown
+    for the rest of the line. A `{ ...; }` group runs in the same shell and is
+    modeled as plain commands, unless it is piped.
+    """
+    group_end = False
+    while seg:
+        word = seg[0]
+        if word in _OPENS_COMPOUND:
+            _forget_context(shell)
+            seg = seg[1:]
+        elif word in _HEADER_ONLY:
+            _forget_context(shell)
+            return [], False
+        elif word == "!":
+            seg = seg[1:]
+        elif word == "{":
+            if sep in ("|", "|&"):
+                _forget_context(shell)
+            seg = seg[1:]
+        elif word == "}":
+            group_end = True
+            seg = seg[1:]
+        else:
+            break
+    return seg, group_end
+
+
+def _next_sep(segments: list[tuple[str, list[str]]], k: int) -> str:
+    return segments[k + 1][0] if k + 1 < len(segments) else ""
+
+
+def _list_end(segments: list[tuple[str, list[str]]], k: int) -> str:
+    """The operator that ends the and-or list holding command k: `;`, `&`, or "" at the end.
+
+    `|`, `&&` and `||` are skipped so `a && b &` puts both in the background. A parenthesized group
+    after a connector is skipped as a whole.
+    """
+    j = k + 1
+    while j < len(segments):
+        sep = segments[j][0]
+        if sep in ("&&", "||", "|", "|&"):
+            j += 1
+        elif sep == "(" and segments[j][1][0] in ("&&", "||", "|", "|&"):
+            depth = 0
+            while j < len(segments):
+                if segments[j][0] == "(":
+                    depth += 1
+                elif segments[j][0] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            j += 1
+        else:
+            return sep if sep != "(" else ";"
+    return ""
 
 
 def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) -> None:
@@ -382,22 +499,50 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
     if _changes_config(head, seg[1:]):
         # A configuration change in the same command line: later installs may use another registry.
         shell.env_known = False
+        result.config_changed = True
+        return
+    if head in ("command", "builtin") and len(seg) > 1 and os.path.basename(seg[1]) in _SHELL_STATE_HEADS:
+        _extract_simple(sep, seg[1:], shell, result)
         return
     if head == "cd":
         _change_dir(shell, seg[1:])
         return
+    if head in ("pushd", "popd"):
+        shell.cwd_known = False  # the directory stack is not modeled
+        shell.oldpwd = ""
+        return
     if head == "export":
+        options = [a for a in seg[1:] if a.startswith("-") and a != "--"]
+        if "-n" in options:
+            shell.env_known = False  # un-exports a variable
         for item in seg[1:]:
-            if "=" in item:
+            if "=" in item and not item.startswith("-"):
                 key, _, value = item.partition("=")
                 shell.env[key] = value
         return
-    if head in ("sudo", "env", "nohup", "time", "xargs", "exec", "command", "bash", "sh", "zsh"):
+    if head == "unset":
+        for name in seg[1:]:
+            shell.env.pop(name, None)
+        return
+    if head in ("declare", "typeset", "readonly", "local") and any("=" in a for a in seg[1:]):
+        shell.env_known = False  # a shell variable that may or may not be exported
+        return
+    if head in ("eval", "source", "."):
+        # The text they run can cd or export in this shell, and the hook does not read it.
+        shell.cwd_known = False
+        shell.env_known = False
+        if _looks_like_install(" ".join(seg)):
+            result.notes.append(f"not checked: install under `{head}` is not read")
+        return
+    if head in ("sudo", "env", "nohup", "time", "xargs", "exec", "command", "builtin", "bash", "sh", "zsh", "dash", "ksh"):
         if _looks_like_install(" ".join(seg)):
             result.notes.append(f"not checked: install under `{head}` is not read")
         return
     local = replace(shell, env=seg_env)
     _extract_segment(head, seg[1:], local, result, seg[0])
+
+
+_SHELL_STATE_HEADS = {"cd", "pushd", "popd", "export", "unset", "eval", "source", ".", "declare", "typeset", "readonly", "local"}
 
 
 def _changes_config(head: str, args: list[str]) -> bool:
