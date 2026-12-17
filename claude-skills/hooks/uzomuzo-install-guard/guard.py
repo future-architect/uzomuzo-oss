@@ -636,15 +636,18 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
         options = [a for a in seg[1:] if a.startswith("-") and a != "--"]
         if "-n" in options:
             shell.env_known = False  # un-exports a variable
+        # Bash's export sees its own prefix assignments: `X=v export X` exports v.
+        prefix = dict(assigned)
         for item in seg[1:]:
             if item.startswith("-"):
                 continue
             if "=" in item:
-                key, value = _split_assign(item, {**shell.local_vars, **shell.env})
+                key, value = _split_assign(item, {**shell.local_vars, **shell.env, **prefix})
             else:
                 key = item
-                value = shell.local_vars.get(key, shell.env.get(key, ""))
-                if key not in shell.local_vars and key not in shell.env:
+                known = {**shell.env, **shell.local_vars, **prefix}
+                value = known.get(key, "")
+                if key not in known:
                     shell.exported.add(key)  # exported with no value yet: a later assignment is exported
                     continue
             shell.exported.add(key)

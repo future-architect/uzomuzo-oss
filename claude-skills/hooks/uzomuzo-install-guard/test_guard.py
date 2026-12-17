@@ -837,6 +837,17 @@ class SeventhReviewRegressionTest(unittest.TestCase):
         got, _ = self.skipped("PIP_INDEX_URL=https://pypi.org/simple; pip install x", {"PIP_INDEX_URL": self.PRIV})
         self.assertEqual(got, [("x", False)])
 
+    def test_export_uses_its_own_prefix_assignment(self):
+        # Bash's export sees `X=v` written before it, so `X=v export X` exports v.
+        public = {"npm_config_registry": "https://registry.npmjs.org/"}
+        for form in (f"npm_config_registry={self.NPM_PRIV} export npm_config_registry; npm i internal",
+                     f"npm_config_registry={self.NPM_PRIV} export npm_config_registry && npm i internal"):
+            with self.subTest(command=form):
+                got, _ = self.skipped(form, public)
+                self.assertEqual(got, [("internal", True)])
+        got, _ = self.skipped(f"PIP_INDEX_URL={self.PRIV} export PIP_INDEX_URL; pip install internal")
+        self.assertEqual(got, [("internal", True)])
+
     def test_bare_assignment_in_subshell_and_unset(self):
         got, _ = self.skipped(f"(export PIP_INDEX_URL={self.PRIV}); pip install x")
         self.assertEqual(got, [("x", False)])
