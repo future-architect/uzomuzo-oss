@@ -632,6 +632,30 @@ dependencies are scanned only with `--show-transitive`. This measures version
 age, not the upload age of every distribution file. See
 [ADR-0031](adr/0031-young-release-marker.md).
 
+## Package age
+
+For npm and PyPI input, with or without a version, `--format json` includes
+`package_age` when the registry reports when the package was first published:
+
+```json
+"package_age": {"first_published": "2026-12-14T10:00:00Z", "days": 3, "version_count": 1, "source_repo": "", "new_package": true}
+```
+
+`first_published` is the earliest publish time of any version (npm, unpublished
+versions included) or the earliest file upload of any release (PyPI, which can
+be later than the true first publish when files were deleted). `days` counts
+whole days to the scan time. `version_count` is the number of installable npm
+versions or PyPI releases with at least one file. `source_repo` is the same
+repository as `repo_url`, or an empty string. `new_package` is true for the
+first 45 days after `first_published`. The field is absent when the registry
+lookup fails, the package is not found, or the time is in the future.
+
+Every package is new for its first 45 days, legitimate or not, so treat
+`new_package: true` as a reason to check who published the package, not as a
+finding. This field does not change a label, verdict, exit code, or `--fail-on`
+decision, and table, CSV and detailed output are unchanged. See
+[ADR-0041](adr/0041-package-age-marker.md).
+
 ## Verdict Mapping
 
 | Verdict | Lifecycle states | Action |

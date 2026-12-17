@@ -80,13 +80,16 @@ func TestEnrichReleaseHistory(t *testing.T) {
 	if paths["/@scope%2Fpkg"] != 1 {
 		t.Errorf("scoped package not fetched under its full name: %v", paths)
 	}
-	if len(paths) != 3 {
+	// The versionless PURL is fetched for its package history (ADR-0041); the
+	// missing one is asked and not found.
+	if paths["/unversioned"] != 1 || len(paths) != 4 {
 		t.Errorf("unexpected requests: %v", paths)
 	}
 }
 
 // TestEnrichReleaseHistory_Versionless pins that versionless npm PURLs are
-// fetched only when the batch requests them.
+// always fetched and get a package history (ADR-0041), while ReleaseHistory is
+// set for them only when the batch requests it.
 func TestEnrichReleaseHistory_Versionless(t *testing.T) {
 	t.Parallel()
 	const (
@@ -101,7 +104,7 @@ func TestEnrichReleaseHistory_Versionless(t *testing.T) {
 		wantPaths map[string]int
 	}{
 		{"flag on", true, map[string]int{"/left-pad": 1, "/@scope%2Fpkg": 1}},
-		{"flag off", false, map[string]int{}},
+		{"flag off", false, map[string]int{"/left-pad": 1, "/@scope%2Fpkg": 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -137,11 +140,49 @@ func TestEnrichReleaseHistory_Versionless(t *testing.T) {
 				} else if h == nil || h.Registry != domain.RegistryNpm || len(h.PublishedAt) != 2 {
 					t.Errorf("%s: ReleaseHistory = %+v, want npm history with two publish times", purl, h)
 				}
+				ph := a.PackageHistory
+				if purl == pypi {
+					if ph != nil {
+						t.Errorf("%s: PackageHistory = %+v, want nil", purl, ph)
+					}
+					continue
+				}
+				want := domain.PackageHistory{Registry: domain.RegistryNpm, FirstPublished: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), VersionCount: 0}
+				if ph == nil || *ph != want {
+					t.Errorf("%s: PackageHistory = %+v, want %+v", purl, ph, want)
+				}
 			}
 			mu.Lock()
 			defer mu.Unlock()
 			if !maps.Equal(paths, tc.wantPaths) {
 				t.Errorf("requests = %v, want %v", paths, tc.wantPaths)
+			}
+		})
+	}
+}
+
+// TestEnrichReleaseHistory_FetchFailureLeavesPackageHistoryNil pins that a
+// failed or missing packument records no package history, so the package-age
+// marker is absent rather than zero.
+func TestEnrichReleaseHistory_FetchFailureLeavesPackageHistoryNil(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusInternalServerError, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+			}))
+			t.Cleanup(srv.Close)
+			nc := npmjs.NewClient()
+			nc.SetBaseURL(srv.URL)
+			s := &IntegrationService{npmClient: nc}
+			a := analysisFor("pkg:npm/argent-cloud", "npm")
+			s.enrichReleaseHistory(t.Context(), map[string]*domain.Analysis{"a": a}, false)
+			if a.PackageHistory != nil || a.ReleaseHistory != nil {
+				t.Errorf("PackageHistory = %+v, ReleaseHistory = %+v, want both nil", a.PackageHistory, a.ReleaseHistory)
+			}
+			if got := a.EvaluatePackageAge(time.Now()); got != nil {
+				t.Errorf("EvaluatePackageAge = %+v, want nil", got)
 			}
 		})
 	}
@@ -184,6 +225,14 @@ func TestAnalyzeFromPURLs_PopulatesReleaseHistory(t *testing.T) {
 	}
 	if a := analyses[versionless]; a == nil || a.ReleaseHistory != nil {
 		t.Fatalf("expected an analysis without release history for %s", versionless)
+	}
+	// The versionless input still gets its package age through the production
+	// path (ADR-0041): first publish 2020-01-01, one installable version.
+	wantHistory := domain.PackageHistory{Registry: domain.RegistryNpm, FirstPublished: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), VersionCount: 1}
+	for _, k := range []string{p, versionless} {
+		if ph := analyses[k].PackageHistory; ph == nil || *ph != wantHistory {
+			t.Errorf("%s: PackageHistory = %+v, want %+v", k, ph, wantHistory)
+		}
 	}
 	a := analyses[p]
 	if a == nil {

@@ -556,6 +556,7 @@ type enrichedJSONEntry struct {
 	MaliciousCheck      string                `json:"malicious_check,omitempty"`
 	DormantRelease      *dormantJSON          `json:"dormant_release,omitempty"`
 	ReleaseAge          *releaseAgeJSON       `json:"release_age,omitempty"`
+	PackageAge          *packageAgeJSON       `json:"package_age,omitempty"`
 	MaintainerDomain    *maintainerDomainJSON `json:"maintainer_domain,omitempty"`
 	BuildIntegrity      string                `json:"build_integrity,omitempty"`
 	BuildIntegrityScore *float64              `json:"build_integrity_score,omitempty"`
@@ -648,6 +649,14 @@ type releaseAgeJSON struct {
 	Source      string    `json:"source,omitempty"`
 	WindowDays  int       `json:"window_days"`
 	Until       time.Time `json:"until,omitzero"`
+}
+
+type packageAgeJSON struct {
+	FirstPublished time.Time `json:"first_published"`
+	Days           int       `json:"days"`
+	VersionCount   int       `json:"version_count"`
+	SourceRepo     string    `json:"source_repo"`
+	NewPackage     bool      `json:"new_package"`
 }
 
 type maintainerDomainJSON struct {
@@ -827,6 +836,9 @@ func newEnrichedJSONEntry(e *domainaudit.AuditEntry) enrichedJSONEntry {
 	if a.ReleaseAge != nil {
 		r := a.ReleaseAge
 		je.ReleaseAge = &releaseAgeJSON{Status: string(r.Status), PublishedAt: r.PublishedAt, Source: string(r.Source), WindowDays: r.WindowDays, Until: r.Until}
+	}
+	if p := a.PackageAge; p != nil {
+		je.PackageAge = &packageAgeJSON{FirstPublished: p.FirstPublished, Days: p.Days, VersionCount: p.VersionCount, SourceRepo: p.SourceRepo, NewPackage: p.NewPackage}
 	}
 	if a.MaintainerDomain != nil {
 		m := &maintainerDomainJSON{VersionPublisher: a.MaintainerDomain.AnalysedVersionPublisher, Flagged: []maintainerDomainFindingJSON{}, UncheckedFindings: []maintainerDomainUncheckedJSON{}}

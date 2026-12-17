@@ -17,11 +17,15 @@ import (
 // lifecycle assessor reads it against the analysed version to detect a release
 // burst after a long silence (ADR-0026). It also carries the current maintainers
 // and the first appearance of each address for --maintainer-domain (ADR-0030).
+// The same packument gives Analysis.PackageHistory for the package-age marker
+// (ADR-0041), so npm PURLs without a selected version are always fetched.
 // No-op when the npm client is unwired.
 //
-// Best-effort: a fetch failure leaves ReleaseHistory nil, which the assessor
-// reads as "not asked". Each distinct package name is fetched once.
-// includeVersionless includes npm PURLs without a selected version in this batch.
+// Best-effort: a fetch failure leaves ReleaseHistory and PackageHistory nil,
+// which the readers take as "not asked". Each distinct package name is fetched
+// once. ReleaseHistory is set for a versionless PURL only when
+// includeVersionless is true, so the version-level readers see what they saw
+// before package age existed.
 //
 // Unlike collectPackageJobs, scoped names are kept: npm namespaces are part of
 // the package name ("@solana/web3.js"), not a different package.
@@ -33,15 +37,16 @@ func (s *IntegrationService) enrichReleaseHistory(ctx context.Context, analyses 
 	}
 	jobs := map[packageJobKey]*packageJob[*domain.ReleaseHistory]{}
 	parser := purl.NewParser()
+	versionless := map[*domain.Analysis]bool{}
 	for _, a := range analyses {
 		if a == nil || a.Package == nil {
 			continue
 		}
 		parsed, err := parser.Parse(a.Package.PURL)
-		// Only the maintainer domain check needs a packument without a selected version.
-		if err != nil || parsed.Ecosystem() != "npm" || (parsed.Version() == "" && !includeVersionless) {
+		if err != nil || parsed.Ecosystem() != "npm" {
 			continue
 		}
+		versionless[a] = parsed.Version() == ""
 		name := strings.TrimSpace(parsed.Name())
 		if name == "" {
 			continue
@@ -57,6 +62,12 @@ func (s *IntegrationService) enrichReleaseHistory(ctx context.Context, analyses 
 	}
 	runPackageJobs(ctx, "release_history", jobs, func(a *domain.Analysis, h *domain.ReleaseHistory) {
 		if h == nil {
+			return
+		}
+		a.ObservePackageHistory(domain.NpmPackageHistory(h.PublishedAt, h.Installable))
+		// Only the maintainer domain check reads a versionless packument's
+		// version-level history.
+		if versionless[a] && !includeVersionless {
 			return
 		}
 		// Each analysis owns its maps: the history is returned to library
