@@ -316,8 +316,13 @@ func (c *Client) GetDeprecation(ctx context.Context, namespace, name, version st
 			info.Unpublished = true
 		}
 	}
-	vmap, _ := doc["versions"].(map[string]any)
-	info.PackageUnpublished = WhollyUnpublished(info.Unpublished, len(vmap))
+	vraw, hasVersions := doc["versions"]
+	vmap, versionsIsObject := vraw.(map[string]any)
+	// A "versions" value of the wrong type is malformed data, not evidence
+	// that every version was unpublished.
+	if !hasVersions || vraw == nil || versionsIsObject {
+		info.PackageUnpublished = WhollyUnpublished(info.Unpublished, len(vmap))
+	}
 	// Check for deprecated on the version
 	if vmap != nil {
 		if v, ok := vmap[version].(map[string]any); ok {

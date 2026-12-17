@@ -45,3 +45,27 @@ func TestPackageUnpublished(t *testing.T) {
 		})
 	}
 }
+
+// TestPackageUnpublishedRejectsMalformedVersions pins that a "versions" value
+// that is not an object does not count as "every version unpublished".
+func TestPackageUnpublishedRejectsMalformedVersions(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		`{"name":"demo","time":{"unpublished":{}},"versions":[]}`,
+		`{"name":"demo","time":{"unpublished":{}},"versions":"x"}`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		c := NewClient()
+		c.SetBaseURL(srv.URL)
+		info, found, err := c.GetDeprecation(t.Context(), "", "demo", "1.0.0")
+		srv.Close()
+		if err != nil || !found || info == nil {
+			t.Fatalf("GetDeprecation(%s): %v, found=%v", body, err, found)
+		}
+		if info.PackageUnpublished {
+			t.Errorf("GetDeprecation(%s): PackageUnpublished = true, want false", body)
+		}
+	}
+}
