@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -925,50 +929,47 @@ class SeventhReviewRegressionTest(unittest.TestCase):
                     got, _ = self.skipped(command, env, d, d)
                     self.assertEqual(got, [("internal", want)])
 
-    def test_pip_pins_with_ambiguous_spelling_are_not_exact(self):
+    def test_every_pip_pin_is_exact(self):
         cases = [
-            ("example==1.0", "range"), ("example==1.2", "range"), ("example==2.31", "range"),
-            ("example==1.0.0", "exact"), ("example==2.31.0", "exact"), ("example==1.2.3.0", "exact"),
-            ("example==1.2.3", "exact"), ("example==1.0.3", "exact"), ("example==1.2.3.4", "exact"),
-            ("example==1.2.3rc1", "exact"), ("example==v1.2.3", "exact"), ("example===1.0", "exact"),
+            ("example==1.0", "1.0"), ("example==1.2", "1.2"), ("example==2.31", "2.31"),
+            ("example==1.0.0", "1.0.0"), ("example==2.31.0", "2.31.0"), ("example==1.2.3.0", "1.2.3.0"),
+            ("example==1.2.3", "1.2.3"), ("example==1.2.3rc1", "1.2.3rc1"), ("example==v1.2.3", "1.2.3"),
+            ("example===1.0", "1.0"),
         ]
-        for spec, kind in cases:
+        for spec, version in cases:
             for command in (f"pip install '{spec}'", f"uv add '{spec}'"):
                 with self.subTest(command=command):
                     got, _ = pkgs(command)
-                    self.assertEqual([k for _, _, k, _ in got], [kind])
-        self.assertEqual(pkgs("pip install 'example===1.0'")[0], [("pypi", "example", "exact", "1.0")])
+                    self.assertEqual(got, [("pypi", "example", "exact", version)])
 
-    def test_unresolved_pip_pin_asks(self):
-        pkg = guard.parse_pip_spec("example==1.0")
-        first = {"purl": "pkg:pypi/example", "stable_version": "2.0.1", "package_age": {"new_package": False}}
-        finding = guard.decide(pkg, first, None, "", "")
-        self.assertEqual(finding.decision, guard.ASK)
-        self.assertIn("not resolved", finding.reason)
+
+def run_hook(command: str, data: dict):
+    """Run guard.py as Claude Code does, with a fake uzomuzo that answers from data."""
+    with tempfile.TemporaryDirectory() as d:
+        fake = os.path.join(d, "uzomuzo")
+        with open(fake, "w", encoding="utf-8") as fh:
+            fh.write(FAKE_UZOMUZO)
+        os.chmod(fake, 0o755)
+        data_path = os.path.join(d, "data.json")
+        with open(data_path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        calls = os.path.join(d, "calls.jsonl")
+        log = os.path.join(d, "log.jsonl")
+        env = dict(os.environ, UZOMUZO_BIN=fake, FAKE_SCAN_DATA=data_path, FAKE_SCAN_CALLS=calls,
+                   UZOMUZO_INSTALL_GUARD_LOG=log, HOME=d)
+        for key in list(env):
+            if key.lower().startswith(("npm_config_", "pip_", "uv_")) or key in ("VIRTUAL_ENV", "XDG_CONFIG_HOME"):
+                env.pop(key)
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "s1", "cwd": d}
+        proc = subprocess.run([sys.executable, os.path.join(HERE, "guard.py")], input=json.dumps(payload),
+                              capture_output=True, text=True, env=env, check=True)
+        out = json.loads(proc.stdout) if proc.stdout.strip() else None
+        return out, read_jsonl(calls), read_jsonl(log)
 
 
 class MainTest(unittest.TestCase):
     def run_hook(self, command: str, data: dict):
-        with tempfile.TemporaryDirectory() as d:
-            fake = os.path.join(d, "uzomuzo")
-            with open(fake, "w", encoding="utf-8") as fh:
-                fh.write(FAKE_UZOMUZO)
-            os.chmod(fake, 0o755)
-            data_path = os.path.join(d, "data.json")
-            with open(data_path, "w", encoding="utf-8") as fh:
-                json.dump(data, fh)
-            calls = os.path.join(d, "calls.jsonl")
-            log = os.path.join(d, "log.jsonl")
-            env = dict(os.environ, UZOMUZO_BIN=fake, FAKE_SCAN_DATA=data_path, FAKE_SCAN_CALLS=calls,
-                       UZOMUZO_INSTALL_GUARD_LOG=log, HOME=d)
-            for key in list(env):
-                if key.lower().startswith(("npm_config_", "pip_", "uv_")) or key in ("VIRTUAL_ENV", "XDG_CONFIG_HOME"):
-                    env.pop(key)
-            payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "s1", "cwd": d}
-            proc = subprocess.run([sys.executable, os.path.join(HERE, "guard.py")], input=json.dumps(payload),
-                                  capture_output=True, text=True, env=env, check=True)
-            out = json.loads(proc.stdout) if proc.stdout.strip() else None
-            return out, read_jsonl(calls), read_jsonl(log)
+        return run_hook(command, data)
 
     def test_deny_on_package_wide_record(self):
         out, scans, rows = self.run_hook("npm install lodahs", {"pkg:npm/lodahs": {"malicious": MAL_PKG, "stable_version": "0.0.1-security"}})
@@ -1048,6 +1049,249 @@ class MainTest(unittest.TestCase):
         self.assertIsNone(out)
         self.assertEqual(scans, [])
         self.assertEqual(rows, [])
+
+
+class MaintainerReviewRegressionTest(unittest.TestCase):
+    """Findings from the maintainer review."""
+
+    NPM_PRIV = "https://npm.corp.example/"
+
+    def private_project(self, d):
+        with open(os.path.join(d, "package.json"), "w", encoding="utf-8") as fh:
+            fh.write("{}\n")
+        with open(os.path.join(d, ".npmrc"), "w", encoding="utf-8") as fh:
+            fh.write(f"registry={self.NPM_PRIV}\n")
+
+    def test_pip_flags_are_not_read_as_abbreviations(self):
+        for command in ("pip install --upgrade example", "pip install --pre example", "pip install -U example",
+                        "python -m pip install --upgrade example", "python3.12 -m pip install --pre example",
+                        "pip install --user --force-reinstall --no-deps --quiet example",
+                        "pip install --upg example", "pip install --root-user-action ignore example"):
+            with self.subTest(command=command):
+                got, _ = pkgs(command)
+                self.assertEqual(got, [("pypi", "example", "none", "")])
+        # An abbreviation that is not itself an option name still counts (`--index` = `--index-url`).
+        got, e = pkgs("pip install --index https://pypi.corp.example/simple example")
+        self.assertEqual((got, skipped_names(e)), ([], ["example"]))
+
+    def test_pnpm_workspace_root_takes_no_value(self):
+        for command in ("pnpm add -w example", "pnpm add -Dw example", "pnpm -w add example",
+                        "pnpm add --workspace-root example", "pnpm add --workspace example"):
+            with self.subTest(command=command):
+                got, _ = pkgs(command)
+                self.assertEqual(got, [("npm", "example", "none", "")])
+        got, e = pkgs("pnpm -w config delete registry; pnpm add example")
+        self.assertEqual((got, skipped_names(e)), ([], ["example"]))
+
+    def test_wrappers_and_other_managers(self):
+        read = ["timeout 60 npm i example", "timeout -k 5 1m pip install example", "nice -n 10 npm i example",
+                "nice npm i example", "nohup npm i example", "time npm i example", "time -p pip3.12 install example",
+                "pnpm install example", "pnpm i example", "pnpm --reporter silent install example",
+                "yarn global add example", "pip3.12 install example"]
+        for command in read:
+            with self.subTest(command=command):
+                got, _ = pkgs(command)
+                self.assertEqual([n for _, n, _, _ in got], ["example"])
+        noted = ["doas npm i example", "corepack pnpm add example", "bun add example", "bunx example",
+                 "pipx install example", "pipx run example", "poetry add example", "uvx example",
+                 "uv tool install example", "timeout --bogus npm i example", "npm exec example",
+                 "pnpm dlx example", "yarn dlx example"]
+        for command in noted:
+            with self.subTest(command=command):
+                got, e = pkgs(command)
+                self.assertEqual(got, [])
+                self.assertTrue(any("not read" in n for n in e.notes), e.notes)
+        got, e = pkgs("pnpm install")
+        self.assertTrue(any("installs from the manifest" in n for n in e.notes), e.notes)
+        # A wrapped `cd` or `export` is not modeled, so the directory and registry become unknown.
+        got, e = pkgs("time cd /opt/x; npm i example")
+        self.assertEqual((got, skipped_names(e)), ([], ["example"]))
+        got, e = pkgs("pip3.12 config set global.index-url https://pypi.corp.example/simple; pip install example")
+        self.assertEqual((got, skipped_names(e)), ([], ["example"]))
+
+    def test_assignment_prefix_does_not_hide_state_change(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as public:
+            self.private_project(d)
+            missing = os.path.join(public, "missing")
+            for command in (f"FOO=1 cd {missing}; npm i internal",
+                            f"FOO=1 cd {missing} || true; npm i internal",
+                            "false && FOO=1 export npm_config_registry=https://registry.npmjs.org/; npm i internal",
+                            "FOO=1 pushd /opt; npm i internal", "FOO=1 source env.sh; npm i internal",
+                            "FOO=1 eval 'cd /opt'; npm i internal"):
+                with self.subTest(command=command):
+                    e = guard.extract(command, {}, d, public)
+                    self.assertEqual([(p.name, bool(p.skip)) for p in e.packages], [("internal", True)])
+            # A successful chain still applies the cd.
+            e = guard.extract(f"FOO=1 cd {public} && npm i example", {}, d, public)
+            self.assertEqual([(p.name, bool(p.skip)) for p in e.packages], [("example", False)])
+
+    def test_new_package_asks_even_when_another_check_is_incomplete(self):
+        p = guard.Package("npm", "example", "1.0.0", "exact", "1.0.0")
+        age = {"new_package": True, "first_published": "2026-12-14", "days": 3}
+        for extra in ({"error": "lookup failed"}, {"malicious_check": "unknown"}):
+            with self.subTest(extra=extra):
+                f = guard.decide(p, {"package_age": age, **extra}, None, "", "")
+                self.assertEqual(f.decision, guard.ASK)
+                self.assertIn("first published", f.reason)
+                self.assertTrue(f.note)  # what was not checked is still said
+        # Without the new-package fact, an incomplete check still only adds a note.
+        q = guard.Package("npm", "example", "^1", "range")
+        self.assertEqual(guard.decide(q, {"error": "lookup failed"}, None, "", "").decision, guard.NONE)
+
+    def test_pip_pin_scans_every_zero_padded_spelling(self):
+        old = {"package_age": {"new_package": False, "days": 900}}
+        cases = [
+            ("pip install example==1.2.0", {"pkg:pypi/example@1.2": {"malicious": MAL_VER}},
+             ["pkg:pypi/example@1.2.0", "pkg:pypi/example@1.2"], "deny"),
+            ("pip install example==5.1", {"pkg:pypi/example@5.1.0": {"malicious": MAL_VER}},
+             ["pkg:pypi/example@5.1", "pkg:pypi/example@5.1.0"], "deny"),
+            ("uv add example==1.0", {"pkg:pypi/example@1": {"malicious": MAL_VER}},
+             ["pkg:pypi/example@1.0", "pkg:pypi/example@1", "pkg:pypi/example@1.0.0"], "deny"),
+            ("pip install example==2.31.0", {"pkg:pypi/example@2.31.0": old},
+             ["pkg:pypi/example@2.31.0", "pkg:pypi/example@2.31"], None),
+            ("pip install example===1.0", {"pkg:pypi/example@1.0": old}, ["pkg:pypi/example@1.0"], None),
+        ]
+        for command, data, want_scan, want in cases:
+            with self.subTest(command=command):
+                out, scans, rows = run_hook(command, data)
+                self.assertEqual(scans, [["scan", "--format", "json", *want_scan]])
+                self.assertEqual(rows[0]["scanned"], want_scan)
+                decision = (out or {}).get("hookSpecificOutput", {}).get("permissionDecision")
+                self.assertEqual(decision, want)
+
+    def test_unknown_malicious_check_on_another_spelling_is_reported(self):
+        out, _, _ = run_hook("pip install example==1.2.0", {
+            "pkg:pypi/example@1.2.0": {"package_age": {"new_package": False, "days": 900}},
+            "pkg:pypi/example@1.2": {"malicious_check": "unknown"}})
+        self.assertIn("malicious-package records could not be checked", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_unwritable_version_does_not_hide_other_decisions(self):
+        out, scans, _ = run_hook("pip install lodahs 'x===\udc80'", {"pkg:pypi/lodahs": {"malicious": MAL_PKG}})
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("cannot be written as a PURL", out["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(scans, [["scan", "--format", "json", "pkg:pypi/lodahs"]])
+        out, scans, _ = run_hook("npm i chalk", {"pkg:npm/chalk": {"stable_version": "\udc80"}})
+        self.assertEqual(len(scans), 1)  # an unwritable current release is not scanned
+
+    def test_log_failure_keeps_the_decision(self):
+        out, _, rows = run_hook("echo '\udc80'; pip install example==1.0.3",
+                                {"pkg:pypi/example@1.0.3": {"malicious": MAL_VER}})
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual([r["decision"] for r in rows], ["deny"])
+        with tempfile.TemporaryDirectory() as d:
+            finding = guard.Finding(guard.Package("npm", "x", "", "none"), facts={"bad": {1}})  # not JSON
+            with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                guard.write_log(os.path.join(d, "l.jsonl"), {}, "npm i x", guard.Extraction(), [finding], None)
+            self.assertIn("cannot write log", err.getvalue())
+            self.assertFalse(os.path.exists(os.path.join(d, "l.jsonl")))
+
+    def test_masking_runs_on_the_cut_command(self):
+        masked = guard._redact("x" * 100000 + " NPM_TOKEN=FAKE")
+        self.assertEqual(len(masked), guard.COMMAND_LOG_LIMIT)
+        self.assertNotIn("FAKE", guard._redact("NPM_TOKEN=FAKE " + "x" * 100000))
+
+    def test_more_secrets_are_masked(self):
+        cases = [
+            ('curl -H "Authorization: Bearer FAKE.TOKEN" https://x; npm i example', "FAKE.TOKEN"),
+            ("curl -H 'Authorization: Basic RkFLRQ==' https://x", "RkFLRQ"),
+            ("MY_API_KEY=FAKE npm i example", "FAKE"), ("DB_PASS='two words' pip install example", "words"),
+            ("AWS_CREDENTIALS=FAKE pip install example", "FAKE"), ("export GH_AUTH_X=FAKE; npm i x", "FAKE"),
+            ("tool --api-key FAKE && npm i example", "FAKE"), ("tool --apikey=FAKE && npm i example", "FAKE"),
+            ("tool --token FAKE && npm i example", "FAKE"), ("tool --password=FAKE && npm i example", "FAKE"),
+            ("PASS=FAKE npm i example", "FAKE"), ("KEY=FAKE npm i example", "FAKE"),
+            ("CREDENTIALS=FAKE npm i example", "FAKE"), ("PASSPHRASE=FAKE npm i example", "FAKE"),
+            ("pip install -i https://user:FAKEPASSWORD" + "x" * 600 + "@pypi.corp.example/simple example", "FAKEPASS"),
+        ]
+        for command, secret in cases:
+            with self.subTest(command=command):
+                masked = guard._redact(command)
+                self.assertNotIn(secret, masked)
+                self.assertIn("***", masked)
+        # Words that only contain `key` or `pass` are package names, not secrets.
+        for command in ("pip install keyring passlib", "pip install keyring==1.0 passlib==1.7.4"):
+            self.assertEqual(guard._redact(command), command)
+
+
+class RandomInputTest(unittest.TestCase):
+    """Random commands and scanner answers: the hook never raises, never allows, and prints JSON or nothing."""
+
+    TOKENS = [
+        "npm", "i", "install", "add", "pnpm", "yarn", "npx", "pip", "pip3", "pip3.12", "python3", "-m", "uv",
+        "bun", "pipx", "poetry", "corepack", "sudo", "env", "timeout", "10", "nice", "nohup", "time", "cd", "..",
+        "/tmp", "-", "export", "unset", "pushd", "eval", "source", "config", "set", "global", "tool",
+        "lodash", "lodash@4.17.21", "@scope/pkg@^1", "requests==2.31.0", "example==1.0", "x===1.0", "numpy>=2",
+        "a[b]==1.2.0", "git+https://example.com/x.git", "./dir", "-D", "-w", "-Dw", "-U", "--pre", "--upgrade",
+        "--registry", "--registry=https://npm.corp.example", "-i", "https://pypi.org/simple", "--index",
+        "--tag", "beta", "-r", "req.txt", "-e", ".", "--", ";", "&&", "||", "|", "&", "(", ")", "{", "}", "$(",
+        "`", "<<EOF", "<<'EOF'", "EOF", "\n", "'", '"', "\\", "#", ">", "2>&1", "<", "FOO=1",
+        "npm_config_registry=https://npm.corp.example", "PIP_INDEX_URL=$X", "HOME=/x", "HOME=rel", "CDPATH=/a",
+        "TOKEN=secret", "Bearer", "if", "then", "fi", "for", "do", "done", "case", "esac", "function", "f()",
+        "é", "имя", "\u4e00\u4e01", "\udc80", "\ud800x", "\x00", "\t", "=", "@", "%", "*", "~", "~user",
+    ]
+    FIELD_VALUES = [None, "", "x", 0, 1, True, [], {}, [1, "a"], {"scope": "package"}, MAL_PKG, MAL_VER,
+                    {"advisory_id": None}, {"new_package": True}, {"new_package": True, "days": "x"},
+                    {"status": "not_found"}, {"status": 3}, "1.0.0", "\udc80"]
+    FIELDS = ["malicious", "malicious_check", "existence", "package_age", "stable_version", "error", "verdict"]
+
+    def fake_run(self, rng):
+        def run(argv, **kwargs):
+            self.scans += 1
+            roll = rng.random()
+            if roll < 0.05:
+                raise subprocess.TimeoutExpired(argv, 1)
+            if roll < 0.08:
+                raise OSError("no binary")
+            if roll < 0.15:
+                stdout = rng.choice(["", "null", "{", "[]", '{"packages": 3}', '{"packages": [1, null]}', "\udc80"])
+            else:
+                entries = []
+                for p in argv[3:]:
+                    if rng.random() < 0.8:
+                        entry = {k: rng.choice(self.FIELD_VALUES) for k in rng.sample(self.FIELDS, rng.randint(0, 4))}
+                        entry["purl"] = p if rng.random() < 0.9 else rng.choice([None, 3, p.upper()])
+                        entries.append(entry)
+                stdout = json.dumps({"packages": entries})
+            return subprocess.CompletedProcess(argv, rng.choice([0, 1]), stdout=stdout, stderr="")
+        return run
+
+    SKELETONS = ["npm i", "npm install -D", "pnpm add", "yarn add", "npx", "pip install", "pip3 install -U",
+                 "python3 -m pip install", "uv add", "uv pip install", "timeout 5 npm i", "nice pip install"]
+    SPECS = ["lodash", "chalk@5.6.1", "@scope/pkg@1.0.0", "requests==2.31.0", "example==1.2.0", "x===1.0",
+             "x===\udc80", "numpy>=2", "pkg\udc80", "a" * 300]
+
+    def command(self, rng):
+        words = []
+        for _ in range(rng.randint(1, 10)):
+            roll = rng.random()
+            if roll < 0.03:
+                words.append(rng.choice("ab$'\"") * rng.randint(500, 3000))  # a very long token
+            elif roll < 0.35:
+                words.append(rng.choice(self.SKELETONS) + " " + rng.choice(self.SPECS))
+            else:
+                words.append(rng.choice(self.TOKENS))
+        # The separator is picked per gap, so tokens also fuse (`lodash\udc80`, `x;npm`).
+        return "".join(w + rng.choice([" ", " ", " ", " ", "", "\n", "; "]) for w in words)
+
+    def test_random_commands(self):
+        self.scans = 0
+        rng = random.Random(677)
+        with tempfile.TemporaryDirectory() as d:
+            env = {"HOME": d, "UZOMUZO_BIN": "uzomuzo", "UZOMUZO_INSTALL_GUARD_LOG": os.path.join(d, "log.jsonl")}
+            fake = types.SimpleNamespace(run=self.fake_run(rng), TimeoutExpired=subprocess.TimeoutExpired)
+            with mock.patch.dict(os.environ, {"HOME": d}), mock.patch.object(guard, "subprocess", fake):
+                for i in range(3000):
+                    command = self.command(rng)
+                    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": d, "session_id": "s"}
+                    try:
+                        out = guard.run(payload, env)
+                    except Exception as exc:  # report the input that broke it
+                        self.fail(f"iteration {i}: {type(exc).__name__}: {exc} for {command!r}")
+                    if out is None:
+                        continue
+                    self.assertEqual(json.loads(json.dumps(out)), out)
+                    decision = out["hookSpecificOutput"].get("permissionDecision")
+                    self.assertIn(decision, (None, guard.DENY, guard.ASK), command)
+        self.assertGreater(self.scans, 1000)  # most iterations reached the scanner
 
 
 if __name__ == "__main__":

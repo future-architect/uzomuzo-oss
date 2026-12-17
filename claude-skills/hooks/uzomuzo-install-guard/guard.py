@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import configparser
 import datetime
+import itertools
 import json
 import os
 import re
@@ -48,9 +49,16 @@ _REDIRECT = re.compile(r"^\d*(?:[<>]|>>|>&|<&|&>|&>>)")
 _URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
 # A value is masked whole, including quoted parts with spaces (`X_PASSWORD='two words'`).
 _QUOTED_PART = r"'[^']*(?:'|$)|\"(?:\\.|[^\"\\])*(?:\"|$)"
+_SECRET_VALUE = rf"(?:{_QUOTED_PART}|\\.|[^\s'\"=:])(?:{_QUOTED_PART}|\\.|[^\s'\"])*"
 _SECRET_ARG = re.compile(
-    r"(?i)([^\s=]*(?:auth|password|token|secret|otp)[^\s=]*?(?:\s*[=:]\s*|\s+))"
-    rf"(?:{_QUOTED_PART}|\\.|[^\s'\"=:])(?:{_QUOTED_PART}|\\.|[^\s'\"])*")
+    r"(?i)(?<![^\s;&|(])([^\s=]*(?:auth|password|token|secret|otp|api-?key)[^\s=]*?(?:\s*[=:]\s*|\s+))"
+    + _SECRET_VALUE)
+# Variable names are matched only in `NAME=value` form: `key` and `pass` are too common in plain words.
+_SECRET_ENV = re.compile(
+    r"(?i)(?<![^\s;&|(])((?=[A-Za-z_])[A-Za-z0-9_]*(?:key|token|secret|password|pass|auth|credential)[A-Za-z0-9_]*\+?=)"
+    + _SECRET_VALUE)
+_URL_TAIL = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]*$")
+_SECRET_SCHEME = re.compile(r"(?i)\b(Bearer|Basic)(\s+)[^\s'\"]+")
 
 # Per-manager options that take a separate value. Anything else starting with
 # "-" is a flag. Separate tables because the same letter means different
@@ -65,9 +73,9 @@ _NPM_INSTALL_SUBCOMMANDS = {"install", "i", "add", "in", "isntall", "ins", "inst
 # Subcommands the hook acts on, per manager. Used to tell an unknown global
 # option's value (`npm --fetch-retries 2 i x`) from the subcommand.
 _KNOWN_SUBCOMMANDS = {
-    "npm": _NPM_INSTALL_SUBCOMMANDS | {"config", "c", "set"},
-    "pnpm": {"add", "config", "set"},
-    "yarn": {"add", "config"},
+    "npm": _NPM_INSTALL_SUBCOMMANDS | {"exec", "x", "config", "c", "set"},
+    "pnpm": {"add", "install", "i", "dlx", "config", "set"},
+    "yarn": {"add", "global", "dlx", "config"},
     "pip": {"install", "config"},
     "uv": {"pip", "add"},
 }
@@ -75,6 +83,8 @@ _KNOWN_SUBCOMMANDS = {
 _CONFIG_SUBCOMMANDS = {"npm": {"config", "c", "set"}, "pnpm": {"config", "set"}, "yarn": {"config"}, "pip": {"config"}}
 _NPX_VALUE_OPTS = _NPM_VALUE_OPTS | {"-p", "--package", "-c", "--call"}
 _PNPM_YARN_VALUE_OPTS = _NPM_VALUE_OPTS | {"--filter", "-F", "--dir", "--cwd", "--network-timeout", "--modules-folder"}
+# pnpm's -w is --workspace-root, a flag; npm's -w/--workspace takes a value.
+_PNPM_VALUE_OPTS = _PNPM_YARN_VALUE_OPTS - {"-w", "--workspace"}
 _PIP_GLOBAL_VALUE_OPTS = {"--log", "--proxy", "--retries", "--timeout", "--exists-action", "--cert",
                           "--client-cert", "--cache-dir", "--python", "--trusted-host", "--use-feature",
                           "--use-deprecated", "--progress-bar", "--keyring-provider"}
@@ -82,13 +92,23 @@ _PIP_VALUE_OPTS = _PIP_GLOBAL_VALUE_OPTS | {
     "-r", "--requirement", "-c", "--constraint", "-e", "--editable", "-t", "--target", "--prefix",
     "--root", "--platform", "--python-version", "--implementation", "--abi", "-i", "--index-url",
     "--extra-index-url", "-f", "--find-links", "--src", "--upgrade-strategy", "--only-binary",
-    "--no-binary", "--config-settings", "-C", "--report", "--group",
+    "--no-binary", "--config-settings", "-C", "--report", "--group", "--global-option", "--root-user-action",
+}
+# pip options that take no value. A word that spells one of these exactly is never
+# read as an abbreviation of a longer option (`--pre` is not `--prefix`).
+_PIP_FLAG_OPTS = {
+    "--no-deps", "--pre", "--dry-run", "--user", "-U", "--upgrade", "--force-reinstall", "-I",
+    "--ignore-installed", "--ignore-requires-python", "--no-build-isolation", "--use-pep517",
+    "--no-use-pep517", "--check-build-dependencies", "--break-system-packages", "--compile",
+    "--no-compile", "--no-warn-script-location", "--no-warn-conflicts", "--prefer-binary",
+    "--require-hashes", "--no-clean", "--no-index", "-h", "--help", "--debug", "--isolated",
+    "--require-virtualenv", "-v", "--verbose", "-V", "--version", "-q", "--quiet", "--no-input",
+    "--no-cache-dir", "--disable-pip-version-check", "--no-color", "--no-python-version-warning",
 }
 _UV_VALUE_OPTS = _PIP_VALUE_OPTS | {
     "--index", "--default-index", "--directory", "--project", "--package", "--optional", "--extra",
     "--script", "--branch", "--tag", "--rev", "-p", "--config-file", "--index-strategy",
 }
-_SHORT_ATTACHED = {"-i", "-f", "-r", "-c", "-e", "-t", "-C", "-w", "-p", "-F"}
 
 
 @dataclass
@@ -101,6 +121,7 @@ class Package:
     kind: str  # "exact", "none" (no version or latest), "range"
     version: str = ""  # normalized exact version when kind == "exact"
     skip: str = ""  # non-empty: not sent to uzomuzo, with the reason
+    alternates: list[str] = field(default_factory=list)  # other registry spellings of `version` (PyPI pins)
 
 
 @dataclass
@@ -262,7 +283,7 @@ def _protect_quoted(text: str) -> str:
 
 
 _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|([A-Za-z0-9_.-]+))")
-_SHELL_HEADS = {"bash", "sh", "zsh", "dash", "ksh", "source", ".", "eval", "sudo", "env", "xargs", "ssh",
+_SHELL_HEADS = {"bash", "sh", "zsh", "dash", "ksh", "source", ".", "eval", "sudo", "doas", "env", "xargs", "ssh",
                 "python", "python3", "node"}
 
 
@@ -406,7 +427,10 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
             shell.env_known = False
         if isolated:
             continue
-        words = seg[1:] if os.path.basename(seg[0]) in ("command", "builtin") and len(seg) > 1 else seg
+        # Leading assignments do not hide the command they prefix (`FOO=1 cd dir`).
+        words = list(itertools.dropwhile(_ENV_ASSIGN.match, seg)) or seg
+        if os.path.basename(words[0]) in ("command", "builtin") and len(words) > 1:
+            words = words[1:]
         head = os.path.basename(words[0])
         is_cd = head == "cd"
         changes = is_cd or head == "export" or all(_ENV_ASSIGN.match(w) for w in words)
@@ -551,6 +575,18 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
         for key, value in assigned:  # bare assignments persist in the shell
             _set_var(shell, key, value)
         return
+    while os.path.basename(seg[0]) in _WRAPPERS:
+        wrapper = os.path.basename(seg[0])
+        inner = _unwrap(wrapper, seg[1:])
+        if not inner or _ENV_ASSIGN.match(inner[0]):
+            if _looks_like_install(" ".join(seg)):
+                result.notes.append(f"not checked: install under `{wrapper}` is not read")
+            return
+        if os.path.basename(inner[0]) in _SHELL_STATE_HEADS:
+            # Only `time` runs a builtin in this shell; the others fail on one. Either way the state is not modeled.
+            _forget_context(shell)
+            return
+        seg = inner
     head = os.path.basename(seg[0])
     if _changes_config(head, seg[1:]):
         # A configuration change in the same command line: later installs may use another registry.
@@ -610,7 +646,7 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
         if _looks_like_install(" ".join(seg)):
             result.notes.append(f"not checked: install under `{head}` is not read")
         return
-    if head in ("sudo", "env", "nohup", "time", "xargs", "exec", "command", "builtin", "bash", "sh", "zsh", "dash", "ksh"):
+    if head in ("sudo", "doas", "env", "xargs", "exec", "command", "builtin", "bash", "sh", "zsh", "dash", "ksh"):
         if _looks_like_install(" ".join(seg)):
             result.notes.append(f"not checked: install under `{head}` is not read")
         return
@@ -619,13 +655,50 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
 
 
 _SHELL_STATE_HEADS = {"cd", "pushd", "popd", "export", "unset", "eval", "source", ".", "declare", "typeset", "readonly", "local"}
+# Commands that run the rest of their arguments as a command with the same directory and environment.
+_WRAPPERS = {"timeout", "nice", "nohup", "time"}
+_WRAPPER_VALUE_OPTS = {"timeout": {"-s", "--signal", "-k", "--kill-after"}, "nice": {"-n", "--adjustment"},
+                       "nohup": set(), "time": set()}
+_WRAPPER_FLAGS = {"timeout": None, "nice": None, "nohup": set(), "time": {"-p"}}  # None: any other option is a flag
+
+
+def _unwrap(wrapper: str, args: list[str]) -> list[str] | None:
+    """The command a wrapper runs (`timeout -k 5 10 npm i x` -> `npm i x`); None when it cannot be read."""
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "-":
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if a in _WRAPPER_VALUE_OPTS[wrapper]:
+            i += 2
+        elif _WRAPPER_FLAGS[wrapper] is None or a in _WRAPPER_FLAGS[wrapper]:
+            i += 1
+        else:
+            return None
+    if wrapper == "timeout":
+        if i >= len(args) or not re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", args[i]):
+            return None
+        i += 1
+    return args[i:]
+
+
+def _pip_head(head: str, args: list[str]) -> tuple[str, list[str]]:
+    """Read `pip3`, `pip3.12` and `python3.12 -m pip` as `pip`; other heads are returned unchanged."""
+    if _PIP_PROG.fullmatch(head):
+        return "pip", args
+    if _PYTHON_PROG.fullmatch(head) and args[:2] == ["-m", "pip"]:
+        return "pip", args[2:]
+    return head, args
+
+
+_PIP_PROG = re.compile(r"pip(3(\.\d+)?)?")
+_PYTHON_PROG = re.compile(r"python(3(\.\d+)?)?")
 
 
 def _changes_config(head: str, args: list[str]) -> bool:
     """True when the command is the manager's own config subcommand (`npm config set`, `pip config set`)."""
-    if re.fullmatch(r"python(3(\.\d+)?)?", head) and args[:2] == ["-m", "pip"]:
-        head, args = "pip", args[2:]
-    head = "pip" if head == "pip3" else head
+    head, args = _pip_head(head, args)
     if head not in _CONFIG_SUBCOMMANDS:
         return False
     sub, _, _ = _subcommand(_npm_normalize(args) if head != "pip" else args, _manager_value_opts(head), head)
@@ -633,7 +706,8 @@ def _changes_config(head: str, args: list[str]) -> bool:
 
 
 def _manager_value_opts(head: str) -> set[str]:
-    return {"npm": _NPM_VALUE_OPTS, "pip": _PIP_GLOBAL_VALUE_OPTS, "uv": _UV_VALUE_OPTS}.get(head, _PNPM_YARN_VALUE_OPTS)
+    return {"npm": _NPM_VALUE_OPTS, "pnpm": _PNPM_VALUE_OPTS, "pip": _PIP_GLOBAL_VALUE_OPTS,
+            "uv": _UV_VALUE_OPTS}.get(head, _PNPM_YARN_VALUE_OPTS)
 
 
 def _change_dir(shell: Shell, args: list[str], env: dict[str, str]) -> None:
@@ -671,7 +745,8 @@ def _change_dir(shell: Shell, args: list[str], env: dict[str, str]) -> None:
 
 
 def _looks_like_install(text: str) -> bool:
-    return bool(re.search(r"\b(npm|pnpm|yarn|pip3?|uv)\b.*\b(install|i|add)\b|\bnpx\b", text))
+    return bool(re.search(r"\b(npm|pnpm|yarn|pip3?|uv|bun|pipx|poetry|pdm)\b.*\b(install|i|add)\b"
+                          r"|\b(npx|bunx|uvx)\b", text))
 
 
 def _subcommand(args: list[str], value_opts: set[str], manager: str) -> tuple[str, list[str], list[str]]:
@@ -736,35 +811,64 @@ def _extract_segment(head: str, args: list[str], shell: Shell, result: Extractio
         sub, pre, rest = _subcommand(_npm_normalize(args), _NPM_VALUE_OPTS, "npm")
         if sub in _NPM_INSTALL_SUBCOMMANDS:
             _npm_install(pre + rest, shell, result, "npm", _NPM_VALUE_OPTS)
-    elif head in ("pnpm", "yarn"):
+        elif sub in ("exec", "x"):
+            result.notes.append(f"not checked: `npm {sub}` is not read")
+    elif head == "pnpm":
+        sub, pre, rest = _subcommand(_npm_normalize(args), _PNPM_VALUE_OPTS, head)
+        if sub in ("add", "install", "i"):  # `pnpm install <name>` adds the package, like `pnpm add`
+            _npm_install(pre + rest, shell, result, head, _PNPM_VALUE_OPTS)
+        elif sub == "dlx":
+            result.notes.append("not checked: `pnpm dlx` is not read")
+    elif head == "yarn":
         sub, pre, rest = _subcommand(_npm_normalize(args), _PNPM_YARN_VALUE_OPTS, head)
         if sub == "add":
             _npm_install(pre + rest, shell, result, head, _PNPM_YARN_VALUE_OPTS)
+        elif sub == "global" and rest[:1] == ["add"]:
+            _npm_install(pre + rest[1:], shell, result, head, _PNPM_YARN_VALUE_OPTS)
+        elif sub == "dlx":
+            result.notes.append("not checked: `yarn dlx` is not read")
     elif head == "npx":
         _npx(_npm_normalize(args), shell, result)
-    elif head in ("pip", "pip3"):
-        sub, pre, rest = _subcommand(args, _PIP_GLOBAL_VALUE_OPTS, "pip")
+    elif _pip_head(head, args)[0] == "pip":
+        sub, pre, rest = _subcommand(_pip_head(head, args)[1], _PIP_GLOBAL_VALUE_OPTS, "pip")
         if sub == "install":
             _pip_install(pre + rest, shell, result, uv=False, prog=prog)
-    elif re.fullmatch(r"python(3(\.\d+)?)?", head):
-        if args[:2] == ["-m", "pip"]:
-            sub, pre, rest = _subcommand(args[2:], _PIP_GLOBAL_VALUE_OPTS, "pip")
-            if sub == "install":
-                _pip_install(pre + rest, shell, result, uv=False, prog=prog)
     elif head == "uv":
         sub, pre, rest = _subcommand(args, _UV_VALUE_OPTS, "uv")
         if sub == "pip" and rest[:1] == ["install"]:
             _pip_install(pre + rest[1:], shell, result, uv=True, uv_pip=True)
         elif sub == "add":
             _pip_install(pre + rest, shell, result, uv=True)
+        elif sub == "tool" and rest[:1] in (["install"], ["run"]):
+            result.notes.append(f"not checked: `uv tool {rest[0]}` is not read")
+    elif head in _OTHER_INSTALLERS:
+        words = [a for a in args if not a.startswith("-")]
+        subs = _OTHER_INSTALLERS[head]
+        if head == "corepack":
+            if _looks_like_install(" ".join(args)):
+                result.notes.append("not checked: install under `corepack` is not read")
+        elif subs is None:
+            result.notes.append(f"not checked: `{head}` is not read")
+        elif words and (words[0] in subs or (words[0] in ("install", "i") and head == "bun" and len(words) > 1)):
+            result.notes.append(f"not checked: `{head} {words[0]}` is not read")
+
+
+# Package managers the hook does not read, with the subcommands that install or run
+# a package (None: the command itself runs a package).
+_OTHER_INSTALLERS: dict[str, set[str] | None] = {
+    "bun": {"add", "a", "x"}, "bunx": None, "pipx": {"install", "run", "inject"},
+    "poetry": {"add"}, "pdm": {"add"}, "uvx": None, "corepack": set(),
+}
 
 
 def split_options(args: list[str], value_opts: set[str], stop_at_positional: bool = False,
-                  abbreviations: bool = False) -> tuple[list[str], dict[str, list[str]]]:
+                  abbreviations: bool = False, flags: frozenset[str] | set[str] = frozenset()
+                  ) -> tuple[list[str], dict[str, list[str]]]:
     """Separate positional arguments from options. `-ivalue` attached forms are read too.
 
-    With abbreviations (pip uses optparse), a unique prefix of a long option
-    that takes a value counts as that option (`--index` = `--index-url`).
+    With abbreviations (pip uses optparse), a unique prefix of a known long
+    option counts as that option (`--index` = `--index-url`); a word that is
+    itself a known option name (`flags` or `value_opts`) is never expanded.
     """
     positional: list[str] = []
     options: dict[str, list[str]] = {}
@@ -793,8 +897,8 @@ def split_options(args: list[str], value_opts: set[str], stop_at_positional: boo
                     i += 1
                     continue
             key, eq, val = a.partition("=")
-            if abbreviations and key.startswith("--") and key not in value_opts:
-                matches = [o for o in value_opts if o.startswith(key)]
+            if abbreviations and key.startswith("--") and key not in value_opts and key not in flags:
+                matches = [o for o in value_opts | flags if o.startswith(key)]
                 if len(matches) == 1:
                     key = matches[0]
             if eq:
@@ -836,7 +940,7 @@ def _npx(args: list[str], shell: Shell, result: Extraction) -> None:
 def _add_npm(spec: str, options: dict[str, list[str]], shell: Shell, result: Extraction, manager: str) -> None:
     pkg = parse_npm_spec(spec)
     if pkg is None:
-        result.notes.append(f"not checked: `{_redact(spec)}` is not a registry package name")
+        result.notes.append(f"not checked: `{_redact(spec, 200)}` is not a registry package name")
         return
     tag = (options.get("--tag") or [""])[-1] or _env_get(shell.env, "npm_config_tag")
     if pkg.kind == "none" and not pkg.requested and tag and tag != "latest":
@@ -979,18 +1083,21 @@ def _npm_registry(configs: list[dict[str, str]], scope: str) -> str:
 
 def _pip_install(args: list[str], shell: Shell, result: Extraction, uv: bool, prog: str = "",
                  uv_pip: bool = False) -> None:
-    positional, options = split_options(args, _UV_VALUE_OPTS if uv else _PIP_VALUE_OPTS, abbreviations=not uv)
+    if uv:
+        positional, options = split_options(args, _UV_VALUE_OPTS)
+    else:
+        positional, options = split_options(args, _PIP_VALUE_OPTS, abbreviations=True, flags=_PIP_FLAG_OPTS)
     for opt in ("-r", "--requirement"):
         for path in options.get(opt, []):
-            result.notes.append(f"not checked: requirements file `{_redact(path)}` is not read")
+            result.notes.append(f"not checked: requirements file `{_redact(path, 200)}` is not read")
     for opt in ("-e", "--editable"):
         for path in options.get(opt, []):
-            result.notes.append(f"not checked: editable install `{_redact(path)}`")
+            result.notes.append(f"not checked: editable install `{_redact(path, 200)}`")
     override = _uv_override(options, shell, uv_pip) if uv else _pip_override(options, shell, prog)
     for spec in positional:
         pkg = parse_pip_spec(spec)
         if pkg is None:
-            result.notes.append(f"not checked: `{_redact(spec)}` is not a registry package name")
+            result.notes.append(f"not checked: `{_redact(spec, 200)}` is not a registry package name")
             continue
         pkg.skip = override
         result.packages.append(pkg)
@@ -1018,21 +1125,23 @@ def parse_pip_spec(spec: str) -> Package | None:
     exact = _PYPI_EXACT.match(constraint)
     if exact:
         version = _pep440_numbers(exact.group(1).lower())
-        if _spelling_is_unambiguous(version):
-            return Package("pypi", name, constraint, "exact", version)
+        alternates = [v for v in _zero_padded_spellings(version) if v != version]
+        return Package("pypi", name, constraint, "exact", version, alternates=alternates)
     return Package("pypi", name, constraint, "range")
 
 
-def _spelling_is_unambiguous(version: str) -> bool:
-    """True when `==version` cannot install a release the registry spells differently.
+def _zero_padded_spellings(version: str) -> list[str]:
+    """Every spelling of `version` that `==version` matches by zero padding, up to three release numbers.
 
-    PEP 440 pads zeros, so `==1.0` installs a release listed as `1.0.0`, and an advisory
-    for `1.0.0` would not match the scanned `1.0`. A pin with at least three release
-    numbers is taken as written: releases are almost always listed that way, and asking
-    for every `==2.31.0` pin would make the hook ask on ordinary installs.
+    PEP 440 pads zeros, so `==1.2.0` installs a release the registry lists as `1.2`, and
+    `==5.1` installs one listed as `5.1.0`. A malicious record names the registry's spelling.
     """
-    release = re.match(r"\d+(?:\.\d+)*", version).group(0).split(".")
-    return len(release) >= 3
+    m = re.match(r"\d+(?:\.\d+)*", version)
+    release, suffix = m.group(0).split("."), version[m.end():]
+    while len(release) > 1 and release[-1] == "0":
+        release.pop()
+    spellings = [".".join(release + ["0"] * n) + suffix for n in range(max(0, 3 - len(release)) + 1)]
+    return list(dict.fromkeys(spellings + [version]))
 
 
 def _pep440_numbers(version: str) -> str:
@@ -1228,9 +1337,15 @@ def _host(url: str) -> str:
         return ""
 
 
-def _redact(text: str) -> str:
-    text = re.sub(r"\\\r?\n", "", text)  # a backslash-newline continuation joins the words it splits
-    return _SECRET_ARG.sub(r"\1***", _URL_USERINFO.sub(r"\1***@", text))
+def _redact(text: str, limit: int = COMMAND_LOG_LIMIT) -> str:
+    """Cut text to `limit` characters, then mask credentials (cutting first keeps the patterns on short text)."""
+    cut = len(text) > limit
+    text = re.sub(r"\\\r?\n", "", text[:limit])  # a backslash-newline continuation joins the words it splits
+    if cut:
+        text = _URL_TAIL.sub(r"\1***", text)  # a URL cut before its `@` may end in a password
+    # The scheme runs first: `Authorization: Bearer X` would otherwise mask only the word `Bearer`.
+    text = _SECRET_SCHEME.sub(r"\1\2***", _URL_USERINFO.sub(r"\1***@", text))
+    return _SECRET_ENV.sub(r"\1***", _SECRET_ARG.sub(r"\1***", text))
 
 
 # ---------------------------------------------------------------- scanning
@@ -1318,8 +1433,8 @@ def decide(pkg: Package, first: dict | None, latest: dict | None, latest_version
     """Decide one package from its scan entries. See README.md for the table.
 
     Precedence: a malicious record that applies refuses; a name missing from the
-    registry or an incomplete check only adds a note; otherwise version ranges,
-    a malicious current release and a new package ask.
+    registry only adds a note; a new package asks; otherwise an incomplete check
+    only adds a note, and version ranges and a malicious current release ask.
     """
     f = Finding(pkg)
     f.facts = {"first": _facts(first)}
@@ -1374,7 +1489,8 @@ def decide(pkg: Package, first: dict | None, latest: dict | None, latest_version
         notes.append(f"first publish date of {pkg.name} could not be checked, so a package registered "
                      "days ago would not be flagged")
     incomplete = any(e and (e.get("error") or e.get("malicious_check") == "unknown") for e in (first, latest))
-    if reasons and not incomplete:
+    # A package known to be new still asks when another check was incomplete; the notes say what was missed.
+    if reasons and (not incomplete or age.get("new_package")):
         f.decision, f.reason = ASK, "; ".join(reasons)
     elif reasons:
         notes.extend(reasons)
@@ -1385,15 +1501,23 @@ def decide(pkg: Package, first: dict | None, latest: dict | None, latest_version
 def evaluate(extraction: Extraction, uzomuzo: str, timeout: float = SCAN_TIMEOUT_SECONDS) -> list[Finding]:
     """Scan every extracted package that is not skipped, and decide each one."""
     findings: list[Finding] = []
-    scan_pkgs = [p for p in extraction.packages if not p.skip]
     started = datetime.datetime.now()
-    first_purls = {id(p): purl(p, p.version) for p in scan_pkgs}
-    first, err1 = run_scan(list(dict.fromkeys(first_purls.values())), uzomuzo, timeout)
+    first_purls: dict[int, list[str]] = {}
+    unwritable: set[int] = set()
+    for p in extraction.packages:
+        if p.skip:
+            continue
+        try:
+            first_purls[id(p)] = [purl(p, v) for v in [p.version, *p.alternates]]
+        except ValueError:  # a version a PURL cannot carry (a lone surrogate): only this package is left out
+            unwritable.add(id(p))
+    scan_pkgs = [p for p in extraction.packages if id(p) in first_purls]
+    first, err1 = run_scan(list(dict.fromkeys(u for us in first_purls.values() for u in us)), uzomuzo, timeout)
     candidates: dict[int, str] = {}
     for p in scan_pkgs:
-        entry = _lookup(first, first_purls[id(p)])
+        entry = _first_entry(first, first_purls[id(p)])
         stable = (entry or {}).get("stable_version")
-        if p.kind == "none" and entry and not _malicious(entry) and isinstance(stable, str) and stable:
+        if p.kind == "none" and entry and not _malicious(entry) and _purl_safe(p, stable):
             candidates[id(p)] = stable
     second: dict[str, dict] = {}
     err2 = ""
@@ -1408,8 +1532,11 @@ def evaluate(extraction: Extraction, uzomuzo: str, timeout: float = SCAN_TIMEOUT
         if p.skip:
             findings.append(Finding(p, note=f"not checked: {p.name} ({p.skip})"))
             continue
+        if id(p) in unwritable:
+            findings.append(Finding(p, note=f"not checked: {p.name}: the version cannot be written as a PURL"))
+            continue
         try:
-            entry = _lookup(first, first_purls[id(p)])
+            entry = _first_entry(first, first_purls[id(p)])
             lv = candidates.get(id(p), "")
             latest = _lookup(second, purl(p, lv)) if lv else None
             f = decide(p, entry, latest, lv, err1)
@@ -1417,11 +1544,36 @@ def evaluate(extraction: Extraction, uzomuzo: str, timeout: float = SCAN_TIMEOUT
                 f.note = "; ".join(x for x in (f.note, f"current release of {p.name} unknown; only records for every version were checked") if x)
             if lv and latest is None:
                 f.note = "; ".join(x for x in (f.note, f"current release {lv} of {p.name} not checked: {err2 or 'no entry'}") if x)
-            f.scanned = [first_purls[id(p)]] + ([purl(p, lv)] if lv else [])
+            f.scanned = first_purls[id(p)] + ([purl(p, lv)] if lv else [])
         except Exception as exc:  # one malformed entry must not drop the other decisions
             f = Finding(p, note=f"not checked: {p.name}: {type(exc).__name__}")
         findings.append(f)
     return findings
+
+
+def _purl_safe(pkg: Package, version: object) -> bool:
+    """True when `version` is a non-empty string that a PURL can carry."""
+    if not isinstance(version, str) or not version:
+        return False
+    try:
+        purl(pkg, version)
+    except ValueError:
+        return False
+    return True
+
+
+def _first_entry(entries: dict[str, dict], purls: list[str]) -> dict | None:
+    """The entry that decides a package scanned under several spellings of one version.
+
+    A malicious record on any spelling wins; otherwise the spelling as written, then any other.
+    An `error` on another spelling is not reported, since most of them name a release the
+    registry does not list. A malicious check that could not run on any spelling is reported.
+    """
+    found = [e for e in (_lookup(entries, u) for u in purls) if e is not None]
+    chosen = next((e for e in found if _malicious(e)), found[0] if found else None)
+    if chosen is not None and not _malicious(chosen) and any(e.get("malicious_check") == "unknown" for e in found):
+        chosen = {**chosen, "malicious_check": "unknown"}
+    return chosen
 
 
 def combine(findings: list[Finding], notes: list[str]) -> dict | None:
@@ -1455,14 +1607,25 @@ def log_path(env: dict[str, str], home: str) -> str:
 
 
 def write_log(path: str, payload: dict, command: str, extraction: Extraction, findings: list[Finding], output: dict | None) -> None:
-    """Append one row per package, plus one row per note not tied to a package."""
+    """Append one row per package, plus one row per note not tied to a package.
+
+    A failure here never reaches the caller: the log must not change the decision.
+    """
+    try:
+        _write_log_rows(path, payload, command, extraction, findings, output)
+    except Exception as exc:  # broad on purpose: any failure (OSError, UnicodeEncodeError, ...) only loses the log
+        print(f"uzomuzo install guard: cannot write log: {type(exc).__name__}", file=sys.stderr)
+
+
+def _write_log_rows(path: str, payload: dict, command: str, extraction: Extraction, findings: list[Finding],
+                    output: dict | None) -> None:
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     decision = ((output or {}).get("hookSpecificOutput") or {}).get("permissionDecision", "none")
     base = {
         "time": now,
         "session_id": str(payload.get("session_id", "")),
         "cwd": str(payload.get("cwd", "")),
-        "command": _redact(command)[:COMMAND_LOG_LIMIT],
+        "command": _redact(command),
         "command_decision": decision,
     }
     rows = [{**base, "ecosystem": f.package.ecosystem, "name": f.package.name, "requested": f.package.requested,
@@ -1472,18 +1635,19 @@ def write_log(path: str, payload: dict, command: str, extraction: Extraction, fi
     rows += [{**base, "name": "", "decision": "none", "note": n} for n in extraction.notes]
     if not rows:
         return
+    # Build every line before opening the file, so a row that cannot be encoded leaves no partial line.
+    # backslashreplace keeps a lone surrogate as a `\udc80` escape, which JSON readers accept.
+    lines = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).encode("utf-8", "backslashreplace")
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
             os.fchmod(fd, 0o600)  # the mode given to os.open applies only when the file is created
         except (OSError, AttributeError):
             pass  # best effort; not available on every platform
-        with os.fdopen(fd, "a", encoding="utf-8") as fh:
-            for r in rows:
-                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-    except OSError as exc:
-        print(f"uzomuzo install guard: cannot write log: {type(exc).__name__}", file=sys.stderr)
+        os.write(fd, lines)
+    finally:
+        os.close(fd)
 
 
 def run(payload: object, env: dict[str, str]) -> dict | None:
