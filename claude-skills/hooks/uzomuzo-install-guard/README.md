@@ -54,7 +54,8 @@ Rows are checked from the top; the first that applies to a package decides it.
 | the first scan failed, either scan returned an `error`, or `malicious_check` is `unknown` in either scan | no decision; Claude is told what was not checked |
 | no version in the command, and the current release (scanned as a candidate) has a version-specific malicious record | `ask` |
 | version range, or a tag other than `latest` (`chalk@^5`, `numpy>=2`) | `ask` |
-| `package_age.new_package`: first published 45 days ago or less (uzomuzo v0.14.0 or later) | `ask` |
+| `package_age.new_package`: first published no more than 45 × 24 hours ago (uzomuzo v0.14.0 or later) | `ask` |
+| no `package_age` in either scan (the registry lookup failed, no publish time was readable, or uzomuzo is older than v0.14.0) | no decision; Claude is told the first publish date could not be checked |
 | nothing found | no decision |
 
 - **The hook never returns `allow`.** An explicit `allow` would skip the

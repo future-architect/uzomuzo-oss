@@ -1262,6 +1262,11 @@ def decide(pkg: Package, first: dict | None, latest: dict | None, latest_version
         reasons.append(f"{pkg.name}: first published {str(age.get('first_published', '?'))[:10]} "
                        f"({age.get('days', '?')} days ago{detail}); new packages include names registered "
                        "after an AI model suggested them")
+    elif not age:
+        # An absent package_age means "not checked" (registry failure, no readable
+        # time, an older uzomuzo), not "old", so say so instead of staying silent.
+        notes.append(f"first publish date of {pkg.name} could not be checked, so a package registered "
+                     "days ago would not be flagged")
     incomplete = any(e and (e.get("error") or e.get("malicious_check") == "unknown") for e in (first, latest))
     if reasons and not incomplete:
         f.decision, f.reason = ASK, "; ".join(reasons)

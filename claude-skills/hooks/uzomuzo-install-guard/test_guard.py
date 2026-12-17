@@ -814,9 +814,17 @@ class MainTest(unittest.TestCase):
         self.assertEqual(rows[0]["scanned"], ["pkg:npm/chalk", "pkg:npm/chalk@5.6.1"])
 
     def test_clean_install_prints_nothing_but_logs(self):
-        data = {"pkg:npm/chalk@5.6.2": {}}
+        data = {"pkg:npm/chalk@5.6.2": {"package_age": {"new_package": False, "days": 4000}}}
         out, _, rows = self.run_hook("npm i chalk@5.6.2", data)
         self.assertIsNone(out)
+        self.assertEqual(rows[0]["decision"], "none")
+
+    def test_missing_package_age_gives_note_not_ask(self):
+        # No package_age means the age was not checked: say so, but do not ask.
+        out, _, rows = self.run_hook("npm i chalk@5.6.2", {"pkg:npm/chalk@5.6.2": {}})
+        ctx = out["hookSpecificOutput"]
+        self.assertNotIn("permissionDecision", ctx)
+        self.assertIn("first publish date of chalk could not be checked", ctx["additionalContext"])
         self.assertEqual(rows[0]["decision"], "none")
 
     def test_scoped_npm_and_pypi(self):
