@@ -42,7 +42,7 @@ _PYPI_REQ = re.compile(r"^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(\[[^\]]*\
 _PYPI_EXACT = re.compile(r"^==\s*v?(\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?)$", re.IGNORECASE)
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _REDIRECT = re.compile(r"^\d*(?:[<>]|>>|>&|<&|&>|&>>)")
-_URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@")
+_URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
 _SECRET_ARG = re.compile(r"(?i)((?:_auth(?:token)?|_password|password|token)\s*[=:]\s*)\S+")
 
 # Per-manager options that take a separate value. Anything else starting with
@@ -110,41 +110,80 @@ class Shell:
     env: dict[str, str]
     home: str
     cwd_known: bool = True
+    env_known: bool = True  # False after a cd/export that may not have run
 
 
 # ---------------------------------------------------------------- tokenizing
 
 
-def tokenize(command: str) -> list[list[str]] | None:
+def strip_comments(text: str) -> str:
+    """Remove shell comments: a `#` that starts a word, outside quotes, to the end of the line."""
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"' and i + 1 < len(text):
+                out.append(text[i:i + 2])
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+            out.append(c)
+        elif c == "\\" and i + 1 < len(text):
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif c in "'\"":
+            quote = c
+            out.append(c)
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
+            while i < len(text) and text[i] != "\n":
+                i += 1
+            continue
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def tokenize(command: str) -> list[tuple[str, list[str]]] | None:
     """Split a shell command into simple commands, dropping comments and redirections.
 
-    Returns None when the command cannot be tokenized without a shell.
+    Each item is (separator before the command, words). Returns None when the
+    command cannot be tokenized without a shell.
     """
-    text = command.replace("\\\r\n", "").replace("\\\n", "")
+    text = strip_comments(command.replace("\\\r\n", "").replace("\\\n", ""))
     try:
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|<>()")
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|<>()\n")
+        lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
-        lexer.commenters = "#"
+        lexer.commenters = ""
         raw = list(lexer)
     except ValueError:
         return None
-    segments: list[list[str]] = [[]]
+    segments: list[tuple[str, list[str]]] = [("", [])]
     skip_next = False
     for tok in raw:
         if skip_next:
             skip_next = False
             continue
-        if tok in (";", "&&", "||", "|", "&", "(", ")", ";;", "|&", ";&"):
-            segments.append([])
+        if tok and set(tok) <= set("\n"):
+            segments.append((";", []))
             continue
-        if tok and set(tok) <= set("<>&|;()"):
-            # A redirection operator: drop it, its target and a preceding fd number.
-            if segments[-1] and segments[-1][-1].isdigit():
-                segments[-1].pop()
+        if tok in (";", "&&", "||", "|", "&", "(", ")", ";;", "|&", ";&"):
+            segments.append((tok, []))
+            continue
+        if tok and set(tok) <= set("<>&|;()\n"):
+            # A redirection operator: drop it, its target, and an fd number written right before it.
+            words = segments[-1][1]
+            if words and words[-1].isdigit() and re.search(r"(?:^|\s)" + re.escape(words[-1]) + r"[<>]", text):
+                words.pop()
             skip_next = True
             continue
-        segments[-1].append(tok)
-    return [s for s in segments if s]
+        segments[-1][1].append(tok)
+    return [(sep, words) for sep, words in segments if words]
 
 
 def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extraction:
@@ -160,32 +199,49 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
             result.notes.append("not checked: the command could not be read without a shell")
         return result
     shell = Shell(cwd=cwd, env=dict(env), home=home)
-    for seg in segments:
-        seg_env = dict(shell.env)
-        while seg and _ENV_ASSIGN.match(seg[0]):
-            key, _, value = seg[0].partition("=")
-            seg_env[key] = value
-            seg = seg[1:]
-        if not seg:
-            shell.env = seg_env  # bare assignments persist in the shell
-            continue
-        head = os.path.basename(seg[0])
-        if head == "cd":
-            _change_dir(shell, seg[1:])
-            continue
-        if head == "export":
-            for item in seg[1:]:
-                if "=" in item:
-                    key, _, value = item.partition("=")
-                    shell.env[key] = value
-            continue
-        if head in ("sudo", "env", "nohup", "time", "xargs", "exec", "command", "bash", "sh", "zsh"):
-            if _looks_like_install(" ".join(seg)):
-                result.notes.append(f"not checked: install under `{head}` is not read")
-            continue
-        local = Shell(cwd=shell.cwd, env=seg_env, home=shell.home, cwd_known=shell.cwd_known)
-        _extract_segment(head, seg[1:], local, result)
+    conditional_change = False
+    for sep, seg in segments:
+        if sep in (";", "&", "|") and conditional_change:
+            # A cd/export inside an && / || chain may not have run.
+            shell.cwd_known = False
+            shell.env_known = False
+            conditional_change = False
+        try:
+            _extract_simple(sep, seg, shell, result)
+        except Exception as exc:  # one unreadable command must not hide the others
+            result.notes.append(f"not checked: a command could not be read ({type(exc).__name__})")
+        if seg and os.path.basename(seg[0]) in ("cd", "export") and sep in ("&&", "||"):
+            conditional_change = True
+        elif seg and _ENV_ASSIGN.match(seg[0]) and all(_ENV_ASSIGN.match(w) for w in seg) and sep in ("&&", "||"):
+            conditional_change = True
     return result
+
+
+def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) -> None:
+    seg_env = dict(shell.env)
+    while seg and _ENV_ASSIGN.match(seg[0]):
+        key, _, value = seg[0].partition("=")
+        seg_env[key] = value
+        seg = seg[1:]
+    if not seg:
+        shell.env = seg_env  # bare assignments persist in the shell
+        return
+    head = os.path.basename(seg[0])
+    if head == "cd":
+        _change_dir(shell, seg[1:])
+        return
+    if head == "export":
+        for item in seg[1:]:
+            if "=" in item:
+                key, _, value = item.partition("=")
+                shell.env[key] = value
+        return
+    if head in ("sudo", "env", "nohup", "time", "xargs", "exec", "command", "bash", "sh", "zsh"):
+        if _looks_like_install(" ".join(seg)):
+            result.notes.append(f"not checked: install under `{head}` is not read")
+        return
+    local = Shell(cwd=shell.cwd, env=seg_env, home=shell.home, cwd_known=shell.cwd_known, env_known=shell.env_known)
+    _extract_segment(head, seg[1:], local, result)
 
 
 def _change_dir(shell: Shell, args: list[str]) -> None:
@@ -245,8 +301,13 @@ def _extract_segment(head: str, args: list[str], shell: Shell, result: Extractio
             _pip_install(pre + rest, shell, result, uv=True)
 
 
-def split_options(args: list[str], value_opts: set[str], stop_at_positional: bool = False) -> tuple[list[str], dict[str, list[str]]]:
-    """Separate positional arguments from options. `-ivalue` attached forms are read too."""
+def split_options(args: list[str], value_opts: set[str], stop_at_positional: bool = False,
+                  abbreviations: bool = False) -> tuple[list[str], dict[str, list[str]]]:
+    """Separate positional arguments from options. `-ivalue` attached forms are read too.
+
+    With abbreviations (pip uses optparse), a unique prefix of a long option
+    that takes a value counts as that option (`--index` = `--index-url`).
+    """
     positional: list[str] = []
     options: dict[str, list[str]] = {}
     i = 0
@@ -256,11 +317,17 @@ def split_options(args: list[str], value_opts: set[str], stop_at_positional: boo
             positional.extend(args[i + 1:])
             break
         if a.startswith("-") and a != "-":
+            if not a.startswith("--") and len(a) > 2 and a[:2] in _SHORT_ATTACHED and a[:2] in value_opts:
+                options.setdefault(a[:2], []).append(a[2:].removeprefix("="))
+                i += 1
+                continue
             key, eq, val = a.partition("=")
+            if abbreviations and key.startswith("--") and key not in value_opts:
+                matches = [o for o in value_opts if o.startswith(key)]
+                if len(matches) == 1:
+                    key = matches[0]
             if eq:
                 options.setdefault(key, []).append(val)
-            elif not a.startswith("--") and len(a) > 2 and a[:2] in _SHORT_ATTACHED and a[:2] in value_opts:
-                options.setdefault(a[:2], []).append(a[2:])
             elif key in value_opts and i + 1 < len(args):
                 options.setdefault(key, []).append(args[i + 1])
                 i += 1
@@ -307,8 +374,10 @@ def _add_npm(spec: str, options: dict[str, list[str]], shell: Shell, result: Ext
 def parse_npm_spec(spec: str) -> Package | None:
     """Parse an npm package spec such as `lodash`, `@a/b@1.2.3`, `x@^1`, `x@npm:@y/z@2`."""
     lowered = spec.lower()
-    if spec.startswith((".", "/", "~")) or lowered.startswith(("file:", "git+", "git:", "git@", "http:", "https:", "github:", "gitlab:", "bitbucket:", "gist:", "link:", "workspace:")):
+    if spec.startswith((".", "/", "~")) or lowered.startswith(("file:", "git+", "git:", "http:", "https:", "github:", "gitlab:", "bitbucket:", "gist:", "link:", "workspace:")):
         return None
+    if re.match(r"^git@[^:/@]+:", lowered):
+        return None  # git over ssh
     if lowered.endswith((".tgz", ".tar.gz", ".tar")):
         return None
     if spec.startswith("@"):
@@ -336,8 +405,11 @@ def parse_npm_spec(spec: str) -> Package | None:
     return Package("npm", name, ver, "range")
 
 
-def _read_npmrc(path: str) -> dict[str, str]:
+def _read_npmrc(path: str) -> dict[str, str] | None:
+    """Read an .npmrc. Returns {} when absent and None when it exists but cannot be read."""
     entries: dict[str, str] = {}
+    if not os.path.exists(path):
+        return entries
     try:
         with open(path, encoding="utf-8") as fh:
             for line in fh:
@@ -347,8 +419,8 @@ def _read_npmrc(path: str) -> dict[str, str]:
                 key, eq, val = line.partition("=")
                 if eq:
                     entries[key.strip()] = val.strip()
-    except OSError:
-        pass
+    except (OSError, UnicodeDecodeError):
+        return None
     return entries
 
 
@@ -361,14 +433,17 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell) -> str
     cli = {k.lstrip("-"): v[-1] for k, v in options.items() if v}
     configs.append(cli)
     configs.append({k[len("npm_config_"):]: v for k, v in env.items() if k.lower().startswith("npm_config_")})
-    if not shell.cwd_known:
-        return "registry configuration unknown (working directory changed)"
-    configs.append(_read_npmrc(os.path.join(shell.cwd, ".npmrc")))
+    if not shell.cwd_known or not shell.env_known:
+        return "registry configuration unknown (an earlier cd or export may not have run)"
     userconfig = cli.get("userconfig") or _env_get(env, "npm_config_userconfig") or os.path.join(shell.home, ".npmrc")
-    configs.append(_read_npmrc(os.path.join(shell.cwd, userconfig)))
     globalconfig = cli.get("globalconfig") or _env_get(env, "npm_config_globalconfig")
-    if globalconfig:
-        configs.append(_read_npmrc(os.path.join(shell.cwd, globalconfig)))
+    for path in (".npmrc", userconfig, globalconfig):
+        if not path:
+            continue
+        entries = _read_npmrc(os.path.join(shell.cwd, path))
+        if entries is None:
+            return "npm configuration unreadable"
+        configs.append(entries)
     registry = ""
     if scope:
         for cfg in configs:
@@ -391,7 +466,7 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell) -> str
 
 
 def _pip_install(args: list[str], shell: Shell, result: Extraction, uv: bool) -> None:
-    positional, options = split_options(args, _UV_VALUE_OPTS if uv else _PIP_VALUE_OPTS)
+    positional, options = split_options(args, _UV_VALUE_OPTS if uv else _PIP_VALUE_OPTS, abbreviations=not uv)
     for opt in ("-r", "--requirement"):
         for path in options.get(opt, []):
             result.notes.append(f"not checked: requirements file `{_redact(path)}` is not read")
@@ -426,11 +501,16 @@ def parse_pip_spec(spec: str) -> Package | None:
         return Package("pypi", name, "", "none")
     exact = _PYPI_EXACT.match(constraint)
     if exact:
-        return Package("pypi", name, constraint, "exact", exact.group(1).lower())
+        return Package("pypi", name, constraint, "exact", _pep440_numbers(exact.group(1).lower()))
     return Package("pypi", name, constraint, "range")
 
 
-def _pip_conf_values(path: str) -> tuple[list[str], bool]:
+def _pep440_numbers(version: str) -> str:
+    """Drop leading zeros from each number, as PEP 440 normalization does (`01.0` -> `1.0`)."""
+    return re.sub(r"\d+", lambda m: str(int(m.group(0))), version)
+
+
+def _pip_conf_values(path: str, skip_index_url: bool = False) -> tuple[list[str], bool]:
     """Read index URLs from one pip.conf. Returns (urls, unreadable)."""
     if not os.path.exists(path):
         return [], False
@@ -442,21 +522,31 @@ def _pip_conf_values(path: str) -> tuple[list[str], bool]:
     urls: list[str] = []
     for section in parser.sections():
         for key in ("index-url", "extra-index-url", "find-links"):
+            if key == "index-url" and skip_index_url:
+                continue
             if parser.has_option(section, key):
                 urls.extend(parser.get(section, key).split())
-        if parser.has_option(section, "no-index"):
+        if parser.has_option(section, "no-index") and _truthy(parser.get(section, "no-index")):
             urls.append("no-index")
     return urls, False
 
 
+def _truthy(value: str) -> bool:
+    return value.strip().lower() not in ("", "0", "false", "no", "off")
+
+
 def _pip_override(options: dict[str, list[str]], shell: Shell) -> str:
+    """pip: the command line replaces the index URL from the environment and pip.conf; extra indexes add up."""
     env = shell.env
-    urls: list[str] = []
-    for opt in ("-i", "--index-url", "--extra-index-url", "-f", "--find-links"):
-        urls.extend(options.get(opt, []))
-    if "--no-index" in options or _env_get(env, "PIP_NO_INDEX"):
+    if not shell.cwd_known or not shell.env_known:
+        return "package index configuration unknown (an earlier cd or export may not have run)"
+    if "--no-index" in options or _truthy(_env_get(env, "PIP_NO_INDEX")):
         return "--no-index (packages come from local files)"
-    for key in ("PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS"):
+    cli_index = options.get("-i", []) + options.get("--index-url", [])
+    urls: list[str] = list(cli_index)
+    for opt in ("--extra-index-url", "-f", "--find-links"):
+        urls.extend(options.get(opt, []))
+    for key in ("PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS") + (() if cli_index else ("PIP_INDEX_URL",)):
         urls.extend(_env_get(env, key).split())
     config_file = _env_get(env, "PIP_CONFIG_FILE")
     paths = [config_file] if config_file and config_file != os.devnull else []
@@ -467,26 +557,32 @@ def _pip_override(options: dict[str, list[str]], shell: Shell) -> str:
     if venv:
         paths.append(os.path.join(venv, "pip.conf"))
     for path in paths:
-        found, unreadable = _pip_conf_values(os.path.join(shell.cwd, path))
+        found, unreadable = _pip_conf_values(os.path.join(shell.cwd, path), skip_index_url=bool(cli_index))
         if unreadable:
             return "pip configuration unreadable"
         urls.extend(found)
     return _first_non_public(urls)
 
 
+def _uv_index_url(value: str) -> str:
+    """uv accepts `name=url` for --index; keep only the URL part."""
+    m = re.match(r"^[A-Za-z0-9_.-]+=(.+)$", value)
+    return m.group(1) if m and "://" not in value.split("=", 1)[0] else value
+
+
 def _uv_override(options: dict[str, list[str]], shell: Shell) -> str:
     env = shell.env
+    if not shell.cwd_known or not shell.env_known:
+        return "package index configuration unknown (an earlier cd or export may not have run)"
+    if "--no-index" in options or _truthy(_env_get(env, "UV_NO_INDEX")):
+        return "--no-index (packages come from local files)"
     urls: list[str] = []
     for opt in ("-i", "--index-url", "--extra-index-url", "--index", "--default-index", "-f", "--find-links"):
-        urls.extend(v.split("=", 1)[-1] for v in options.get(opt, []))
-    if "--no-index" in options or _env_get(env, "UV_NO_INDEX"):
-        return "--no-index (packages come from local files)"
+        urls.extend(_uv_index_url(v) for v in options.get(opt, []))
     for key in ("UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_DEFAULT_INDEX", "UV_INDEX", "UV_FIND_LINKS"):
-        urls.extend(v.split("=", 1)[-1] for v in _env_get(env, key).split())
-    if not shell.cwd_known:
-        return "package index configuration unknown (working directory changed)"
+        urls.extend(_uv_index_url(v) for v in _env_get(env, key).split())
     xdg = _env_get(env, "XDG_CONFIG_HOME") or os.path.join(shell.home, ".config")
-    config_file = _env_get(env, "UV_CONFIG_FILE")
+    config_file = (options.get("--config-file") or [""])[-1] or _env_get(env, "UV_CONFIG_FILE")
     for path, section in ((os.path.join(shell.cwd, "pyproject.toml"), ("tool", "uv")),
                           (os.path.join(shell.cwd, "uv.toml"), ()),
                           (os.path.join(xdg, "uv", "uv.toml"), ()),
@@ -685,7 +781,7 @@ def decide(pkg: Package, first: dict | None, latest: dict | None, latest_version
                        f"({_malicious_text(latest_mal)}); the version your package manager picks may differ")
     if pkg.kind == "range":
         reasons.append(f"{_label(pkg)}: version range not resolved; uzomuzo did not check which version will be installed")
-    age = first.get("package_age") if isinstance(first.get("package_age"), dict) else {}
+    age = next((e["package_age"] for e in (first, latest) if e and isinstance(e.get("package_age"), dict)), {})
     if age.get("new_package"):
         extra = []
         if "version_count" in age:
@@ -696,7 +792,8 @@ def decide(pkg: Package, first: dict | None, latest: dict | None, latest_version
         reasons.append(f"{pkg.name}: first published {str(age.get('first_published', '?'))[:10]} "
                        f"({age.get('days', '?')} days ago{detail}); new packages include names registered "
                        "after an AI model suggested them")
-    if reasons and not first.get("error"):
+    incomplete = any(e and (e.get("error") or e.get("malicious_check") == "unknown") for e in (first, latest))
+    if reasons and not incomplete:
         f.decision, f.reason = ASK, "; ".join(reasons)
     elif reasons:
         notes.extend(reasons)
@@ -735,6 +832,8 @@ def evaluate(extraction: Extraction, uzomuzo: str, timeout: float = SCAN_TIMEOUT
             lv = candidates.get(id(p), "")
             latest = _lookup(second, purl(p, lv)) if lv else None
             f = decide(p, entry, latest, lv, err1)
+            if p.kind == "none" and entry is not None and not lv and f.decision != DENY:
+                f.note = "; ".join(x for x in (f.note, f"current release of {p.name} unknown; only records for every version were checked") if x)
             if lv and latest is None:
                 f.note = "; ".join(x for x in (f.note, f"current release {lv} of {p.name} not checked: {err2 or 'no entry'}") if x)
             f.scanned = [first_purls[id(p)]] + ([purl(p, lv)] if lv else [])

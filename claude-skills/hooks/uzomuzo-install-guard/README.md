@@ -2,9 +2,10 @@
 
 A Claude Code `PreToolUse` hook that checks the packages in an `npm` or `pip`
 install command with `uzomuzo scan` before the command runs. It refuses a
-version that has a malicious-package record, asks you when the version cannot
-be pinned down, and otherwise leaves the decision to Claude Code's normal
-permission rules.
+version that has a malicious-package record, asks you about version ranges,
+about a current release with a malicious record, and about packages first
+published in the last 45 days, and otherwise leaves the decision to Claude
+Code's normal permission rules.
 
 It needs `python3` (standard library only) and `uzomuzo` on `PATH`.
 

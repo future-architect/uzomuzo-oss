@@ -263,6 +263,66 @@ class ReviewRegressionTest(unittest.TestCase):
                 self.assertIsNone(guard.run(payload, {}))
 
 
+class SecondReviewRegressionTest(unittest.TestCase):
+    """Inputs from the second review."""
+
+    def test_forms(self):
+        cases = [
+            ("echo ok\nnpm i chalk@5.6.1", [("npm", "chalk", "exact", "5.6.1")]),
+            ("npm i github:org/repo#main chalk@5.6.1", [("npm", "chalk", "exact", "5.6.1")]),
+            ("npm install 123 >/dev/null", [("npm", "123", "none", "")]),
+            ("npm i git@1.0.0", [("npm", "git", "exact", "1.0.0")]),
+            ("pip install 'example==01.0'", [("pypi", "example", "exact", "1.0")]),
+            ("PIP_NO_INDEX=0 pip install example==1.0", [("pypi", "example", "exact", "1.0")]),
+        ]
+        for command, want in cases:
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[0], want)
+
+    def test_private_names_are_not_scanned(self):
+        cases = [
+            ("pip install -ihttps://private.example/simple?x=y internal", {}),
+            ("uv pip install --index-url https://private.example/simple?base=https://pypi.org/simple internal", {}),
+            ("pip install --index https://private.example/simple internal", {}),
+            ("false && export PIP_INDEX_URL=https://pypi.org/simple; pip install internal", {"PIP_INDEX_URL": "https://private.example/simple"}),
+            ("cd $PROJECT && pip install internal", {}),
+        ]
+        for command, env in cases:
+            with self.subTest(command=command):
+                e = guard.extract(command, env, "/nonexistent", "/nonexistent")
+                self.assertEqual(skipped_names(e), ["internal"])
+
+    def test_cli_index_replaces_env_index(self):
+        e = guard.extract("pip install -i https://pypi.org/simple example", {"PIP_INDEX_URL": "https://private.example/simple"}, "/nonexistent", "/nonexistent")
+        self.assertEqual(skipped_names(e), [])
+
+    def test_uv_config_file_option(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "private.toml"), "w", encoding="utf-8") as fh:
+                fh.write("index-url = 'https://private.example/simple'\n")
+            e = guard.extract("uv add --config-file private.toml internal", {}, d, d)
+            self.assertEqual(skipped_names(e), ["internal"])
+
+    def test_unreadable_npmrc_is_not_public(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, ".npmrc"), "wb") as fh:
+                fh.write(b"registry=\xff\xfe\n")
+            e = guard.extract("pip install bad==1.0 && npm i x", {}, d, d)
+            self.assertEqual(skipped_names(e), ["x"])
+            self.assertEqual([p.name for p in e.packages if not p.skip], ["bad"])
+
+    def test_password_with_at_sign_is_masked(self):
+        self.assertNotIn("FAKE", guard._redact("pip install -i https://user:p@FAKE@private.example/simple internal"))
+
+    def test_second_scan_package_age_and_unknown_check(self):
+        p = guard.Package("npm", "example", "", "none")
+        f = guard.decide(p, {"stable_version": "1.0.0"}, {"package_age": {"new_package": True, "days": 2}}, "1.0.0", "")
+        self.assertEqual(f.decision, guard.ASK)
+        q = guard.Package("pypi", "missing", ">=1", "range")
+        f = guard.decide(q, {"malicious_check": "unknown"}, None, "", "")
+        self.assertEqual(f.decision, guard.NONE)
+
+
 FAKE_UZOMUZO = textwrap.dedent(
     """\
     #!/usr/bin/env python3
@@ -343,7 +403,8 @@ class MainTest(unittest.TestCase):
 
     def test_missing_binary_gives_note(self):
         with tempfile.TemporaryDirectory() as d:
-            env = dict(os.environ, UZOMUZO_BIN=os.path.join(d, "missing"), UZOMUZO_INSTALL_GUARD_LOG=os.path.join(d, "l.jsonl"), HOME=d)
+            env = {k: v for k, v in os.environ.items() if not k.lower().startswith(("npm_config_", "pip_", "uv_"))}
+            env.update(UZOMUZO_BIN=os.path.join(d, "missing"), UZOMUZO_INSTALL_GUARD_LOG=os.path.join(d, "l.jsonl"), HOME=d)
             payload = {"tool_name": "Bash", "tool_input": {"command": "npm i x@1.0.0"}, "cwd": d}
             proc = subprocess.run([sys.executable, os.path.join(HERE, "guard.py")], input=json.dumps(payload),
                                   capture_output=True, text=True, env=env, check=True)
