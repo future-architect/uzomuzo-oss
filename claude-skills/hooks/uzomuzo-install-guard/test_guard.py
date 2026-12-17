@@ -529,6 +529,124 @@ def read_jsonl(path: str) -> list:
         return [json.loads(line) for line in fh]
 
 
+class FifthReviewRegressionTest(unittest.TestCase):
+    """Findings from the fifth review."""
+
+    def skipped(self, command, env=None, cwd="/nonexistent", home="/nonexistent"):
+        e = guard.extract(command, env or {}, cwd, home)
+        return [(p.name, bool(p.skip)) for p in e.packages], e
+
+    def project(self, d, name="app", registry="https://npm.corp.example/"):
+        path = os.path.join(d, name)
+        os.mkdir(path)
+        with open(os.path.join(path, "package.json"), "w", encoding="utf-8") as fh:
+            fh.write("{}\n")
+        with open(os.path.join(path, ".npmrc"), "w", encoding="utf-8") as fh:
+            fh.write(f"registry={registry}\n")
+        return path
+
+    def test_continuation_does_not_hide_secret(self):
+        masked = guard._redact("NPM_TOKEN=\\\nFAKE_TOKEN npm i x")
+        self.assertNotIn("FAKE_TOKEN", masked)
+        self.assertIn("***", masked)
+
+    def test_existing_log_is_made_owner_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "l.jsonl")
+            with open(log, "w", encoding="utf-8") as fh:
+                fh.write("")
+            os.chmod(log, 0o644)
+            payload = {"tool_name": "Bash", "tool_input": {"command": "npm i lodash"}, "cwd": d}
+            guard.run(payload, {"UZOMUZO_BIN": os.path.join(d, "missing"), "UZOMUZO_INSTALL_GUARD_LOG": log})
+            self.assertTrue(read_jsonl(log))
+            self.assertEqual(os.stat(log).st_mode & 0o077, 0)
+
+    def test_heredoc_body_is_not_a_command(self):
+        cases = [
+            "cat <<'EOF'\nnpm install lodahs\nEOF",
+            'cat <<"EOF"\nnpm install lodahs\nEOF',
+            "cat <<EOF\nnpm install lodahs\nEOF",
+            "cat <<-EOF\n\tnpm install lodahs\n\tEOF",
+        ]
+        for command in cases:
+            with self.subTest(command=command):
+                got, e = self.skipped(command)
+                self.assertEqual(got, [])
+        got, _ = self.skipped("cat <<EOF\nnpm i x\nEOF\nnpm i real")
+        self.assertEqual(got, [("real", False)])
+        got, e = self.skipped("cat <<EOF\nnpm i x")
+        self.assertEqual(got, [])
+        got, e = self.skipped("bash <<'EOF'\nnpm i x\nEOF")
+        self.assertEqual(got, [])
+        self.assertTrue(e.notes)
+
+    def test_pipeline_cd_and_export_do_not_leak(self):
+        got, _ = self.skipped("export npm_config_registry=https://registry.npmjs.org | cat; npm i internal",
+                              {"npm_config_registry": "https://npm.corp.example"})
+        self.assertEqual(got, [("internal", True)])
+        with tempfile.TemporaryDirectory() as d:
+            self.project(d)
+            got, _ = self.skipped("cd /nonexistent | cat; npm i internal", cwd=os.path.join(d, "app"))
+            self.assertEqual(got, [("internal", True)])
+            got, _ = self.skipped("cd app | cat; npm i internal", cwd=d)
+            self.assertEqual(got, [("internal", False)])
+
+    def test_cd_dash(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = self.project(d)
+            got, _ = self.skipped("cd - && npm i internal", {"OLDPWD": app}, cwd=d)
+            self.assertEqual(got, [("internal", True)])
+            got, _ = self.skipped("cd - && npm i internal", cwd=d, home=d)
+            self.assertEqual(got, [("internal", True)])
+            self.assertEqual(self.skipped("cd app && cd - && npm i internal", cwd=d)[0], [("internal", False)])
+
+    def test_variable_anywhere_in_cd_target(self):
+        for target in ("projects/$TEAM", "projects/${TEAM}", "~root/x"):
+            with self.subTest(target=target):
+                got, _ = self.skipped(f"cd {target} && npm i internal")
+                self.assertEqual(got, [("internal", True)])
+
+    def test_dist_tag_is_an_unresolved_version(self):
+        for command in ("npm install chalk --tag=legacy", "npm install chalk --tag legacy"):
+            with self.subTest(command=command):
+                e = guard.extract(command, {}, "/nonexistent", "/nonexistent")
+                self.assertEqual([(p.name, p.kind) for p in e.packages], [("chalk", "range")])
+        e = guard.extract("npm i chalk --tag latest", {}, "/nonexistent", "/nonexistent")
+        self.assertEqual([p.kind for p in e.packages], ["none"])
+        e = guard.extract("npm i chalk@5.6.1 --tag legacy", {}, "/nonexistent", "/nonexistent")
+        self.assertEqual([p.kind for p in e.packages], ["exact"])
+
+    def test_pnpm_dir_and_yarn_cwd(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.project(d)
+            for command in ("pnpm --dir app add internal", "yarn --cwd app add internal", "pnpm -C app add internal"):
+                with self.subTest(command=command):
+                    self.assertEqual(self.skipped(command, cwd=d)[0], [("internal", True)])
+            for command in ("pnpm --dir $X add internal", "yarn --cwd $X add internal"):
+                with self.subTest(command=command):
+                    self.assertEqual(self.skipped(command, cwd=d)[0], [("internal", True)])
+            self.assertEqual(self.skipped("npm --dir app i internal", cwd=d)[0], [("internal", False)])
+
+    def test_uv_pip_section_applies_to_uv_pip_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "uv.toml"), "w", encoding="utf-8") as fh:
+                fh.write("[pip]\nindex-url = 'https://private.example/simple'\n")
+            self.assertEqual(self.skipped("uv pip install internal", cwd=d, home=d)[0], [("internal", True)])
+            self.assertEqual(self.skipped("uv add internal", cwd=d, home=d)[0], [("internal", False)])
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "cfg.toml")
+            with open(cfg, "w", encoding="utf-8") as fh:
+                fh.write("[pip]\nindex-url = 'https://private.example/simple'\n")
+            self.assertEqual(self.skipped(f"uv pip install --config-file {cfg} internal", cwd=d, home=d)[0],
+                             [("internal", True)])
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".config", "uv"))
+            with open(os.path.join(d, ".config", "uv", "uv.toml"), "w", encoding="utf-8") as fh:
+                fh.write("[pip]\nindex-url = 'https://private.example/simple'\n")
+            self.assertEqual(self.skipped("uv pip install internal", cwd=d, home=d)[0], [("internal", True)])
+            self.assertEqual(self.skipped("uv add internal", cwd=d, home=d)[0], [("internal", False)])
+
+
 class MainTest(unittest.TestCase):
     def run_hook(self, command: str, data: dict):
         with tempfile.TemporaryDirectory() as d:

@@ -18,7 +18,7 @@ import shlex
 import subprocess
 import sys
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 try:
     import tomllib
@@ -47,7 +47,7 @@ _URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
 # A value is masked whole, including quoted parts with spaces (`X_PASSWORD='two words'`).
 _QUOTED_PART = r"'[^']*(?:'|$)|\"(?:\\.|[^\"\\])*(?:\"|$)"
 _SECRET_ARG = re.compile(
-    r"(?i)(\S*(?:auth|password|token|secret|otp)\S*?(?:\s*[=:]\s*|\s+))"
+    r"(?i)([^\s=]*(?:auth|password|token|secret|otp)[^\s=]*?(?:\s*[=:]\s*|\s+))"
     rf"(?:{_QUOTED_PART}|\\.|[^\s'\"=:])(?:{_QUOTED_PART}|\\.|[^\s'\"])*")
 
 # Per-manager options that take a separate value. Anything else starting with
@@ -130,6 +130,7 @@ class Shell:
     home: str
     cwd_known: bool = True
     env_known: bool = True  # False after a cd/export that may not have run
+    oldpwd: str = ""  # where `cd -` goes; "" when unknown
 
 
 # ---------------------------------------------------------------- tokenizing
@@ -244,9 +245,92 @@ def _protect_quoted(text: str) -> str:
     return "".join(out)
 
 
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|([A-Za-z0-9_.-]+))")
+_SHELL_HEADS = {"bash", "sh", "zsh", "dash", "ksh", "source", ".", "eval", "sudo", "env", "xargs", "ssh",
+                "python", "python3", "node"}
+
+
+def _strip_heredocs(command: str, notes: list[str]) -> str | None:
+    """Drop heredoc bodies (`<<WORD`, `<<'WORD'`, `<<"WORD"`, `<<-WORD`): they are text, not commands.
+
+    Returns None when a heredoc cannot be read cleanly. A body fed to a shell or
+    interpreter, or expanded by the shell, that looks like an install adds a note.
+    """
+    out: list[str] = []
+    pending: list[tuple[str, bool, bool, bool]] = []  # word, strip tabs, quoted, fed to a shell
+    quote = ""
+    i = 0
+    n = len(command)
+    while i < n:
+        c = command[i]
+        if c == "\\" and quote != "'" and i + 1 < n:
+            out.append(command[i:i + 2])
+            i += 2
+            continue
+        if quote:
+            if c == quote:
+                quote = ""
+            out.append(c)
+            i += 1
+            continue
+        if c == "\n":
+            out.append(c)
+            i += 1
+            for word, tabs, quoted, shellish in pending:
+                body: list[str] = []
+                while True:
+                    if i >= n:
+                        return None
+                    j = command.find("\n", i)
+                    j = n if j < 0 else j
+                    line = command[i:j]
+                    i = min(j + 1, n)
+                    if (line.lstrip("\t") if tabs else line).rstrip("\r") == word:
+                        break
+                    body.append(line)
+                text = "\n".join(body)
+                if _looks_like_install(text) and (shellish or (not quoted and ("$(" in text or "`" in text))):
+                    notes.append("not checked: an install in a heredoc body that a shell may run is not read")
+            pending = []
+            continue
+        if c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|()"):
+            while i < n and command[i] != "\n":
+                i += 1
+            continue
+        elif command.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            continue
+        elif command.startswith("<<", i):
+            m = _HEREDOC.match(command, i)
+            if not m:
+                return None
+            joined = "".join(out)
+            prefix = joined[joined.rfind("\n") + 1:]
+            words = re.split(r"&&|\|\||[;|&(]", prefix)[-1].split()
+            words = [w for w in words if not _ENV_ASSIGN.match(w)]
+            shellish = bool(words) and os.path.basename(words[0]) in _SHELL_HEADS
+            word = m.group(2) if m.group(2) is not None else m.group(3) if m.group(3) is not None else m.group(4)
+            pending.append((word, bool(m.group(1)), m.group(4) is None, shellish))
+            out.append(m.group(0))
+            i = m.end()
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extraction:
     """Extract packages from every install command in a shell command line."""
     result = Extraction()
+    stripped = _strip_heredocs(command, result.notes)
+    if stripped is None:
+        if _looks_like_install(command):
+            result.notes.append("not checked: a heredoc could not be read without a shell")
+        return result
+    command = stripped
     visible = strip_comments(command)
     if "$(" in visible or "`" in visible or "<(" in visible:
         if _looks_like_install(command):
@@ -257,20 +341,24 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
         if _looks_like_install(command):
             result.notes.append("not checked: the command could not be read without a shell")
         return result
-    shell = Shell(cwd=cwd, env=dict(env), home=home)
+    shell = Shell(cwd=cwd, env=dict(env), home=home, oldpwd=env.get("OLDPWD", ""))
     # A cd/export after `&&` ran for every later command joined by `&&`; once the
     # chain continues with anything else, it may not have run. After `||` it may
     # not have run for any later command.
     pending = False
-    for sep, seg in segments:
+    for k, (sep, seg) in enumerate(segments):
         if pending and sep != "&&":
             shell.cwd_known = False
             shell.env_known = False
             pending = False
+        # Every command of a pipeline runs in a subshell: its cd and export never reach the commands after it.
+        piped = sep in ("|", "|&") or (k + 1 < len(segments) and segments[k + 1][0] in ("|", "|&"))
         try:
-            _extract_simple(sep, seg, shell, result)
+            _extract_simple(sep, seg, replace(shell, env=dict(shell.env)) if piped else shell, result)
         except Exception as exc:  # one unreadable command must not hide the others
             result.notes.append(f"not checked: a command could not be read ({type(exc).__name__})")
+        if piped:
+            continue
         changes = seg and (os.path.basename(seg[0]) in ("cd", "export")
                            or all(_ENV_ASSIGN.match(w) for w in seg))
         if changes and sep == "||":
@@ -308,7 +396,7 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
         if _looks_like_install(" ".join(seg)):
             result.notes.append(f"not checked: install under `{head}` is not read")
         return
-    local = Shell(cwd=shell.cwd, env=seg_env, home=shell.home, cwd_known=shell.cwd_known, env_known=shell.env_known)
+    local = replace(shell, env=seg_env)
     _extract_segment(head, seg[1:], local, result, seg[0])
 
 
@@ -328,14 +416,33 @@ def _manager_value_opts(head: str) -> set[str]:
 
 
 def _change_dir(shell: Shell, args: list[str]) -> None:
-    target = next((a for a in args if not a.startswith("-")), "")
-    if not target or target == "~":
-        shell.cwd = shell.home
-    elif target.startswith(("$", "-")) or "*" in target:
-        shell.cwd_known = False
+    target: str | None = None
+    options_done = False
+    for a in args:
+        if not options_done and a == "--":
+            options_done = True
+        elif not options_done and a.startswith("-") and a != "-":
+            continue
+        else:
+            target = a
+            break
+    old = shell.cwd if shell.cwd_known else ""
+    if target in (None, "", "~"):
+        new = shell.home
+    elif target == "-":
+        new = shell.oldpwd
+    elif target.startswith("~/"):
+        new = os.path.join(shell.home, target[2:])
+    elif any(ch in target for ch in "$`*?[{") or target.startswith("~"):
+        new = ""  # a variable, substitution, glob or `~user` the hook cannot expand
     else:
-        target = os.path.expanduser(target)
-        shell.cwd = os.path.normpath(os.path.join(shell.cwd, target))
+        new = os.path.normpath(os.path.join(shell.cwd, target))
+    shell.oldpwd = old
+    if new:
+        shell.cwd = os.path.normpath(os.path.join(shell.cwd, new))
+    else:
+        shell.cwd_known = False
+        shell.oldpwd = ""
 
 
 def _looks_like_install(text: str) -> bool:
@@ -422,7 +529,7 @@ def _extract_segment(head: str, args: list[str], shell: Shell, result: Extractio
     elif head == "uv":
         sub, pre, rest = _subcommand(args, _UV_VALUE_OPTS, "uv")
         if sub == "pip" and rest[:1] == ["install"]:
-            _pip_install(pre + rest[1:], shell, result, uv=True)
+            _pip_install(pre + rest[1:], shell, result, uv=True, uv_pip=True)
         elif sub == "add":
             _pip_install(pre + rest, shell, result, uv=True)
 
@@ -489,7 +596,7 @@ def _npm_install(args: list[str], shell: Shell, result: Extraction, manager: str
         result.notes.append(f"not checked: `{manager}` without package names installs from the manifest")
         return
     for spec in positional:
-        _add_npm(spec, options, shell, result)
+        _add_npm(spec, options, shell, result, manager)
 
 
 def _npx(args: list[str], shell: Shell, result: Extraction) -> None:
@@ -498,15 +605,19 @@ def _npx(args: list[str], shell: Shell, result: Extraction) -> None:
     if not specs and positional:
         specs = positional[:1]
     for spec in specs:
-        _add_npm(spec, options, shell, result)
+        _add_npm(spec, options, shell, result, "npx")
 
 
-def _add_npm(spec: str, options: dict[str, list[str]], shell: Shell, result: Extraction) -> None:
+def _add_npm(spec: str, options: dict[str, list[str]], shell: Shell, result: Extraction, manager: str) -> None:
     pkg = parse_npm_spec(spec)
     if pkg is None:
         result.notes.append(f"not checked: `{_redact(spec)}` is not a registry package name")
         return
-    pkg.skip = _npm_override(pkg.name, options, shell)
+    tag = (options.get("--tag") or [""])[-1] or _env_get(shell.env, "npm_config_tag")
+    if pkg.kind == "none" and not pkg.requested and tag and tag != "latest":
+        # No version was written, so the dist-tag picks the version; uzomuzo does not resolve tags.
+        pkg.kind, pkg.requested = "range", tag
+    pkg.skip = _npm_override(pkg.name, options, shell, manager)
     result.packages.append(pkg)
 
 
@@ -565,7 +676,7 @@ def _read_npmrc(path: str) -> dict[str, str] | None:
     return entries
 
 
-def _npm_override(name: str, options: dict[str, list[str]], shell: Shell) -> str:
+def _npm_override(name: str, options: dict[str, list[str]], shell: Shell, manager: str = "npm") -> str:
     """Return why the name must not be sent to uzomuzo, or "" for the public registry."""
     scope = name.split("/", 1)[0] if name.startswith("@") else ""
     env = shell.env
@@ -596,6 +707,10 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell) -> str
     # npm moves the prefix up to a workspace root, so every higher directory with
     # package.json is a candidate too; any non-public answer skips the name.
     prefix = cli.get("prefix") or cli.get("C") or ""
+    if manager == "pnpm":
+        prefix = prefix or cli.get("dir", "")
+    elif manager == "yarn":
+        prefix = prefix or cli.get("cwd", "")
     if prefix:
         projects = [os.path.join(shell.cwd, os.path.expanduser(prefix))]
     else:
@@ -634,7 +749,8 @@ def _npm_registry(configs: list[dict[str, str]], scope: str) -> str:
 # ---------------------------------------------------------------- pip and uv
 
 
-def _pip_install(args: list[str], shell: Shell, result: Extraction, uv: bool, prog: str = "") -> None:
+def _pip_install(args: list[str], shell: Shell, result: Extraction, uv: bool, prog: str = "",
+                 uv_pip: bool = False) -> None:
     positional, options = split_options(args, _UV_VALUE_OPTS if uv else _PIP_VALUE_OPTS, abbreviations=not uv)
     for opt in ("-r", "--requirement"):
         for path in options.get(opt, []):
@@ -642,7 +758,7 @@ def _pip_install(args: list[str], shell: Shell, result: Extraction, uv: bool, pr
     for opt in ("-e", "--editable"):
         for path in options.get(opt, []):
             result.notes.append(f"not checked: editable install `{_redact(path)}`")
-    override = _uv_override(options, shell) if uv else _pip_override(options, shell, prog)
+    override = _uv_override(options, shell, uv_pip) if uv else _pip_override(options, shell, prog)
     for spec in positional:
         pkg = parse_pip_spec(spec)
         if pkg is None:
@@ -755,7 +871,7 @@ def _uv_index_url(value: str) -> str:
     return m.group(1) if m and "://" not in value.split("=", 1)[0] else value
 
 
-def _uv_override(options: dict[str, list[str]], shell: Shell) -> str:
+def _uv_override(options: dict[str, list[str]], shell: Shell, uv_pip: bool = False) -> str:
     env = shell.env
     uv_vars = [v for k, v in env.items() if k.upper().startswith("UV_")]
     if _unexpanded(*uv_vars, *[v for vals in options.values() for v in vals]):
@@ -775,12 +891,14 @@ def _uv_override(options: dict[str, list[str]], shell: Shell) -> str:
     project = os.path.join(base, os.path.expanduser((options.get("--project") or [""])[-1]))
     project = _nearest_dir_with(os.path.normpath(project), ("pyproject.toml", "uv.toml"))
     config_file = (options.get("--config-file") or [""])[-1] or _env_get(env, "UV_CONFIG_FILE")
-    for path, section in ((os.path.join(project, "pyproject.toml"), ("tool", "uv")),
-                          (os.path.join(project, "pyproject.toml"), ("tool", "uv", "pip")),
-                          (os.path.join(project, "uv.toml"), ("pip",)),
-                          (os.path.join(project, "uv.toml"), ()),
-                          (os.path.join(xdg, "uv", "uv.toml"), ()),
-                          (os.path.join(base, config_file) if config_file else "", ())):
+    sources = [(os.path.join(project, "pyproject.toml"), ("tool", "uv")),
+               (os.path.join(project, "uv.toml"), ()),
+               (os.path.join(xdg, "uv", "uv.toml"), ()),
+               (os.path.join(base, config_file) if config_file else "", ())]
+    if uv_pip:
+        # `[pip]` settings belong to `uv pip` only; `uv add` and `uv sync` never read them.
+        sources += [(path, section + ("pip",)) for path, section in sources]
+    for path, section in sources:
         if not path or not os.path.exists(path):
             continue
         found, unreadable = _uv_toml_urls(path, section)
@@ -860,6 +978,7 @@ def _host(url: str) -> str:
 
 
 def _redact(text: str) -> str:
+    text = re.sub(r"\\\r?\n", "", text)  # a backslash-newline continuation joins the words it splits
     return _SECRET_ARG.sub(r"\1***", _URL_USERINFO.sub(r"\1***@", text))
 
 
@@ -1100,6 +1219,10 @@ def write_log(path: str, payload: dict, command: str, extraction: Extraction, fi
     try:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.fchmod(fd, 0o600)  # the mode given to os.open applies only when the file is created
+        except (OSError, AttributeError):
+            pass  # best effort; not available on every platform
         with os.fdopen(fd, "a", encoding="utf-8") as fh:
             for r in rows:
                 fh.write(json.dumps(r, ensure_ascii=False) + "\n")

@@ -100,14 +100,22 @@ command, and `export` and `cd` apply to the commands after them. An `export`
 or `cd` that may not have run (after `||`, or after `&&` when the chain then
 continues with `;`, `|` or `||`) makes the registry unknown for the commands
 after it, and so does `npm config`, `pnpm config`, `yarn config` or
-`pip config`.
+`pip config`. Commands in a pipeline (`cd x | cat`) run in subshells, so
+their `cd` and `export` do not change the state seen by later commands. `cd -`
+goes to `$OLDPWD` (or to the previous directory the hook saw), and is unknown
+when neither is known; a `$`, glob, brace or `~user` anywhere in a `cd` target
+makes the directory unknown.
 
 Not read (the hook adds a note instead): requirements files (`-r`), editable
 installs (`-e`), paths, tarballs, URLs and git specs (for example a package
 installed from a CDN URL), GitHub shorthand (`user/repo`, also after an
 alias: `x@user/repo`), `npm install`
 without names (installs from `package.json`), commands under `sudo`, `env`,
-`xargs` or a nested shell, and commands that use `$(...)` or backticks. An
+`xargs` or a nested shell, commands that use `$(...)` or backticks, and the text of heredoc bodies
+(`cat <<'EOF'`; a body fed to a shell, or one the shell expands, that looks like
+an install adds a note). A heredoc that cannot be read leaves a note and no
+decisions. A dist-tag other than `latest` (`--tag legacy`, `npm_config_tag`)
+without a version is treated as an unresolved version range. An
 agent can also add a dependency by editing `package.json` or
 `requirements.txt` directly; the hook does not see that.
 [mekiki](https://github.com/sahenjp/mekiki) reads more package managers and
@@ -128,7 +136,7 @@ it does not send the name either.
   `npm_config_*` environment variables, the project `.npmrc`, the user
   `.npmrc` (or `--userconfig`, `npm_config_userconfig`), and `--globalconfig`
   or `npm_config_globalconfig`. The project `.npmrc` is the one in the
-  `--prefix`/`-C` directory. Without `--prefix`, it is the one in the nearest
+  `--prefix`/`-C` directory (`--dir` for pnpm, `--cwd` for yarn). Without `--prefix`, it is the one in the nearest
   directory up from the working directory that has `package.json` or
   `node_modules` (the working directory when none has); because npm uses a
   workspace root above that directory instead, the `.npmrc` of every higher
@@ -144,15 +152,17 @@ it does not send the name either.
 - uv: its own options and `UV_*` variables, `--config-file`/`UV_CONFIG_FILE`,
   `[tool.uv]` in `pyproject.toml` and `uv.toml` in the nearest directory that
   has either file, searched upwards from the working directory (or from
-  `--directory`, then `--project`), and the user `uv.toml`. uv does not read
-  pip's settings, and pip does not read uv's.
+  `--directory`, then `--project`), and the user `uv.toml`. For `uv pip
+  install`, the `[pip]` section (`[tool.uv.pip]` in `pyproject.toml`) of each
+  of those files is read too, including `--config-file`; `uv add` does not read
+  it. uv does not read pip's settings, and pip does not read uv's.
 
 Not read, so a private name can still be sent to uzomuzo in these cases: the
 npm global config file at its default place (only `--globalconfig` and
 `npm_config_globalconfig` are read), npm's `prefix` setting from the
 environment or an `.npmrc`, abbreviations of npm options other than
 `--registry`, `.yarnrc.yml` (`npmRegistryServer`) and other pnpm or yarn
-settings outside `.npmrc`, the `pip.conf` of a virtual environment that is
+settings outside `.npmrc`, a `tag` set in an `.npmrc`, the `pip.conf` of a virtual environment that is
 active only through `PATH` (plain `pip` with no `VIRTUAL_ENV`), uv's system
 config (`/etc/uv/uv.toml`), and uv settings in a directory above the nearest
 `pyproject.toml` or `uv.toml`.
@@ -174,7 +184,7 @@ contains `auth`, `password`, `token`, `secret` or `otp` masked, quoted or
 escaped values with spaces included), name, requested version, the
 PURLs scanned, the facts read (`malicious`, `malicious_check`, `existence`,
 `package_age`, `stable_version`, `error`), the decision and the reason. The
-file is created readable only by you; it may contain private package names.
+file is made readable only by you (mode 0600, also when it already existed); it may contain private package names.
 The masking matches words, not options, so the word after a package whose
 name contains one of those words is masked too (`pip install pyotp qrcode` is
 logged as `pip install pyotp ***`); the per-package rows still have the names.
