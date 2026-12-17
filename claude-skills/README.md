@@ -85,6 +85,12 @@ Use when a library is being selected, compared, or recommended, and before a new
 
 The skill accepts PURLs for every ecosystem `uzomuzo scan` supports. See "What has been checked" below for what has actually been run.
 
+## Hooks
+
+### `uzomuzo-install-guard` — Check `npm` and `pip` Installs Before They Run
+
+`/scan-before-add` runs only when the agent chooses to follow it. This Claude Code `PreToolUse` hook runs on every shell command instead: it reads the package names in `npm`, `pnpm`, `yarn`, `npx`, `pip` and `uv` install commands, scans them with `uzomuzo scan`, refuses a version with a malicious-package record, and asks you when the version to be installed cannot be pinned down. It never grants permission on its own. See [`hooks/uzomuzo-install-guard/README.md`](hooks/uzomuzo-install-guard/README.md) for the settings snippet, the decision table and what it does not read.
+
 ## Setup
 
 ### For your own project

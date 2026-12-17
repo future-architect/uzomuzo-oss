@@ -28,6 +28,9 @@ jobs:
       - name: Vet
         run: go vet ./... || echo "::warning::go vet found issues (non-blocking)"
 
+      - name: Test install guard hook
+        run: python3 -W error::ResourceWarning -m unittest discover -s claude-skills/hooks/uzomuzo-install-guard
+
   doc-examples:
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch'
