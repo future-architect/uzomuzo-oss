@@ -12,7 +12,7 @@ one severity decision. The same entry still appeared in advisory counts.
 A dependency's notice alone could keep a dormant parent from `Legacy-Safe`
 and give it the reason "dependency advisories of unknown severity" (issue #592).
 
-In a comparison of 282 crates depending on nine marked crates, removing
+In a comparison of 282 crates depending on ten marked crates, removing
 unscored notices before assessment changed 30 verdicts from `caution` to `ok`
 (29 `Legacy-Safe` and one `Active`). None of those 30 had another advisory.
 Applying the same removal to crates with their own notices exposed a gap.
