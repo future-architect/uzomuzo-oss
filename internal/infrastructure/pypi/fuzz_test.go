@@ -7,7 +7,7 @@ import (
 )
 
 // FuzzEarlierUpload checks that earlierUpload never panics, keeps current for
-// an invalid time, and otherwise returns the earlier of the two times, treating
+// an invalid time (including one that cannot be written as JSON), and otherwise returns the earlier of the two times, treating
 // a zero current value as unset.
 func FuzzEarlierUpload(f *testing.F) {
 	for _, seed := range []string{
@@ -18,6 +18,7 @@ func FuzzEarlierUpload(f *testing.F) {
 		"2026-10-21T09:00:00+09:00",
 		"2026-10-21T00:00:00",
 		"0001-01-01T00:00:00Z",
+		"2026-10-21T00:00:00+24:00",
 	} {
 		f.Add(seed, int64(0))
 		f.Add(seed, time.Date(2026, 10, 21, 1, 0, 0, 0, time.UTC).UnixNano())
@@ -29,6 +30,9 @@ func FuzzEarlierUpload(f *testing.F) {
 		}
 		got := earlierUpload(current, raw)
 		at, err := time.Parse(time.RFC3339Nano, raw)
+		if err == nil {
+			_, err = at.MarshalJSON()
+		}
 		switch {
 		case err != nil:
 			if !got.Equal(current) {
