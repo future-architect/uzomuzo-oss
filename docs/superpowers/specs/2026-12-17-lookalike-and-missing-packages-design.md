@@ -221,10 +221,13 @@ fields.
   `holding`. As for every non-empty `--fail-on` today, it also fails on a
   malicious version (`internal/domain/scan/policy.go`, ADR-0027).
 - SARIF: `sarifRuleID` returns "analysis incomplete" whenever `Analysis.Error`
-  is set, before any other rule. One new rule covers `not_found`,
-  `version_not_found` and `holding`; it is checked after `malicious` and before
-  "analysis incomplete" (ADR-0034's rule list gains one entry). The SARIF
-  message names which of the three it is.
+  is set, before any other rule, including `malicious` (ADR-0034, SARIF
+  output). A package absent from the registry always has such an error. One
+  new rule covers `not_found`, `version_not_found` and `holding`; it is
+  selected before "analysis incomplete" for these three statuses only, and all
+  other precedence stays as ADR-0034 defines it. The rule definition is
+  appended so existing rule indexes do not move. The SARIF message names which
+  of the three it is.
 
 ## Part 2 — New-and-unused packages, and look-alike names
 
