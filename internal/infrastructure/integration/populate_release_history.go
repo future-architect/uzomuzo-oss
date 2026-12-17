@@ -2,7 +2,7 @@ package integration
 
 import (
 	"context"
-	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -10,6 +10,7 @@ import (
 	"github.com/future-architect/uzomuzo-oss/internal/common/links"
 	"github.com/future-architect/uzomuzo-oss/internal/common/purl"
 	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
+	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/npmjs"
 )
 
 // enrichReleaseHistory populates Analysis.ReleaseHistory for npm analyses with
@@ -62,12 +63,11 @@ func (s *IntegrationService) enrichReleaseHistory(ctx context.Context, analyses 
 		job.targets = append(job.targets, a)
 	}
 	runPackageJobs(ctx, "release_history", jobs, func(a *domain.Analysis, l npmLookup) {
+		a.ObserveExistence(l.existence, domain.ExistenceSourceNpm)
 		h := l.history
 		if h == nil {
-			a.ObserveExistence(domain.ExistenceNotFound, domain.ExistenceSourceNpm)
 			return
 		}
-		a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourceNpm)
 		a.ObservePackageHistory(domain.NpmPackageHistory(h.PublishedAt, h.Installable))
 		// Only the maintainer domain check reads a versionless packument's
 		// version-level history.
@@ -88,42 +88,41 @@ func (s *IntegrationService) enrichReleaseHistory(ctx context.Context, analyses 
 		cp.PublisherHistory.HiddenPublishedAt = slices.Clone(h.PublisherHistory.HiddenPublishedAt)
 		cp.PublisherHistory.Maintainers = maps.Clone(h.PublisherHistory.Maintainers)
 		a.ReleaseHistory = &cp
-	}, func(_ packageJobKey, targets []*domain.Analysis) {
-		// A failed or never-started request says nothing about existence.
-		for _, a := range targets {
-			a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourceNpm)
-		}
 	})
 }
 
-// npmLookup is one packument lookup; a nil history means the registry
-// answered 404. See ADR-0042.
+// npmLookup is one packument lookup: the release history (nil when the
+// registry did not return a packument) and what it says about existence.
+// See ADR-0042.
 type npmLookup struct {
-	history *domain.ReleaseHistory
+	history   *domain.ReleaseHistory
+	existence domain.ExistenceStatus
 }
 
-// lookupNpmPackage wraps fetchNpmReleaseHistory so that a 404 reaches the
-// apply step as a value: runPackageJobs drops not-found results silently.
+// lookupNpmPackage asks registry.npmjs.org for the packument and returns every
+// answer as a value, so the apply step records existence: runPackageJobs drops
+// not-found results silently and reports errors and never-started lookups
+// alike, while only an attempted lookup may record unknown.
 func (s *IntegrationService) lookupNpmPackage(ctx context.Context, fullName string) (npmLookup, bool, error) {
-	h, found, err := s.fetchNpmReleaseHistory(ctx, fullName)
-	if err != nil {
-		return npmLookup{}, false, err
+	h, found, err := s.npmClient.GetPublishHistory(ctx, fullName)
+	switch {
+	case err != nil:
+		slog.Debug("package_fact_fetch_failed", "what", "release_history", "name", fullName, "error", err)
+		return npmLookup{existence: domain.ExistenceUnknown}, true, nil
+	case !found || h == nil:
+		return npmLookup{existence: domain.ExistenceNotFound}, true, nil
 	}
-	if !found {
-		return npmLookup{}, true, nil
+	l := npmLookup{history: releaseHistoryFrom(h), existence: domain.ExistenceFound}
+	// A 200 whose packument names another package, or none (a body of null or
+	// {}), does not show that this name exists; the history is kept as before.
+	if !npmjs.SamePackage(h.Name, fullName) {
+		l.existence = domain.ExistenceUnknown
 	}
-	return npmLookup{history: h}, true, nil
+	return l, true, nil
 }
 
-// fetchNpmReleaseHistory asks registry.npmjs.org for the package's publish times.
-func (s *IntegrationService) fetchNpmReleaseHistory(ctx context.Context, fullName string) (*domain.ReleaseHistory, bool, error) {
-	h, found, err := s.npmClient.GetPublishHistory(ctx, fullName)
-	if err != nil {
-		return nil, false, fmt.Errorf("release history: %w", err)
-	}
-	if !found || h == nil {
-		return nil, false, nil
-	}
+// releaseHistoryFrom converts an npm publish history to the domain record.
+func releaseHistoryFrom(h *npmjs.PublishHistory) *domain.ReleaseHistory {
 	maintainers := make([]domain.MaintainerAddress, 0, len(h.Maintainers))
 	publisherHistory := h.PublisherHistory
 	for _, p := range h.Maintainers {
@@ -145,5 +144,5 @@ func (s *IntegrationService) fetchNpmReleaseHistory(ctx context.Context, fullNam
 		Maintainers:      maintainers,
 		PublisherHistory: publisherHistory,
 		PublisherKinds:   h.PublisherKinds,
-	}, true, nil
+	}
 }

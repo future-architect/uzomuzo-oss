@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
@@ -17,7 +19,7 @@ import (
 // to Analysis.Existence: only a 404 is not_found (ADR-0042).
 func TestEnrichReleaseHistory_Existence(t *testing.T) {
 	t.Parallel()
-	const packument = `{"time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{}}}`
+	const packument = `{"name":"demo","time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{}}}`
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -55,7 +57,7 @@ func TestEnrichReleaseHistory_Existence(t *testing.T) {
 }
 
 // TestEnrichReleaseHistory_ExistenceCancelled pins that a scan cancelled
-// before the request reports unknown, not not_found.
+// before any request records no existence: nothing was asked (ADR-0042).
 func TestEnrichReleaseHistory_ExistenceCancelled(t *testing.T) {
 	t.Parallel()
 	nc := npmjs.NewClient()
@@ -65,8 +67,140 @@ func TestEnrichReleaseHistory_ExistenceCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	s.enrichReleaseHistory(ctx, map[string]*domain.Analysis{"a": a}, false)
-	if a.Existence == nil || a.Existence.Status != domain.ExistenceUnknown {
-		t.Errorf("Existence = %+v, want unknown", a.Existence)
+	if a.Existence != nil {
+		t.Errorf("Existence = %+v, want nil", a.Existence)
+	}
+}
+
+// TestEnrichReleaseHistory_ExistenceIdentity pins that a 200 whose packument
+// does not name the requested package is unknown, while the release history
+// is still recorded as before.
+func TestEnrichReleaseHistory_ExistenceIdentity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		body        string
+		wantHistory bool
+	}{
+		{"null body", `null`, true},
+		{"empty object", `{}`, true},
+		{"another package", `{"name":"another-package","time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{}}}`, true},
+		{"different case", `{"name":"Demo","time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{}}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+			nc := npmjs.NewClient()
+			nc.SetBaseURL(srv.URL)
+			s := &IntegrationService{npmClient: nc}
+			a := analysisFor("pkg:npm/demo@1.0.0", "npm")
+			s.enrichReleaseHistory(t.Context(), map[string]*domain.Analysis{"a": a}, false)
+			want := domain.Existence{Status: domain.ExistenceUnknown, Source: domain.ExistenceSourceNpm}
+			if a.Existence == nil || *a.Existence != want {
+				t.Errorf("Existence = %+v, want %+v", a.Existence, want)
+			}
+			if (a.ReleaseHistory != nil) != tc.wantHistory {
+				t.Errorf("ReleaseHistory = %+v, want present=%v", a.ReleaseHistory, tc.wantHistory)
+			}
+		})
+	}
+	// A scoped name compares under its full spelling.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"@scope/pkg","time":{},"versions":{}}`))
+	}))
+	t.Cleanup(srv.Close)
+	nc := npmjs.NewClient()
+	nc.SetBaseURL(srv.URL)
+	a := analysisFor("pkg:npm/%40scope/pkg", "npm")
+	(&IntegrationService{npmClient: nc}).enrichReleaseHistory(t.Context(), map[string]*domain.Analysis{"a": a}, false)
+	if a.Existence == nil || a.Existence.Status != domain.ExistenceFound {
+		t.Errorf("scoped: Existence = %+v, want found", a.Existence)
+	}
+}
+
+// redirectingServer answers every request with a redirect to target.
+func redirectingServer(t *testing.T, target string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestExistence_RedirectedNotFound pins that a 404 from a host the registry
+// redirected to is unknown, not not_found, for npm and PyPI (ADR-0042).
+func TestExistence_RedirectedNotFound(t *testing.T) {
+	t.Parallel()
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(other.Close)
+	// 127.0.0.1 and localhost are different hosts for the same listener.
+	target := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	registry := redirectingServer(t, target)
+
+	nc := npmjs.NewClient()
+	nc.SetBaseURL(registry.URL)
+	n := analysisFor("pkg:npm/demo", "npm")
+	(&IntegrationService{npmClient: nc}).enrichReleaseHistory(t.Context(), map[string]*domain.Analysis{"n": n}, false)
+	if n.Existence == nil || n.Existence.Status != domain.ExistenceUnknown {
+		t.Errorf("npm: Existence = %+v, want unknown", n.Existence)
+	}
+
+	s := newRegistryStateService(t, registry.URL)
+	p := analysisFor("pkg:pypi/demo", "pypi")
+	s.enrichRegistryState(t.Context(), map[string]*domain.Analysis{"p": p})
+	if p.Existence == nil || p.Existence.Status != domain.ExistenceUnknown {
+		t.Errorf("pypi: Existence = %+v, want unknown", p.Existence)
+	}
+
+	// A redirect on the same host still counts: the registry answered 404.
+	same := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/moved/") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		http.Redirect(w, r, "/moved"+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(same.Close)
+	nc2 := npmjs.NewClient()
+	nc2.SetBaseURL(same.URL)
+	m := analysisFor("pkg:npm/demo", "npm")
+	(&IntegrationService{npmClient: nc2}).enrichReleaseHistory(t.Context(), map[string]*domain.Analysis{"m": m}, false)
+	if m.Existence == nil || m.Existence.Status != domain.ExistenceNotFound {
+		t.Errorf("same-host redirect: Existence = %+v, want not_found", m.Existence)
+	}
+}
+
+// TestExistence_SummaryNotFoundThenForbidden pins that a 404 from the PyPI
+// summary lookup is kept when later lookups of the same project fail with 403.
+func TestExistence_SummaryNotFoundThenForbidden(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(srv.Close)
+	s := newRegistryStateService(t, srv.URL)
+	a := analysisFor("pkg:pypi/reqeusts", "pypi")
+	a.Repository = &domain.Repository{}
+	analyses := map[string]*domain.Analysis{"a": a}
+	s.enrichPyPISummary(t.Context(), analyses)
+	s.enrichRegistryState(t.Context(), analyses)
+	if calls.Load() < 2 {
+		t.Fatalf("requests = %d, want the summary and registry-state lookups", calls.Load())
+	}
+	want := domain.Existence{Status: domain.ExistenceNotFound, Source: domain.ExistenceSourcePyPI}
+	if a.Existence == nil || *a.Existence != want {
+		t.Errorf("Existence = %+v, want %+v", a.Existence, want)
 	}
 }
 

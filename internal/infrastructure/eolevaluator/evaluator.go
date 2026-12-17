@@ -217,7 +217,7 @@ func (e *Evaluator) applyNpmStableDeprecation(ctx context.Context, a *domain.Ana
 	if err != nil || parsed.Ecosystem() != "npm" {
 		return false
 	}
-	return e.checkNpmDeprecation(ctx, parsed.Namespace(), parsed.Name(), a.ReleaseInfo.StableVersion.Version, "npmjs_stable_version_is_eol", status)
+	return e.checkNpmDeprecation(ctx, a, parsed.Namespace(), parsed.Name(), a.ReleaseInfo.StableVersion.Version, "npmjs_stable_version_is_eol", status)
 }
 
 // applyNpmPURLDeprecation is a fallback npm deprecation check that uses the version
@@ -241,18 +241,20 @@ func (e *Evaluator) applyNpmPURLDeprecation(ctx context.Context, a *domain.Analy
 	if ver == "" {
 		return false
 	}
-	return e.checkNpmDeprecation(ctx, parsed.Namespace(), parsed.Name(), ver, "npmjs_purl_version_is_eol", status)
+	return e.checkNpmDeprecation(ctx, a, parsed.Namespace(), parsed.Name(), ver, "npmjs_purl_version_is_eol", status)
 }
 
 // checkNpmDeprecation is the shared core for npm deprecation detection.
 // It queries the npm registry for the given namespace/name/version and populates
 // status on confirmed EOL. logEvent identifies the caller in structured log output.
-func (e *Evaluator) checkNpmDeprecation(ctx context.Context, ns, name, ver, logEvent string, status *domain.EOLStatus) (done bool) {
+// The packument it reads also records the registry existence on a (ADR-0042).
+func (e *Evaluator) checkNpmDeprecation(ctx context.Context, a *domain.Analysis, ns, name, ver, logEvent string, status *domain.EOLStatus) (done bool) {
 	// Guard against typed-nil interface (e.g., var c *npmjs.Client = nil passed to SetNpmClient).
 	if isNilInterface(e.npm) {
 		return false
 	}
 	info, found, err := e.npm.GetDeprecation(ctx, ns, name, ver)
+	observeNpmExistence(a, links.JoinNpmName(strings.TrimSpace(ns), strings.TrimSpace(name)), info, found, err)
 	if err != nil || !found || info == nil {
 		if err != nil {
 			slog.Error("eol: npmjs deprecation check failed", "event", logEvent, "error", err, "namespace", ns, "name", name, "version", ver)
@@ -274,6 +276,26 @@ func (e *Evaluator) checkNpmDeprecation(ctx context.Context, ns, name, ver, logE
 		return true
 	}
 	return false
+}
+
+// observeNpmExistence records what one packument request said about the
+// package: found only when the packument names it, not_found on a 404 (the
+// client reports one only from the registry host it asked), unknown otherwise.
+// An empty name sends no request, so it records nothing.
+func observeNpmExistence(a *domain.Analysis, fullName string, info *npmjs.DeprecationInfo, found bool, err error) {
+	if strings.TrimSpace(fullName) == "" {
+		return
+	}
+	switch {
+	case err != nil:
+		a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourceNpm)
+	case !found || info == nil:
+		a.ObserveExistence(domain.ExistenceNotFound, domain.ExistenceSourceNpm)
+	case npmjs.SamePackage(info.Name, fullName):
+		a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourceNpm)
+	default:
+		a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourceNpm)
+	}
 }
 
 // isNilInterface reports whether v is nil or a typed-nil interface (e.g., a nil
@@ -477,6 +499,12 @@ func (e *Evaluator) applyPyPIYanked(ctx context.Context, a *domain.Analysis, sta
 			if err != nil || !found || info == nil {
 				return false, "", "", found, err
 			}
+			// A version PyPI serves shows its project exists, even when the
+			// project request failed or answered 404. A version 404 says
+			// nothing about the project, so it records nothing (ADR-0042).
+			if unnamespacedPURL(a.OriginalPURL) {
+				a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourcePyPI)
+			}
 			a.ObservePyPIPublishedAt(info.PublishedAt)
 			summary := "Version yanked on PyPI"
 			if info.YankedReason != "" {
@@ -486,6 +514,12 @@ func (e *Evaluator) applyPyPIYanked(ctx context.Context, a *domain.Analysis, sta
 			return info.Yanked, summary, ref, true, nil
 		},
 		0.95, "eol: pypi version yanked")
+}
+
+// unnamespacedPURL reports whether raw parses as a PURL without a namespace.
+func unnamespacedPURL(raw string) bool {
+	parsed, err := purl.NewParser().Parse(raw)
+	return err == nil && parsed.Namespace() == ""
 }
 
 // applyCargoYanked checks whether the Cargo version the caller requested (the

@@ -12,7 +12,8 @@ import (
 
 // enrichPyPISummary overrides Repository.Summary with a non-empty PyPI info.summary
 // for analyses whose ecosystem is pypi, and records the requested version's earliest
-// upload time from the same response (Analysis.ObservePyPIPublishedAt, ADR-0031).
+// upload time (Analysis.ObservePyPIPublishedAt, ADR-0031) and the registry
+// existence (Analysis.ObserveExistence, ADR-0042) from the same response.
 // No-op when the PyPI client is unwired or no PyPI analyses are present. Best-effort:
 // per-package fetch failures are logged at debug level and leave the existing
 // Summary untouched.
@@ -43,6 +44,10 @@ func (s *IntegrationService) enrichPyPISummary(ctx context.Context, analyses map
 	// package (e.g., case-variant PURLs); a single fetch resolves them all and
 	// avoids redundant cache writes.
 	jobs := make(map[string][]*domain.Analysis)
+	// observeExistence marks analyses whose response describes their PyPI
+	// project: a namespaced pypi PURL names none (ADR-0042). Read-only once
+	// the goroutines start.
+	observeExistence := make(map[*domain.Analysis]bool)
 	for _, a := range analyses {
 		if a == nil || a.Repository == nil || a.Package == nil {
 			continue
@@ -59,6 +64,7 @@ func (s *IntegrationService) enrichPyPISummary(ctx context.Context, analyses map
 			continue
 		}
 		jobs[name] = append(jobs[name], a)
+		observeExistence[a] = parsed.Namespace() == ""
 	}
 	if len(jobs) == 0 {
 		return
@@ -70,6 +76,18 @@ func (s *IntegrationService) enrichPyPISummary(ctx context.Context, analyses map
 		go func(name string, targets []*domain.Analysis) {
 			defer wg.Done()
 			info, found, err := s.pypiClient.GetProject(ctx, name)
+			existence := domain.ExistenceFound
+			switch {
+			case err != nil:
+				existence = domain.ExistenceUnknown
+			case !found || info == nil:
+				existence = domain.ExistenceNotFound
+			}
+			for _, a := range targets {
+				if observeExistence[a] {
+					a.ObserveExistence(existence, domain.ExistenceSourcePyPI)
+				}
+			}
 			if err != nil {
 				slog.Debug("pypi_summary_fetch_failed", "name", name, "error", err)
 				return

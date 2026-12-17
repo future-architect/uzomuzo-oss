@@ -15,12 +15,12 @@ For npm and PyPI input, JSON includes an `existence` object built from those res
 "existence": {"status": "not_found", "source": "registry.npmjs.org"}
 ```
 
-- `found`: the registry returned the package.
-- `not_found`: the registry answered HTTP 404.
-- `unknown`: the lookup failed for any other reason (another status such as 403, 429 or 5xx, a timeout, an unreadable response, or a scan cancelled before the request).
+- `found`: the registry returned the package. For npm the packument's `name` must equal the requested name; a 200 that names another package or none (a body of `null` or `{}`) is `unknown`. For PyPI a version response for the requested version also counts.
+- `not_found`: the registry host that was asked answered HTTP 404. A 404 from another host the request was redirected to is `unknown`, and a 404 for a version says nothing about the package.
+- `unknown`: a lookup was sent and failed in another way (another status such as 403, 429 or 5xx, a timeout, an unreadable response).
 - `source` is `registry.npmjs.org` or `pypi.org`.
 
-The object is absent for other ecosystems and when no lookup was attempted (for example, an unwired client). When two lookups answer for one analysis (PyPI is read by both the registry-state enrichment and the inactive-classifier check), `found` beats `not_found` and `not_found` beats `unknown`.
+The object is absent for other ecosystems and when no lookup was sent (for example, an unwired client, or a scan cancelled before the request). Several requests can answer for one analysis: the npm packument is read by the release-history enrichment and the deprecation check, and the PyPI project response by the summary, registry-state and inactive-classifier steps. `found` beats `not_found` and `not_found` beats `unknown`, whatever the order.
 
 The fact is recorded apart from the analysis error. A deps.dev miss keeps its error entry and also carries `existence`, and a registry result that clears the error leaves `existence` in place.
 

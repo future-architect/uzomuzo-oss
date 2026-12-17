@@ -1,0 +1,101 @@
+package eolevaluator
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
+	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/npmjs"
+	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/pypi"
+)
+
+// TestEvaluator_NpmDeprecationRecordsExistence pins that the deprecation
+// check's packument request records existence (ADR-0042), including the
+// conflicting sequence where an earlier lookup saw a 404.
+func TestEvaluator_NpmDeprecationRecordsExistence(t *testing.T) {
+	const p = "pkg:npm/demo@1.0.0"
+	for _, tc := range []struct {
+		name  string
+		prior *domain.Existence
+		npm   *fakeNpmClient
+		want  domain.ExistenceStatus
+	}{
+		{"earlier 404, now a valid packument", &domain.Existence{Status: domain.ExistenceNotFound, Source: domain.ExistenceSourceNpm},
+			&fakeNpmClient{info: &npmjs.DeprecationInfo{Name: "demo"}, found: true}, domain.ExistenceFound},
+		{"404", nil, &fakeNpmClient{}, domain.ExistenceNotFound},
+		{"error", nil, &fakeNpmClient{err: errors.New("npm HTTP 503")}, domain.ExistenceUnknown},
+		{"packument for another package", nil, &fakeNpmClient{info: &npmjs.DeprecationInfo{Name: "another-package"}, found: true}, domain.ExistenceUnknown},
+		{"packument without a name", nil, &fakeNpmClient{info: &npmjs.DeprecationInfo{}, found: true}, domain.ExistenceUnknown},
+		{"earlier 404 is kept over a failed request", &domain.Existence{Status: domain.ExistenceNotFound, Source: domain.ExistenceSourceNpm},
+			&fakeNpmClient{err: errors.New("npm HTTP 429")}, domain.ExistenceNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := NewEvaluator(nil)
+			ev.SetMaxWorkers(1)
+			ev.SetNpmClient(tc.npm)
+			a := &domain.Analysis{OriginalPURL: p, EffectivePURL: p, Package: &domain.Package{PURL: p, Ecosystem: "npm", Version: "1.0.0"}, Existence: tc.prior}
+			if _, err := ev.EvaluateBatch(context.Background(), map[string]*domain.Analysis{"k": a}); err != nil {
+				t.Fatal(err)
+			}
+			if a.Existence == nil || a.Existence.Status != tc.want || a.Existence.Source != domain.ExistenceSourceNpm {
+				t.Fatalf("Existence = %+v, want %s from npm", a.Existence, tc.want)
+			}
+		})
+	}
+}
+
+// TestEvaluator_PyPIVersionLevelExistence pins both directions: a version
+// PyPI serves promotes a project-level 404 to found, and a version-level 404
+// never records not_found (ADR-0042).
+func TestEvaluator_PyPIVersionLevelExistence(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		purl          string
+		projectStatus int
+		versionStatus int
+		want          *domain.Existence
+	}{
+		{"project 404, version 200", "pkg:pypi/requests@2.31.0", http.StatusNotFound, http.StatusOK,
+			&domain.Existence{Status: domain.ExistenceFound, Source: domain.ExistenceSourcePyPI}},
+		{"project 200, version 404", "pkg:pypi/requests@0.0.0", http.StatusOK, http.StatusNotFound,
+			&domain.Existence{Status: domain.ExistenceFound, Source: domain.ExistenceSourcePyPI}},
+		{"project 503, version 404", "pkg:pypi/requests@0.0.0", http.StatusServiceUnavailable, http.StatusNotFound,
+			&domain.Existence{Status: domain.ExistenceUnknown, Source: domain.ExistenceSourcePyPI}},
+		{"namespaced PURL records nothing from the version", "pkg:pypi/ns/requests@2.31.0", http.StatusServiceUnavailable, http.StatusOK, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// /pypi/<name>/json is the project; /pypi/<name>/<version>/json the version.
+				if strings.Count(strings.Trim(r.URL.Path, "/"), "/") == 2 {
+					w.WriteHeader(tc.projectStatus)
+					if tc.projectStatus == http.StatusOK {
+						_, _ = w.Write([]byte(`{"info":{"name":"requests","classifiers":[]},"releases":{}}`))
+					}
+					return
+				}
+				w.WriteHeader(tc.versionStatus)
+				if tc.versionStatus == http.StatusOK {
+					_, _ = w.Write([]byte(`{"info":{"name":"requests","version":"2.31.0","yanked":false},"urls":[]}`))
+				}
+			}))
+			defer srv.Close()
+			pc := pypi.NewClient()
+			pc.SetBaseURL(srv.URL)
+			pc.SetCacheTTL(0)
+			ev := NewEvaluator(nil)
+			ev.SetMaxWorkers(1)
+			ev.SetPyPIClient(pc)
+			a := &domain.Analysis{OriginalPURL: tc.purl, Package: &domain.Package{PURL: tc.purl, Ecosystem: "pypi"}}
+			if _, err := ev.EvaluateBatch(context.Background(), map[string]*domain.Analysis{"k": a}); err != nil {
+				t.Fatal(err)
+			}
+			if (a.Existence == nil) != (tc.want == nil) || (a.Existence != nil && *a.Existence != *tc.want) {
+				t.Fatalf("Existence = %+v, want %+v", a.Existence, tc.want)
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"log/slog"
 	"net/url"
 	"strings"
 
@@ -67,14 +68,6 @@ func (s *IntegrationService) enrichRegistryState(ctx context.Context, analyses m
 		cp := *facts.state
 		a.RegistryState = &cp
 		a.ObservePackageHistory(facts.history)
-	}, func(key packageJobKey, targets []*domain.Analysis) {
-		// A failed or never-started PyPI request says nothing about existence.
-		if key.ecosystem != "pypi" {
-			return
-		}
-		for _, a := range targets {
-			a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourcePyPI)
-		}
 	})
 }
 
@@ -83,8 +76,8 @@ type registryFacts struct {
 	state *domain.RegistryState
 	// history is the package-level publish record; nil for crates.io.
 	history *domain.PackageHistory
-	// existence is what PyPI answered: found, or not_found for a 404 (state
-	// is then nil). Empty for crates.io.
+	// existence is what PyPI answered: found, not_found for a 404, or unknown
+	// for a failed request (state is nil for the last two). Empty for crates.io.
 	existence domain.ExistenceStatus
 }
 
@@ -92,11 +85,14 @@ type registryFacts struct {
 // It also returns the package's publish record from the same response.
 func (s *IntegrationService) fetchPyPIRegistryState(ctx context.Context, name string) (*registryFacts, bool, error) {
 	info, found, err := s.pypiClient.GetProject(ctx, name)
+	// Every answer is returned as a value so the apply step records existence:
+	// runPackageJobs drops not-found results silently and reports errors and
+	// never-started lookups alike, while only an attempted lookup may record
+	// unknown. A failure still leaves RegistryState nil, as before.
 	if err != nil {
-		return nil, false, err
+		slog.Debug("package_fact_fetch_failed", "what", "registry_state", "name", name, "error", err)
+		return &registryFacts{existence: domain.ExistenceUnknown}, true, nil
 	}
-	// A 404 is returned as a value so the apply step records it; runPackageJobs
-	// drops not-found results silently.
 	if !found || info == nil {
 		return &registryFacts{existence: domain.ExistenceNotFound}, true, nil
 	}

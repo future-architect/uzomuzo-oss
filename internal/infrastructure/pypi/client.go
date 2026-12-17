@@ -230,6 +230,9 @@ func (c *Client) GetProject(ctx context.Context, name string) (*ProjectInfo, boo
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
+		if host, moved := redirectedHost(req, resp); moved {
+			return nil, false, fmt.Errorf("pypi HTTP 404 from redirected host %q", host)
+		}
 		return nil, false, nil
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -369,4 +372,15 @@ func parseGitHubURL(raw string) *url.URL {
 		return nil
 	}
 	return u
+}
+
+// redirectedHost reports the host of the final request when a redirect took
+// the request away from the host it was sent to. A 404 from another host does
+// not show that PyPI lacks the project (ADR-0042).
+func redirectedHost(req *http.Request, resp *http.Response) (string, bool) {
+	if resp == nil || resp.Request == nil || resp.Request.URL == nil || req == nil || req.URL == nil {
+		return "", false
+	}
+	host := resp.Request.URL.Host
+	return host, !strings.EqualFold(host, req.URL.Host)
 }

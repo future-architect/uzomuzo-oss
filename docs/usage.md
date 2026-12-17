@@ -666,7 +666,9 @@ the public registry answered when the scan asked it about the package:
 ```
 
 `status` is `found`, `not_found` (the registry answered HTTP 404), or `unknown`
-(the request failed in another way, such as 429, 5xx or a timeout). `source` is
+(the request failed in another way, such as 429, 5xx, a timeout, a 404 from a
+host the request was redirected to, or an npm response that names another
+package). `source` is
 `registry.npmjs.org` or `pypi.org`. The field is absent for other ecosystems.
 It describes the package, not the version: a missing version of an existing
 package is `found`.
