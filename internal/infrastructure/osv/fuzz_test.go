@@ -29,8 +29,8 @@ func FuzzCVSS4SeverityResponse(f *testing.F) {
 		if err := json.Unmarshal(body, &vuln); err != nil {
 			return
 		}
-		score, known := scoreCVSS4(vuln.Severity)
-		if known && (math.IsNaN(score) || math.IsInf(score, 0) || score < 0 || score > 10) {
+		score, known, empty := scoreCVSS4(vuln.Severity)
+		if known && (empty || math.IsNaN(score) || math.IsInf(score, 0) || score < 0 || score > 10) {
 			t.Fatalf("invalid score %v for %q", score, body)
 		}
 	})
@@ -121,7 +121,7 @@ func FuzzDecodeAndClassify(f *testing.F) {
 				recs = append(recs, rec)
 			}
 		}
-		state := domain.ClassifyUnmaintained(recs, "crates.io", name, now)
+		state := domain.ClassifyUnmaintainedForRelease(recs, "crates.io", name, now, nil)
 		if !state.Unmaintained {
 			if state.AdvisoryID != "" {
 				t.Fatalf("negative verdict carried evidence %q", state.AdvisoryID)
@@ -257,6 +257,7 @@ func FuzzCheckUnambiguousKeys(f *testing.F) {
 // FuzzCheckUnambiguousByIDKeys exercises the by-ID response parser on valid,
 // ambiguous, malformed, and truncated OSV bodies. It must not panic or hang.
 func FuzzCheckUnambiguousByIDKeys(f *testing.F) {
+	f.Add(`{"id":"RUSTSEC-2022-0054","affected":[{"package":{"ecosystem":"crates.io","name":"wee_alloc"},"database_specific":{"informational":"unmaintained","cvss":null},"severity":[]}]}`)
 	for _, s := range osvFuzzSeeds {
 		f.Add(s)
 	}
@@ -274,12 +275,24 @@ func FuzzCheckUnambiguousByIDKeys(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, body string) {
-		_ = checkUnambiguousByIDKeys([]byte(body))
+		raw := []byte(body)
+		if checkUnambiguousByIDKeys(raw) != nil {
+			return
+		}
+		var v wireVuln
+		if json.Unmarshal(raw, &v) != nil {
+			return
+		}
+		if rec, ok := toRecord(&v); ok {
+			got := projectByID(raw, rec, v.Severity)
+			if got.NoSeverityEntries && (got.Withdrawn || got.CVSS4Known) {
+				t.Fatalf("inconsistent evidence: %+v", got)
+			}
+		}
 	})
 }
 
-// checkAdmissible restates every admission rule ClassifyUnmaintained applies,
-// so a positive verdict can be checked against the input that produced it.
+// checkAdmissible checks the admission rules when no release is supplied.
 func checkAdmissible(rec *domain.AdvisoryRecord, name string, now time.Time) error {
 	if !strings.HasPrefix(rec.ID, "RUSTSEC-") {
 		return fmt.Errorf("non-RustSec advisory %q", rec.ID)

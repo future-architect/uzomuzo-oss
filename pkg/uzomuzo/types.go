@@ -60,8 +60,8 @@ const (
 	SignalEcosystemDelivery   = domain.SignalEcosystemDelivery
 	SignalAllReleasesYanked   = domain.SignalAllReleasesYanked
 
-	// SignalAdvisoryDBUnmaintained carries the advisory ID that reported the
-	// whole package unmaintained (see AdvisoryDBState).
+	// SignalAdvisoryDBUnmaintained carries the advisory ID that marked the
+	// package or its selected release unmaintained (see AdvisoryDBState).
 	SignalAdvisoryDBUnmaintained = domain.SignalAdvisoryDBUnmaintained
 
 	// SignalDormantReleaseBurst lists the releases published together across
@@ -80,10 +80,9 @@ type RepoState = domain.RepoState
 // such as "every published release is yanked" (see ADR-0022).
 type RegistryState = domain.RegistryState
 
-// AdvisoryDBState contains package-level maintenance facts asserted by a
-// third-party advisory database, such as RustSec's unmaintained marker for a
-// cargo crate (see ADR-0025). Nil means the lookup did not run or failed, which
-// is a different claim from "ran and found nothing".
+// AdvisoryDBState reports RustSec maintenance markers for the whole crate or
+// for a range covering Stable, falling back to MaxSemver when Stable is absent.
+// Nil means the lookup did not run or failed. See ADR-0025 and ADR-0041.
 type AdvisoryDBState = domain.AdvisoryDBState
 
 // MaliciousState is the result of checking a package against OSV malicious advisories.
@@ -243,6 +242,7 @@ const (
 type ReleaseInfo = domain.ReleaseInfo
 
 // VersionDetail represents a specific release channel version.
+// MaintenanceNotices holds Cargo maintenance notices excluded from Advisories.
 type VersionDetail = domain.VersionDetail
 
 // Advisory represents a security advisory affecting a version.

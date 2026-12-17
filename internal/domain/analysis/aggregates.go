@@ -70,7 +70,7 @@ type Analysis struct {
 	// (distinct from RepoState, which describes the source repository host).
 	RegistryState *RegistryState
 
-	// AdvisoryDBState holds package-level maintenance facts asserted by a
+	// AdvisoryDBState holds maintenance facts asserted by a
 	// third-party advisory database, distinct from RegistryState (the registry's
 	// own assertions) and from EOL (primary-source lifecycle declarations).
 	AdvisoryDBState *AdvisoryDBState
@@ -349,7 +349,7 @@ func (a *Analysis) IsArchived() bool {
 }
 
 // AdvisoryDBUnmaintained reports whether a third-party advisory database has
-// flagged this package as unmaintained as a whole. See AdvisoryDBState.
+// flagged the package or its selected release as unmaintained. See AdvisoryDBState.
 func (a *Analysis) AdvisoryDBUnmaintained() bool {
 	return a != nil && a.AdvisoryDBState != nil && a.AdvisoryDBState.Unmaintained
 }

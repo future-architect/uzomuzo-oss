@@ -1,7 +1,7 @@
 # 0025. RustSec "unmaintained" is a package-level fact, and it never reaches EOL-Confirmed
 
 Date: 2026-09-07
-Status: Accepted
+Status: Accepted — [ADR-0041](0041-rustsec-maintenance-notices.md) admits ranges covering the selected release and separates maintenance notices from advisory counts.
 
 ## Context
 

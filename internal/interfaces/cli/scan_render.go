@@ -408,10 +408,10 @@ func appendRepoStateMarkers(cell string, a *domain.Analysis) string {
 }
 
 // maxCSVColumns is the widest a CSV row gets: verdict and purl, the two
-// conditional relation columns, then the twenty fixed columns. Rows without
+// conditional relation columns, then the 21 fixed columns. Rows without
 // relation info are shorter — this is the buffer's capacity, not its length.
 // Keep in step with the header built in renderScanCSV.
-const maxCSVColumns = 24
+const maxCSVColumns = 25
 
 // initialRowBufBytes is the starting capacity of the reused table row buffer.
 // A row is a verdict cell, a PURL and four short fields, so most rows fit
@@ -547,6 +547,15 @@ func buildIntegrityDisplay(a *domain.Analysis, verdict domainaudit.Verdict) stri
 	return br.Label
 }
 
+type maintenanceNoticeJSON struct {
+	// ID preserves the listed identifier, including a GHSA mirror.
+	ID string `json:"id"`
+	// Relation describes the notice relative to the scanned package.
+	Relation string `json:"relation"`
+	// Via names the affected dependency and version, or is empty for direct notices.
+	Via string `json:"via"`
+}
+
 // enrichedJSONEntry is the DTO for --format json with full analysis data.
 type enrichedJSONEntry struct {
 	PURL                string                `json:"purl"`
@@ -587,6 +596,9 @@ type enrichedJSONEntry struct {
 	MaxTransitiveAdvisorySeverity string   `json:"max_transitive_advisory_severity,omitempty"`
 	MaxTransitiveCVSS3Score       float64  `json:"max_transitive_cvss3_score,omitempty"`
 	MaxTransitiveCVSS4Score       *float64 `json:"max_transitive_cvss4_score,omitempty"`
+
+	// MaintenanceNotices lists the selected release's notices in advisory order.
+	MaintenanceNotices []maintenanceNoticeJSON `json:"maintenance_notices"`
 
 	Reason string `json:"reason,omitempty"`
 	// DependencyAdvisoryAge names the dependency advisory that decided the
@@ -791,14 +803,15 @@ func newEnrichedJSONEntry(e *domainaudit.AuditEntry) enrichedJSONEntry {
 	maintenance, _ := entryMaintenanceEOL(e, "—")
 
 	je := enrichedJSONEntry{
-		PURL:        e.PURL,
-		Verdict:     string(e.Verdict),
-		Lifecycle:   maintenance,
-		Error:       e.ErrorMsg,
-		Source:      string(e.Source),
-		Via:         e.Via,
-		Relation:    e.Relation.String(),
-		RelationVia: e.ViaParents,
+		PURL:               e.PURL,
+		Verdict:            string(e.Verdict),
+		Lifecycle:          maintenance,
+		Error:              e.ErrorMsg,
+		Source:             string(e.Source),
+		Via:                e.Via,
+		Relation:           e.Relation.String(),
+		RelationVia:        e.ViaParents,
+		MaintenanceNotices: []maintenanceNoticeJSON{},
 	}
 
 	a := e.Analysis
@@ -862,6 +875,10 @@ func newEnrichedJSONEntry(e *domainaudit.AuditEntry) enrichedJSONEntry {
 		}
 
 		if vd := a.ReleaseInfo.LatestVersionDetail(); vd != nil {
+			je.MaintenanceNotices = make([]maintenanceNoticeJSON, len(vd.MaintenanceNotices))
+			for i, n := range vd.MaintenanceNotices {
+				je.MaintenanceNotices[i] = maintenanceNoticeJSON{ID: n.ID, Relation: n.Relation, Via: n.DependencyName}
+			}
 			je.AdvisoryCount = len(vd.Advisories)
 			je.DirectAdvisoryCount = vd.DirectAdvisoryCount()
 			if maxScore := vd.MaxCVSS3(); maxScore > 0 {
@@ -918,7 +935,7 @@ func renderScanCSV(w io.Writer, entries []domainaudit.AuditEntry) error {
 	}
 	header = append(header, "lifecycle", "build_integrity", "build_integrity_score", "successor", "advisory_count", "max_advisory_severity", "max_cvss3_score",
 		"direct_advisory_count", "transitive_advisory_count", "max_transitive_advisory_severity", "max_transitive_cvss3_score",
-		"repo_url", "source", "via", "malicious_advisory", "dormant_release", "archived", "disabled", "max_cvss4_score", "max_transitive_cvss4_score")
+		"repo_url", "source", "via", "malicious_advisory", "dormant_release", "archived", "disabled", "max_cvss4_score", "max_transitive_cvss4_score", "maintenance_notice_count")
 	if err := cw.Write(header); err != nil {
 		return fmt.Errorf("failed to write CSV header: %w", err)
 	}
@@ -933,6 +950,7 @@ func renderScanCSV(w io.Writer, entries []domainaudit.AuditEntry) error {
 		successor := ""
 		repoURL := ""
 		advisoryCount := ""
+		maintenanceNoticeCount := ""
 		maxSeverity := ""
 		maxCVSS3Score := ""
 		maxCVSS4Score := ""
@@ -955,6 +973,7 @@ func renderScanCSV(w io.Writer, entries []domainaudit.AuditEntry) error {
 			if a.ReleaseInfo != nil {
 				if vd := a.ReleaseInfo.LatestVersionDetail(); vd != nil {
 					advisoryCount = fmt.Sprintf("%d", len(vd.Advisories))
+					maintenanceNoticeCount = strconv.Itoa(len(vd.MaintenanceNotices))
 					if maxScore := vd.MaxCVSS3(); maxScore > 0 {
 						maxCVSS3Score = fmt.Sprintf("%.1f", maxScore)
 					}
@@ -999,7 +1018,7 @@ func renderScanCSV(w io.Writer, entries []domainaudit.AuditEntry) error {
 		row = append(row, maintenance, buildIntegrity, buildIntegrityScore, successor, advisoryCount, maxSeverity, maxCVSS3Score,
 			directAdvisoryCount, transitiveAdvisoryCount, maxTransitiveSeverity, maxTransitiveCVSS3Score,
 			repoURL, string(e.Source), e.Via, maliciousAdvisory, dormantRelease,
-			strconv.FormatBool(e.Analysis.IsArchived()), strconv.FormatBool(e.Analysis.IsDisabled()), maxCVSS4Score, maxTransitiveCVSS4Score)
+			strconv.FormatBool(e.Analysis.IsArchived()), strconv.FormatBool(e.Analysis.IsDisabled()), maxCVSS4Score, maxTransitiveCVSS4Score, maintenanceNoticeCount)
 		if err := cw.Write(row); err != nil {
 			return fmt.Errorf("failed to write CSV row for %s: %w", e.PURL, err)
 		}

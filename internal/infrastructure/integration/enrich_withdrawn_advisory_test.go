@@ -86,7 +86,8 @@ func TestWithdrawnAdvisoryDecision(t *testing.T) {
 				if tc.detail != nil {
 					dd.advisoryDetails = map[string]*depsdev.AdvisoryDetail{id: tc.detail}
 				}
-				svc := &IntegrationService{depsdevClient: dd, osvClient: oc}
+				svc := &IntegrationService{depsdevClient: dd}
+				WithOSVClient(oc)(svc)
 				vd := &domain.VersionDetail{Version: "1.0.0"}
 				a := &domain.Analysis{ReleaseInfo: &domain.ReleaseInfo{StableVersion: vd}}
 				if path == "direct" {
@@ -130,7 +131,7 @@ func TestWithdrawnAdvisorySharedDirectAndDependency(t *testing.T) {
 	stable := &domain.VersionDetail{Version: "1.0.0", Advisories: []domain.Advisory{{ID: id}}}
 	max := &domain.VersionDetail{Version: "1.0.0", Advisories: []domain.Advisory{{ID: id}}}
 	a := &domain.Analysis{ReleaseInfo: &domain.ReleaseInfo{StableVersion: stable, MaxSemverVersion: max}}
-	confirmed := svc.enrichAdvisorySeverity(context.Background(), map[string]*domain.Analysis{"p": a}, true)
+	confirmed, _ := svc.enrichAdvisorySeverity(context.Background(), map[string]*domain.Analysis{"p": a}, true)
 	graph := &depsdev.DependenciesResponse{Nodes: []depsdev.DependencyNode{{VersionKey: depsdev.DependencyVersionKey{Name: "self", Version: "1.0.0"}, Relation: "SELF"}}}
 	svc.enrichTransitiveAdvisories(context.Background(), []string{"p"}, map[string]*domain.Analysis{"p": a}, map[string]*depsdev.DependenciesResponse{"p": graph}, confirmed)
 	if len(stable.Advisories) != 0 || len(max.Advisories) != 0 || len(confirmed) != 1 {
@@ -173,7 +174,7 @@ func TestWithdrawnAdvisoryDependencyConfirmationFiltersExisting(t *testing.T) {
 			dd := &stubDepsDevClient{advisoryMissing: map[string]struct{}{id: {}}, transitiveAdvisoryResults: map[string][]depsdev.AdvisoryKey{"dep@1.0.0": {{ID: id}}}}
 			svc := &IntegrationService{depsdevClient: dd, osvClient: oc}
 			analyses := map[string]*domain.Analysis{"p": a}
-			confirmed := svc.enrichAdvisorySeverity(context.Background(), analyses, true)
+			confirmed, _ := svc.enrichAdvisorySeverity(context.Background(), analyses, true)
 			if len(confirmed) != 0 {
 				t.Fatalf("direct pass unexpectedly confirmed withdrawal: %v", confirmed)
 			}

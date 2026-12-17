@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -552,5 +553,73 @@ func TestVersionDetail_DirectOnly(t *testing.T) {
 	}
 	if len(vd.Advisories) != 3 {
 		t.Errorf("receiver mutated: %+v", vd.Advisories)
+	}
+}
+
+// TestLifecycleAfterMaintenanceNotice checks that assessment uses only surviving advisories.
+func TestLifecycleAfterMaintenanceNotice(t *testing.T) {
+	t.Parallel()
+	now := unmaintainedNow
+	old := now.AddDate(-3, 0, 0)
+	dormant := &RepoState{DaysSinceLastCommit: 1000, LatestHumanCommit: &old, CommitStats: &CommitStats{}}
+	missing := &RepoState{DaysSinceLastCommit: 500}
+	low := map[string]*ScoreEntity{"Maintained": NewScoreEntity("Maintained", 0, 10, "")}
+	unknown := noticeEntry("GHSA-real", AdvisoryRelationTransitive)
+	aged := unknown
+	aged.CVSS3Score, aged.RecordLookup, aged.Published = 8.5, AdvisoryRecordFound, old
+	recent := aged
+	recent.Published = now.AddDate(0, 0, -1)
+	const safe = "Dormant but no known vulnerabilities"
+	for _, tc := range []struct {
+		name          string
+		repo          *RepoState
+		published     time.Time
+		scores        map[string]*ScoreEntity
+		remaining     []Advisory
+		label         MaintenanceStatus
+		trace, reason string
+	}{
+		{"dormant", dormant, old, nil, nil, LabelLegacySafe, "inactive_legacy_safe_no_advisories_dormant", safe},
+		{"incomplete", dormant, old, low, nil, LabelLegacySafe, "inactive_legacy_safe_no_advisories_dormant", safe},
+		{"remaining unknown", dormant, old, low, []Advisory{unknown}, LabelStalled, "scorecard_incomplete residual_vuln_dependency_only", "Unmaintained; dependency advisories of unknown severity"},
+		{"aged HIGH", dormant, old, nil, []Advisory{aged}, LabelEOLEffective, "scorecard_missing residual_vuln_dependency_aged", "Unmaintained; HIGH dependency advisory published 2023-01-01, over 730 days ago (GHSA-real in wee_alloc@0.4.5)"},
+		{"recent HIGH", dormant, old, nil, []Advisory{recent}, LabelStalled, "scorecard_missing residual_vuln_dependency_not_aged", "Unmaintained; HIGH advisories only in dependencies; oldest published 2025-12-31, counts from 2028-01-01 (GHSA-real in wee_alloc@0.4.5)"},
+		{"C2a to C2b", missing, old, low, nil, LabelStalled, "inactive_no_commit_C2b_low_maint", "Low maintenance, no commit data"},
+		{"C3a to C3e", missing, old, nil, nil, LabelLegacySafe, "inactive_no_commit_C3e_no_advisory_old_publish", safe},
+		{"C3b to C3d", missing, now.AddDate(0, 0, -500), nil, nil, LabelStalled, "inactive_no_commit_C3d_no_advisory_mid_publish", "No vulnerabilities but no recent releases"},
+		{"C3b with real advisory", missing, now.AddDate(0, 0, -500), nil, []Advisory{unknown}, LabelStalled, "inactive_no_commit_C3b_advisory_recent_publish", "Unpatched vulnerabilities, recent publish"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			entries := append([]Advisory{noticeEntry(rustNotice, AdvisoryRelationTransitive)}, tc.remaining...)
+			kept, moved := PartitionMaintenanceNotices("parent", nil, entries, nil, map[string]AdvisoryRecord{rustNotice: noticeRecord()})
+			vd := &VersionDetail{Version: "1.0.0", PublishedAt: tc.published, Advisories: kept}
+			a := &Analysis{RepoState: tc.repo, ReleaseInfo: &ReleaseInfo{StableVersion: vd}}
+			got, err := NewLifecycleAssessorService().Assess(t.Context(), AssessmentInput{Analysis: a, Scores: tc.scores, Now: now})
+			if err != nil || got == nil {
+				t.Fatalf("assessment=%v error=%v", got, err)
+			}
+			if got.Label != string(tc.label) || got.Reason != tc.reason || !containsString(got.Trace, tc.trace) {
+				t.Errorf("assessment=%+v", got)
+			}
+			count := len(tc.remaining)
+			if n, _ := a.ReleaseInfo.LatestAdvisories(); n != count || vd.DirectAdvisoryCount() != 0 || vd.TransitiveAdvisoryCount() != count || len(moved) != 1 {
+				t.Errorf("kept=%v moved=%v", kept, moved)
+			}
+			signals := map[string]string{}
+			for _, s := range got.Signals {
+				signals[s.Name] = s.Value
+			}
+			if tc.trace != "inactive_no_commit_C2b_low_maint" && signals[SignalAdvisoryCount] != strconv.Itoa(count) {
+				t.Errorf("count signal=%v", signals)
+			}
+			if (signals[SignalTransitiveAdvisoryCount] == "1") != (count == 1) {
+				t.Errorf("transitive signal=%v", signals)
+			}
+			high := tc.name == "aged HIGH" || tc.name == "recent HIGH"
+			if score, known := vd.MaxEffectiveSeverityScore(); known != high || (high && score != 8.5) || (signals[SignalMaxAdvisorySeverity] == "HIGH 8.5") != high {
+				t.Errorf("max=%v known=%v signals=%v", score, known, signals)
+			}
+		})
 	}
 }

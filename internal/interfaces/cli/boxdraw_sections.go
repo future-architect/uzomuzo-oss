@@ -67,21 +67,27 @@ func unmatchedPackageText(u *analysispkg.UnmatchedPackage) string {
 	return fmt.Sprintf("%s (not used: it links to %s)", u.PURL, u.RepoURL)
 }
 
-// writeBoxSignals writes the Signals section — data points that directly
-// influenced the lifecycle verdict. Returns nil if no signals exist.
+// writeBoxSignals writes lifecycle signals and the selected release's maintenance notices.
 func writeBoxSignals(ctx *boxContext) error {
 	a := ctx.analysis
 	if a == nil {
 		return nil
 	}
-	lr := a.GetLifecycleResult()
-	if lr == nil || len(lr.Signals) == 0 {
+	var signals []analysispkg.Signal
+	if lr := a.GetLifecycleResult(); lr != nil {
+		signals = lr.Signals
+	}
+	var notices []analysispkg.Advisory
+	if vd := a.ReleaseInfo.LatestVersionDetail(); vd != nil {
+		notices = vd.MaintenanceNotices
+	}
+	if len(signals) == 0 && len(notices) == 0 {
 		return nil
 	}
 	if err := writeSectionBar(ctx, "Signals"); err != nil {
 		return err
 	}
-	for _, s := range lr.Signals {
+	for _, s := range signals {
 		label := signalDisplayName(s.Name)
 		if s.Role == analysispkg.SignalAbsent {
 			if err := writeLine(ctx, "%s: (unavailable)", label); err != nil {
@@ -92,6 +98,16 @@ func writeBoxSignals(ctx *boxContext) error {
 				return err
 			}
 		}
+	}
+	if len(notices) > 0 {
+		items := make([]string, len(notices))
+		for i, n := range notices {
+			items[i] = n.ID
+			if n.Relation == analysispkg.AdvisoryRelationTransitive {
+				items[i] += " (via " + n.DependencyName + ")"
+			}
+		}
+		return writeLine(ctx, "Maintenance notices: %s", strings.Join(items, ", "))
 	}
 	return nil
 }
