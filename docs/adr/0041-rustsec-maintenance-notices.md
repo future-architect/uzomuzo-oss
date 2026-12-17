@@ -69,7 +69,8 @@ retain precedence. Apply this to Stable and MaxSemver within the existing
   every `affected[].database_specific.cvss` to be absent or null. Check even
   unrelated and unnamed affected entries. Keep scored entries, including a
   known v4 zero, and any ambiguous or unreadable severity, including duplicate
-  or variant keys.
+  or variant keys. The top-level `database_specific.severity` label is not a
+  score and does not keep a notice counted.
 - **GHSA mirrors.** A GHSA can omit the RustSec classification. Its
   `affected` array may be absent or empty. Move it only when one eligible
   RustSec entry on the same release uniquely identifies it as an alias for
