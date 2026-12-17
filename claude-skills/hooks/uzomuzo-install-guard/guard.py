@@ -51,12 +51,15 @@ _URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
 _QUOTED_PART = r"'[^']*(?:'|$)|\"(?:\\.|[^\"\\])*(?:\"|$)"
 _SECRET_VALUE = rf"(?:{_QUOTED_PART}|\\.|[^\s'\"=:])(?:{_QUOTED_PART}|\\.|[^\s'\"])*"
 _SECRET_ARG = re.compile(
-    r"(?i)(?<![^\s;&|(])([^\s=]*(?:auth|password|token|secret|otp|api-?key)[^\s=]*?(?:\s*[=:]\s*|\s+))"
+    r"(?i)(?<![^\s;&|(])([^\s=]*(?:auth|password|token|secret|otp|api-?key)[^\s=]*?(?:\s*[=:]\s*|\s+))(?!\*\*\*)"  # a value already masked stays as it is
     + _SECRET_VALUE)
 # Variable names are matched only in `NAME=value` form: `key` and `pass` are too common in plain words.
-_SECRET_ENV = re.compile(
-    r"(?i)(?<![^\s;&|(])((?=[A-Za-z_])[A-Za-z0-9_]*(?:key|token|secret|password|pass|auth|credential)[A-Za-z0-9_]*\+?=)"
-    + _SECRET_VALUE)
+_SECRET_NAME = r"(?=[A-Za-z_])[A-Za-z0-9_]*(?:key|token|secret|password|pass|auth|credential)[A-Za-z0-9_]*\+?="
+_ASSIGN_START = r"(?i)(?<![^\s;&|(])"
+_SECRET_ENV = re.compile(rf"{_ASSIGN_START}({_SECRET_NAME})" + _SECRET_VALUE)
+# The whole assignment quoted: `"NAME=two words"` or `'NAME=value'`.
+_SECRET_ENV_DQ = re.compile(rf"{_ASSIGN_START}(\")({_SECRET_NAME})(?:\\.|[^\"\\])*(?:\"|$)")
+_SECRET_ENV_SQ = re.compile(rf"{_ASSIGN_START}(')({_SECRET_NAME})[^']*(?:'|$)")
 _URL_TAIL = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]*$")
 _SECRET_SCHEME = re.compile(r"(?i)\b(Bearer|Basic)(\s+)[^\s'\"]+")
 
@@ -484,12 +487,24 @@ def _home(shell: Shell, env: dict[str, str] | None = None, own: bool = False) ->
     return value if _valid_home(value) else ""
 
 
-def _expand(path: str, home: str) -> str:
-    if path == "~":
-        return home
-    if path.startswith("~/"):
-        return os.path.join(home, path[2:])
-    return os.path.expanduser(path)
+def _resolve(value: str, shell: Shell, home: str, base: str = "") -> str | None:
+    """The absolute path a path value names, or None when the hook cannot expand it.
+
+    Every path the hook reads goes through here: the shell's `~` and `~/x` use the effective HOME,
+    a relative path is taken from `base` (default: the modeled current directory), and `~user`,
+    variables, substitutions, globs and braces are unknown. "" stays "" (not set).
+    """
+    if not value:
+        return ""
+    if any(c in value for c in "$`*?[]{}\\\n"):
+        return None
+    if value.startswith("~"):
+        if value != "~" and not value.startswith("~/"):
+            return None  # `~user`
+        if not home:
+            return None
+        value = home if value == "~" else os.path.join(home, value[2:])
+    return os.path.normpath(os.path.join(base or shell.cwd, value))
 
 
 def _forget_context(shell: Shell) -> None:
@@ -1022,15 +1037,17 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell, manage
     home = _home(shell)
     if not home:
         return "registry configuration unknown (HOME cannot be resolved)"
-    userconfig = cli.get("userconfig") or _env_get(env, "npm_config_userconfig") or os.path.join(home, ".npmrc")
-    globalconfig = cli.get("globalconfig") or _env_get(env, "npm_config_globalconfig")
+    userconfig = _resolve(cli.get("userconfig") or _env_get(env, "npm_config_userconfig") or os.path.join(home, ".npmrc"), shell, home)
+    globalconfig = _resolve(cli.get("globalconfig") or _env_get(env, "npm_config_globalconfig"), shell, home)
+    if userconfig is None or globalconfig is None:
+        return "registry configuration unknown (a config path cannot be expanded)"
     for key, value in cli.items():
         # A scope registry for another scope on the command line: treated as private for every name.
         if key.lower().endswith(":registry") and value and _host(value) not in PUBLIC_NPM_HOSTS:
             return f"registry override ({_host(value) or 'unparsable URL'})"
     tail: list[dict[str, str]] = []
     for path in (userconfig, globalconfig):
-        entries = _read_npmrc(os.path.join(shell.cwd, path)) if path else {}
+        entries = _read_npmrc(path) if path else {}
         if entries is None:
             return "npm configuration unreadable"
         tail.append(entries)
@@ -1043,8 +1060,12 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell, manage
         prefix = prefix or cli.get("dir", "")
     elif manager == "yarn":
         prefix = prefix or cli.get("cwd", "")
-    if prefix:
-        projects = [os.path.join(shell.cwd, _expand(prefix, home))]
+    prefix = prefix or _env_get(env, "npm_config_prefix")
+    prefix_dir = _resolve(prefix, shell, home)
+    if prefix_dir is None:
+        return "registry configuration unknown (a config path cannot be expanded)"
+    if prefix_dir:
+        projects = [prefix_dir]
     else:
         projects = [_nearest_dir_with(shell.cwd, ("package.json", "node_modules"))]
         d = os.path.dirname(projects[0])
@@ -1201,21 +1222,24 @@ def _pip_override(options: dict[str, list[str]], shell: Shell, prog: str = "") -
         urls.extend(options.get(opt, []))
     for key in ("PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS") + (() if cli_index else ("PIP_INDEX_URL",)):
         urls.extend(_env_get(env, key).split())
-    config_file = _env_get(env, "PIP_CONFIG_FILE")
+    config_file = _resolve(_env_get(env, "PIP_CONFIG_FILE"), shell, home)
+    xdg = _resolve(_env_get(env, "XDG_CONFIG_HOME"), shell, home)
+    venv = _resolve(_env_get(env, "VIRTUAL_ENV"), shell, home)
+    prog_path = _resolve(prog, shell, home) if "/" in prog else ""
+    if None in (config_file, xdg, venv, prog_path):
+        return "package index configuration unknown (a config path cannot be expanded)"
     paths = [config_file] if config_file and config_file != os.devnull else []
-    xdg = _env_get(env, "XDG_CONFIG_HOME") or os.path.join(home, ".config")
-    paths += ["/etc/pip.conf", "/etc/xdg/pip/pip.conf", os.path.join(xdg, "pip", "pip.conf"),
+    paths += ["/etc/pip.conf", "/etc/xdg/pip/pip.conf", os.path.join(xdg or os.path.join(home, ".config"), "pip", "pip.conf"),
               os.path.join(home, ".pip", "pip.conf")]
-    venv = _env_get(env, "VIRTUAL_ENV")
     if venv:
         paths.append(os.path.join(venv, "pip.conf"))
-    if "/" in prog:
+    if prog_path:
         # pip run by path (`/opt/venv/bin/pip`) reads the pip.conf of that virtual environment.
-        root = os.path.dirname(os.path.dirname(os.path.join(shell.cwd, _expand(prog, home))))
+        root = os.path.dirname(os.path.dirname(prog_path))
         if os.path.exists(os.path.join(root, "pyvenv.cfg")):
             paths.append(os.path.join(root, "pip.conf"))
     for path in paths:
-        found, unreadable = _pip_conf_values(os.path.join(shell.cwd, path), skip_index_url=bool(cli_index))
+        found, unreadable = _pip_conf_values(path, skip_index_url=bool(cli_index))
         if unreadable:
             return "pip configuration unreadable"
         urls.extend(found)
@@ -1245,16 +1269,21 @@ def _uv_override(options: dict[str, list[str]], shell: Shell, uv_pip: bool = Fal
         urls.extend(_uv_index_url(v) for v in options.get(opt, []))
     for key in ("UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_DEFAULT_INDEX", "UV_INDEX", "UV_FIND_LINKS"):
         urls.extend(_uv_index_url(v) for v in _env_get(env, key).split())
-    xdg = _env_get(env, "XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    xdg = _resolve(_env_get(env, "XDG_CONFIG_HOME"), shell, home)
     # --directory moves uv before it reads anything; --project names the project inside it.
-    base = os.path.join(shell.cwd, _expand((options.get("--directory") or [""])[-1], home))
-    project = os.path.join(base, _expand((options.get("--project") or [""])[-1], home))
-    project = _nearest_dir_with(os.path.normpath(project), ("pyproject.toml", "uv.toml"))
+    base = _resolve((options.get("--directory") or [""])[-1], shell, home)
+    project = _resolve((options.get("--project") or [""])[-1], shell, home, base or "") if base is not None else None
     config_file = (options.get("--config-file") or [""])[-1] or _env_get(env, "UV_CONFIG_FILE")
+    config_path = _resolve(config_file, shell, home, base or "") if base is not None else None
+    if None in (xdg, base, project, config_path):
+        return "package index configuration unknown (a config path cannot be expanded)"
+    if config_path and not os.path.exists(config_path):
+        return "package index configuration unknown (the named config file is missing)"  # uv stops with an error
+    project = _nearest_dir_with(project or base or shell.cwd, ("pyproject.toml", "uv.toml"))
     sources = [(os.path.join(project, "pyproject.toml"), ("tool", "uv")),
                (os.path.join(project, "uv.toml"), ()),
-               (os.path.join(xdg, "uv", "uv.toml"), ()),
-               (os.path.join(base, config_file) if config_file else "", ())]
+               (os.path.join(xdg or os.path.join(home, ".config"), "uv", "uv.toml"), ()),
+               (config_path, ())]
     if uv_pip:
         # `[pip]` settings belong to `uv pip` only; `uv add` and `uv sync` never read them.
         sources += [(path, section + ("pip",)) for path, section in sources]
@@ -1344,6 +1373,8 @@ def _redact(text: str, limit: int = COMMAND_LOG_LIMIT) -> str:
     if cut:
         text = _URL_TAIL.sub(r"\1***", text)  # a URL cut before its `@` may end in a password
     # The scheme runs first: `Authorization: Bearer X` would otherwise mask only the word `Bearer`.
+    for quoted in (_SECRET_ENV_DQ, _SECRET_ENV_SQ):  # before the argument rule, which would run past the closing quote
+        text = quoted.sub(r"\1\2***\1", text)
     text = _SECRET_SCHEME.sub(r"\1\2***", _URL_USERINFO.sub(r"\1***@", text))
     return _SECRET_ENV.sub(r"\1***", _SECRET_ARG.sub(r"\1***", text))
 

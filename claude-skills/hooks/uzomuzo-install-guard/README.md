@@ -146,6 +146,15 @@ variable is already exported; otherwise it stays a shell variable until
 `UV_CONFIG_FILE`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, `UV_INDEX` and
 `UV_EXTRA_INDEX_URL`), set by a prefix assignment, a bare assignment (`=` and
 `+=`), `export` or `unset`; a value holding `$` makes the registry unknown.
+Every path the hook reads goes through one expansion step: option values
+(`--userconfig`, `--globalconfig`, `--prefix`, `-C`, `--dir`, `--cwd`,
+`--config-file`, `--directory`, `--project`) and the values of the variables
+above that name a file or directory. `~` and `~/x` use the effective `HOME`
+and a relative path is taken from the modeled current directory; `~user`, `$`,
+backticks, globs and braces make the registry unknown. A missing `--userconfig`,
+`PIP_CONFIG_FILE` or similar file is ignored, as npm and pip do; a missing
+`uv --config-file` or `UV_CONFIG_FILE` file makes the registry unknown, as uv
+stops with an error.
 `env VAR=x cmd` is not read. A `cd` or `export` with leading assignments
 (`FOO=1 cd dir`) is treated like a plain one. When `CDPATH` is set (inherited or assigned), a
 relative `cd` target that does not start with `./` or `../` makes the
@@ -237,7 +246,7 @@ not read, to `$UZOMUZO_INSTALL_GUARD_LOG`, or
 working directory, the command (first 500 characters, with credentials in
 URLs masked; the whole value of any assignment or option whose name
 contains `auth`, `password`, `token`, `secret`, `otp`, `apikey` or `api-key`
-masked; the value of any `NAME=value` whose name contains `key`, `token`,
+masked, also when the whole assignment is quoted (`export "NAME=two words"`); the value of any `NAME=value` whose name contains `key`, `token`,
 `secret`, `password`, `pass`, `auth` or `credential`, in any case, masked;
 and the word after `Bearer` or `Basic` masked; quoted or escaped values with
 spaces included; the command is cut to 500 characters before masking, and

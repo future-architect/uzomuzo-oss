@@ -1212,6 +1212,124 @@ class MaintainerReviewRegressionTest(unittest.TestCase):
             self.assertEqual(guard._redact(command), command)
 
 
+class PathExpansionTest(unittest.TestCase):
+    """Every path value the hook reads is expanded like the shell would, or the registry is unknown."""
+
+    PRIV = "https://private.example/simple"
+    NPM_PRIV = "https://npm.corp.example/"
+
+    def skipped(self, command, env=None, cwd="/nonexistent", home="/nonexistent"):
+        e = guard.extract(command, env or {}, cwd, home)
+        return [(p.name, bool(p.skip)) for p in e.packages]
+
+    def write(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_tilde_config_files_are_read(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as cwd:
+            self.write(os.path.join(home, "corp.npmrc"), f"registry={self.NPM_PRIV}\n")
+            self.write(os.path.join(home, "corp.conf"), f"[global]\nindex-url = {self.PRIV}\n")
+            self.write(os.path.join(home, "corp.toml"), f"index-url = '{self.PRIV}'\n")
+            self.write(os.path.join(home, "prefix", ".npmrc"), f"registry={self.NPM_PRIV}\n")
+            self.write(os.path.join(home, "xdg", "pip", "pip.conf"), f"[global]\nindex-url = {self.PRIV}\n")
+            self.write(os.path.join(home, "xdg", "uv", "uv.toml"), f"index-url = '{self.PRIV}'\n")
+            self.write(os.path.join(home, "venv", "pip.conf"), f"[global]\nindex-url = {self.PRIV}\n")
+            self.write(os.path.join(home, "proj", "uv.toml"), f"index-url = '{self.PRIV}'\n")
+            cases = [
+                "npm --userconfig ~/corp.npmrc i internal",
+                "npm --globalconfig ~/corp.npmrc i internal",
+                "npm_config_userconfig=~/corp.npmrc npm i internal",
+                "NPM_CONFIG_USERCONFIG=~/corp.npmrc npm i internal",
+                "npm_config_globalconfig=~/corp.npmrc npm i internal",
+                "npm --prefix ~/prefix i internal",
+                "npm -C ~/prefix i internal",
+                "npm_config_prefix=~/prefix npm i internal",
+                "pnpm --dir ~/prefix add internal",
+                "yarn --cwd ~/prefix add internal",
+                "PIP_CONFIG_FILE=~/corp.conf pip install internal",
+                "export PIP_CONFIG_FILE=~/corp.conf && pip install internal",
+                "XDG_CONFIG_HOME=~/xdg pip install internal",
+                "VIRTUAL_ENV=~/venv pip install internal",
+                "uv add --config-file ~/corp.toml internal",
+                "UV_CONFIG_FILE=~/corp.toml uv add internal",
+                "uv add --directory ~/proj internal",
+                "uv add --project ~/proj internal",
+                "XDG_CONFIG_HOME=~/xdg uv add internal",
+            ]
+            for command in cases:
+                with self.subTest(command=command):
+                    self.assertEqual(self.skipped(command, cwd=cwd, home=home), [("internal", True)])
+
+    def test_tilde_without_private_config_stays_public(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as cwd:
+            self.write(os.path.join(home, "public.npmrc"), "registry=https://registry.npmjs.org/\n")
+            self.assertEqual(self.skipped("npm --userconfig ~/public.npmrc i x", cwd=cwd, home=home), [("x", False)])
+            # npm ignores a --userconfig file that does not exist.
+            self.assertEqual(self.skipped("npm --userconfig ~/missing.npmrc i x", cwd=cwd, home=home), [("x", False)])
+
+    def test_unexpandable_paths_are_unknown(self):
+        with tempfile.TemporaryDirectory() as home:
+            cases = [
+                "npm --userconfig ~other/x.npmrc i x", "npm --globalconfig ~other/x i x", "npm --prefix ~other i x",
+                "npm --userconfig 'a*' i x", "npm -C '{a,b}' i x",
+                "PIP_CONFIG_FILE=~other/x pip install x", "XDG_CONFIG_HOME=~other pip install x",
+                "VIRTUAL_ENV='a?b' pip install x", "uv add --config-file ~other/x.toml x",
+                "uv add --config-file 'a*' x", "uv add --directory ~other x", "uv add --project ~other x",
+                "UV_CONFIG_FILE=~other/x uv add x", "XDG_CONFIG_HOME=~other uv add x",
+            ]
+            for command in cases:
+                with self.subTest(command=command):
+                    self.assertEqual(self.skipped(command, cwd=home, home=home), [("x", True)])
+
+    def test_missing_explicit_uv_config_file_is_unknown(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(self.skipped("uv add --config-file ~/missing.toml x", cwd=home, home=home), [("x", True)])
+            self.assertEqual(self.skipped("UV_CONFIG_FILE=~/missing.toml uv add x", cwd=home, home=home), [("x", True)])
+
+    def test_tilde_follows_the_effective_home(self):
+        with tempfile.TemporaryDirectory() as start, tempfile.TemporaryDirectory() as corp:
+            self.write(os.path.join(corp, "corp.npmrc"), f"registry={self.NPM_PRIV}\n")
+            self.assertEqual(self.skipped(f"HOME={corp} npm --userconfig ~/corp.npmrc i x", {"HOME": start}, start, start),
+                             [("x", True)])
+
+    def test_resolve_helper(self):
+        shell = guard.Shell(cwd="/work", env={}, home="/h")
+        table = [("", ""), ("a/b", "/work/a/b"), ("/abs/../x", "/x"), ("~", "/h"), ("~/c", "/h/c"), ("~x", None),
+                 ("~x/c", None), ("$A/b", None), ("`a`", None), ("a*", None), ("a?", None), ("a[1]", None),
+                 ("{a,b}", None), ("a\\b", None)]
+        for value, want in table:
+            with self.subTest(value=value):
+                self.assertEqual(guard._resolve(value, shell, "/h"), want)
+        self.assertIsNone(guard._resolve("~/x", shell, ""))
+        self.assertEqual(guard._resolve("c", shell, "/h", "/base"), "/base/c")
+
+
+class QuotedAssignmentMaskTest(unittest.TestCase):
+    def test_every_assignment_form_masks_the_value(self):
+        names = ["DB_PASS", "api_key", "MY_TOKEN", "X_SECRET", "DB_PASSWORD", "AUTH", "x_credential", "KEY", "PASS"]
+        forms = ["export {n}={v}", 'export "{n}={v}"', "export '{n}={v}'", 'export {n}="{v}"', "export {n}='{v}'",
+                 'declare -x "{n}={v}"', 'declare "{n}={v}"', '{n}={v} npm i x', '"{n}={v}" npm i x',
+                 "'{n}={v}' npm i x", '{n}="{v}" npm i x', '{n}="{v}"', '"{n}={v}"', 'readonly "{n}={v}"']
+        for name in names:
+            for form in forms:
+                for value in ("FAKE", "two FAKE words"):
+                    if " " in value and "{v}\"" not in form and "{v}'" not in form:
+                        continue  # an unquoted value cannot hold spaces
+                    command = form.format(n=name, v=value) + "; npm i example"
+                    with self.subTest(command=command):
+                        masked = guard._redact(command)
+                        self.assertNotIn("FAKE", masked)
+                        self.assertIn("***", masked)
+                        self.assertIn("npm i example", masked)
+
+    def test_quoted_assignment_keeps_the_rest(self):
+        self.assertEqual(guard._redact('export "DB_PASS=FAKE"; npm i example'), 'export "DB_PASS=***"; npm i example')
+        self.assertEqual(guard._redact("export 'A_KEY=two FAKE words' && pip install x"), "export 'A_KEY=***' && pip install x")
+        self.assertEqual(guard._redact('export "HOME=/x y"; npm i example'), 'export "HOME=/x y"; npm i example')
+
+
 class RandomInputTest(unittest.TestCase):
     """Random commands and scanner answers: the hook never raises, never allows, and prints JSON or nothing."""
 
