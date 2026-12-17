@@ -670,11 +670,15 @@ when any of these holds:
 - the registry request failed (rate limiting, a server error, a timeout, a
   response that is not valid JSON, or a response over the size limit);
 - the registry answered 404 (the package is not found);
-- no publish time in the response could be read;
-- the package has no versions (npm) or no release with a file (PyPI);
+- no publish time in the response could be read (npm: no version `time`
+  entries; PyPI: no release with an uploaded file);
 - the earliest publish time is later than the scan time;
 - the input is a PyPI PURL with a namespace, which names no PyPI project;
-- the input is a GitHub URL rather than a package PURL.
+- the input is a GitHub URL that uzomuzo could not resolve to an npm or PyPI
+  package.
+
+An npm package whose every version was unpublished keeps its publish times, so
+it gets `package_age` with `version_count: 0`.
 
 A tool that acts on `new_package` should treat a missing `package_age` as
 "not checked", not as "old". npm input without a version costs one extra
