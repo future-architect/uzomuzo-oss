@@ -32,8 +32,11 @@ Copy `guard.py` somewhere stable and add this to `.claude/settings.json`
 Hooks are read when Claude Code starts, so restart the session after editing.
 A scan of one package usually takes 2–5 seconds; a command without a version
 usually scans twice (see below), and an occasional scan takes 20–30 seconds.
-After 50 seconds the hook stops waiting, makes no decision (Claude Code's normal
-permission rules apply) and tells Claude what was not checked.
+After 50 seconds in total the hook stops waiting and tells Claude what was not
+checked. If the first scan did not finish, it makes no decision (Claude Code's
+normal permission rules apply). If only the second scan (the current release)
+did not finish, the first scan's result still decides: an `ask` from the
+`package_age` the first scan reported still stands.
 
 ## What it decides
 
@@ -47,11 +50,11 @@ Rows are checked from the top; the first that applies to a package decides it.
 | the name is served by a registry override that is not the public registry | no decision; the name is not sent to uzomuzo |
 | a malicious record covers every version (`lodahs`), whatever the command says about versions | `deny` |
 | malicious record for the exact version in the command (`chalk@5.6.1`) | `deny` |
-| `existence.status: not_found` (needs a uzomuzo that reports it) | no decision; Claude is told the name is not on the public registry and not to guess a similar name |
-| the scan failed or returned an `error`, or `malicious_check` is `unknown` | no decision; Claude is told what was not checked |
+| `existence.status: not_found` (uzomuzo v0.14.0 or later) | no decision; Claude is told the name is not on the public registry and not to guess a similar name |
+| the first scan failed, either scan returned an `error`, or `malicious_check` is `unknown` in either scan | no decision; Claude is told what was not checked |
 | no version in the command, and the current release (scanned as a candidate) has a version-specific malicious record | `ask` |
 | version range, or a tag other than `latest` (`chalk@^5`, `numpy>=2`) | `ask` |
-| `package_age.new_package`: first published 45 days ago or less (needs a uzomuzo that reports it) | `ask` |
+| `package_age.new_package`: first published 45 days ago or less (uzomuzo v0.14.0 or later) | `ask` |
 | nothing found | no decision |
 
 - **The hook never returns `allow`.** An explicit `allow` would skip the
@@ -89,14 +92,20 @@ UTC.
 `npm install|i|add`, `pnpm add`, `yarn add`, `npx` (the package to run, or
 `--package`), `pip install`, `pip3 install`, `python -m pip install`,
 `uv pip install`, `uv add`, with global options before the subcommand
-(`npm -g install`, `pip -q install`). Commands joined with `&&`, `||`, `;` or
-`|` are read one by one; line continuations, comments and redirections are
-removed; leading `VAR=value` assignments apply to that command, and `export`
-and `cd` apply to the commands after them.
+(`npm -g install`, `pip -q install`, `npm --fetch-retries 2 install`).
+Commands joined with `&&`, `||`, `;` or `|` are read one by one; quoted
+punctuation (`echo '>'`) stays part of a word; line continuations, comments and
+redirections are removed; leading `VAR=value` assignments apply to that
+command, and `export` and `cd` apply to the commands after them. An `export`
+or `cd` that may not have run (after `||`, or after `&&` when the chain then
+continues with `;`, `|` or `||`) makes the registry unknown for the commands
+after it, and so does `npm config`, `pnpm config`, `yarn config` or
+`pip config`.
 
 Not read (the hook adds a note instead): requirements files (`-r`), editable
 installs (`-e`), paths, tarballs, URLs and git specs (for example a package
-installed from a CDN URL), GitHub shorthand (`user/repo`), `npm install`
+installed from a CDN URL), GitHub shorthand (`user/repo`, also after an
+alias: `x@user/repo`), `npm install`
 without names (installs from `package.json`), commands under `sudo`, `env`,
 `xargs` or a nested shell, and commands that use `$(...)` or backticks. An
 agent can also add a dependency by editing `package.json` or
@@ -112,16 +121,38 @@ the hook cannot tell (an unreadable configuration file, `cd` to a variable),
 it does not send the name either.
 
 - npm, pnpm, yarn, npx: a scope registry (`@scope:registry=`) wins over the
-  default registry, as in npm. Sources, highest first: command-line options,
+  default registry, as in npm. Sources, highest first: command-line options
+  (`--registry` and npm's abbreviations of it such as `--reg`, and
+  `--@scope:registry`; a scope registry on the command line that is not the
+  public registry skips every name in that command, whatever its scope),
   `npm_config_*` environment variables, the project `.npmrc`, the user
-  `.npmrc` (or `--userconfig`), `--globalconfig`.
+  `.npmrc` (or `--userconfig`, `npm_config_userconfig`), and `--globalconfig`
+  or `npm_config_globalconfig`. The project `.npmrc` is the one in the
+  `--prefix`/`-C` directory, or else in the nearest directory up from the
+  working directory that has `package.json` or `node_modules` (the working
+  directory when none has).
 - pip: `-i`/`--index-url`, `--extra-index-url`, `-f`/`--find-links`,
   `--no-index`, `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, `PIP_FIND_LINKS`,
-  `PIP_NO_INDEX`, `PIP_CONFIG_FILE`, and `pip.conf` in the usual places
-  (including the virtual environment).
-- uv: its own options and `UV_*` variables, `[tool.uv]` in `pyproject.toml`,
-  `uv.toml`, and the user `uv.toml`. uv does not read pip's settings, and pip
-  does not read uv's.
+  `PIP_NO_INDEX`, `PIP_CONFIG_FILE`, `pip.conf` in `/etc`, `/etc/xdg/pip`,
+  the user's config directories, `$VIRTUAL_ENV`, and the virtual environment
+  that pip is run from when it is run by path (`/opt/venv/bin/pip install`,
+  `venv/bin/python -m pip install`; the directory two levels up, if it has
+  `pyvenv.cfg`).
+- uv: its own options and `UV_*` variables, `--config-file`/`UV_CONFIG_FILE`,
+  `[tool.uv]` in `pyproject.toml` and `uv.toml` in the nearest directory that
+  has either file, searched upwards from the working directory (or from
+  `--directory`, then `--project`), and the user `uv.toml`. uv does not read
+  pip's settings, and pip does not read uv's.
+
+Not read, so a private name can still be sent to uzomuzo in these cases: the
+npm global config file at its default place (only `--globalconfig` and
+`npm_config_globalconfig` are read), npm's `prefix` setting from the
+environment or an `.npmrc`, abbreviations of npm options other than
+`--registry`, `.yarnrc.yml` (`npmRegistryServer`) and other pnpm or yarn
+settings outside `.npmrc`, the `pip.conf` of a virtual environment that is
+active only through `PATH` (plain `pip` with no `VIRTUAL_ENV`), uv's system
+config (`/etc/uv/uv.toml`), and uv settings in a directory above the nearest
+`pyproject.toml` or `uv.toml`.
 
 An override that points at `registry.npmjs.org`, `registry.yarnpkg.com` or
 `pypi.org` is not treated as private. Notes name only the registry host; URLs
@@ -135,7 +166,9 @@ not read, to `$UZOMUZO_INSTALL_GUARD_LOG`, or
 `$XDG_CACHE_HOME/uzomuzo/install-guard.jsonl` (default
 `~/.cache/uzomuzo/install-guard.jsonl`). Each line has the time, session id,
 working directory, the command (first 500 characters, with credentials in
-URLs and `token=`/`password=` values masked), name, requested version, the
+URLs masked, and the whole value of any assignment or option whose name
+contains `auth`, `password`, `token`, `secret` or `otp` masked, quoted values
+with spaces included), name, requested version, the
 PURLs scanned, the facts read (`malicious`, `malicious_check`, `existence`,
 `package_age`, `stable_version`, `error`), the decision and the reason. The
 file is created readable only by you; it may contain private package names.

@@ -44,7 +44,11 @@ _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _OPERATOR = re.compile(r"&&|\|\||;;|;&|\|&|&>>|&>|>>|>&|<&|[;&|()<>\n]")
 _REDIRECT = re.compile(r"^\d*(?:[<>]|>>|>&|<&|&>|&>>)")
 _URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
-_SECRET_ARG = re.compile(r"(?i)(\S*(?:_auth|authtoken|password|token)\S*?(?:\s*[=:]\s*|\s+))[^\s=:]\S*")
+# A value is masked whole, including quoted parts with spaces (`X_PASSWORD='two words'`).
+_QUOTED_PART = r"'[^']*(?:'|$)|\"(?:\\.|[^\"\\])*(?:\"|$)"
+_SECRET_ARG = re.compile(
+    r"(?i)(\S*(?:auth|password|token|secret|otp)\S*?(?:\s*[=:]\s*|\s+))"
+    rf"(?:{_QUOTED_PART}|[^\s'\"=:])(?:{_QUOTED_PART}|[^\s'\"])*")
 
 # Per-manager options that take a separate value. Anything else starting with
 # "-" is a flag. Separate tables because the same letter means different
@@ -52,7 +56,21 @@ _SECRET_ARG = re.compile(r"(?i)(\S*(?:_auth|authtoken|password|token)\S*?(?:\s*[
 _NPM_VALUE_OPTS = {
     "--registry", "--prefix", "-C", "--workspace", "-w", "--tag", "--omit", "--include",
     "--cache", "--userconfig", "--globalconfig", "--save-prefix", "--loglevel", "--install-strategy",
+    "--otp",
 }
+_NPM_INSTALL_SUBCOMMANDS = {"install", "i", "add", "in", "isntall", "ins", "inst", "insta", "instal", "isnt",
+                            "isnta", "isntal"}
+# Subcommands the hook acts on, per manager. Used to tell an unknown global
+# option's value (`npm --fetch-retries 2 i x`) from the subcommand.
+_KNOWN_SUBCOMMANDS = {
+    "npm": _NPM_INSTALL_SUBCOMMANDS | {"config", "c", "set"},
+    "pnpm": {"add", "config", "set"},
+    "yarn": {"add", "config"},
+    "pip": {"install", "config"},
+    "uv": {"pip", "add"},
+}
+# Subcommands that change the package manager's configuration.
+_CONFIG_SUBCOMMANDS = {"npm": {"config", "c", "set"}, "pnpm": {"config", "set"}, "yarn": {"config"}, "pip": {"config"}}
 _NPX_VALUE_OPTS = _NPM_VALUE_OPTS | {"-p", "--package", "-c", "--call"}
 _PNPM_YARN_VALUE_OPTS = _NPM_VALUE_OPTS | {"--filter", "-F", "--dir", "--cwd", "--network-timeout", "--modules-folder"}
 _PIP_GLOBAL_VALUE_OPTS = {"--log", "--proxy", "--retries", "--timeout", "--exists-action", "--cert",
@@ -157,7 +175,7 @@ def tokenize(command: str) -> list[tuple[str, list[str]]] | None:
     """
     text = strip_comments(command.replace("\\\r\n", "").replace("\\\n", ""))
     try:
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|<>()\n")
+        lexer = shlex.shlex(_protect_quoted(text), posix=True, punctuation_chars=_PUNCT)
         lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
         lexer.commenters = ""
@@ -190,8 +208,40 @@ def tokenize(command: str) -> list[tuple[str, list[str]]] | None:
                 words.pop()
             skip_next = True
             continue
-        segments[-1][1].append(tok)
+        segments[-1][1].append(tok.translate(_UNPROTECT))
     return [(sep, words) for sep, words in segments if words]
+
+
+_PUNCT = ";&|<>()\n"
+# shlex drops quoting before it reports punctuation, so `echo '>'` would look like
+# a redirection. Quoted or escaped punctuation is swapped for private-use
+# characters before lexing and swapped back inside words.
+_PROTECT = {c: chr(0xE000 + i) for i, c in enumerate(_PUNCT)}
+_UNPROTECT = str.maketrans({v: k for k, v in _PROTECT.items()})
+
+
+def _protect_quoted(text: str) -> str:
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'" and i + 1 < len(text):
+            out.append(c + _PROTECT.get(text[i + 1], text[i + 1]))
+            i += 2
+            continue
+        if quote:
+            if c == quote:
+                quote = ""
+                out.append(c)
+            else:
+                out.append(_PROTECT.get(c, c))
+        else:
+            if c in "'\"":
+                quote = c
+            out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extraction:
@@ -208,21 +258,26 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
             result.notes.append("not checked: the command could not be read without a shell")
         return result
     shell = Shell(cwd=cwd, env=dict(env), home=home)
-    conditional_change = False
+    # A cd/export after `&&` ran for every later command joined by `&&`; once the
+    # chain continues with anything else, it may not have run. After `||` it may
+    # not have run for any later command.
+    pending = False
     for sep, seg in segments:
-        if sep in (";", "&", "|", "||") and conditional_change:
-            # A cd/export inside an && / || chain may not have run.
+        if pending and sep != "&&":
             shell.cwd_known = False
             shell.env_known = False
-            conditional_change = False
+            pending = False
         try:
             _extract_simple(sep, seg, shell, result)
         except Exception as exc:  # one unreadable command must not hide the others
             result.notes.append(f"not checked: a command could not be read ({type(exc).__name__})")
-        if seg and os.path.basename(seg[0]) in ("cd", "export") and sep in ("&&", "||"):
-            conditional_change = True
-        elif seg and _ENV_ASSIGN.match(seg[0]) and all(_ENV_ASSIGN.match(w) for w in seg) and sep in ("&&", "||"):
-            conditional_change = True
+        changes = seg and (os.path.basename(seg[0]) in ("cd", "export")
+                           or all(_ENV_ASSIGN.match(w) for w in seg))
+        if changes and sep == "||":
+            shell.cwd_known = False
+            shell.env_known = False
+        elif changes and sep == "&&":
+            pending = True
     return result
 
 
@@ -236,7 +291,7 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
         shell.env = seg_env  # bare assignments persist in the shell
         return
     head = os.path.basename(seg[0])
-    if head in ("npm", "pnpm", "yarn", "pip", "pip3", "uv") and any(w in ("config", "set") for w in seg[1:3]):
+    if _changes_config(head, seg[1:]):
         # A configuration change in the same command line: later installs may use another registry.
         shell.env_known = False
         return
@@ -254,7 +309,22 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
             result.notes.append(f"not checked: install under `{head}` is not read")
         return
     local = Shell(cwd=shell.cwd, env=seg_env, home=shell.home, cwd_known=shell.cwd_known, env_known=shell.env_known)
-    _extract_segment(head, seg[1:], local, result)
+    _extract_segment(head, seg[1:], local, result, seg[0])
+
+
+def _changes_config(head: str, args: list[str]) -> bool:
+    """True when the command is the manager's own config subcommand (`npm config set`, `pip config set`)."""
+    if re.fullmatch(r"python(3(\.\d+)?)?", head) and args[:2] == ["-m", "pip"]:
+        head, args = "pip", args[2:]
+    head = "pip" if head == "pip3" else head
+    if head not in _CONFIG_SUBCOMMANDS:
+        return False
+    sub, _, _ = _subcommand(_npm_normalize(args) if head != "pip" else args, _manager_value_opts(head), head)
+    return sub in _CONFIG_SUBCOMMANDS[head]
+
+
+def _manager_value_opts(head: str) -> set[str]:
+    return {"npm": _NPM_VALUE_OPTS, "pip": _PIP_GLOBAL_VALUE_OPTS, "uv": _UV_VALUE_OPTS}.get(head, _PNPM_YARN_VALUE_OPTS)
 
 
 def _change_dir(shell: Shell, args: list[str]) -> None:
@@ -272,42 +342,85 @@ def _looks_like_install(text: str) -> bool:
     return bool(re.search(r"\b(npm|pnpm|yarn|pip3?|uv)\b.*\b(install|i|add)\b|\bnpx\b", text))
 
 
-def _subcommand(args: list[str], value_opts: set[str]) -> tuple[str, list[str], list[str]]:
-    """Return (subcommand, options before it, arguments after it)."""
+def _subcommand(args: list[str], value_opts: set[str], manager: str) -> tuple[str, list[str], list[str]]:
+    """Return (subcommand, options before it, arguments after it).
+
+    An unknown `--long` option followed by a word that is not a known subcommand
+    and then by one that is takes that word as its value; it is returned as
+    `--long=value` so later option parsing does not read the value as a package.
+    """
+    known = _KNOWN_SUBCOMMANDS.get(manager, set())
+    pre: list[str] = []
     i = 0
     while i < len(args):
         a = args[i]
         if a.startswith("-") and a != "-":
             if "=" not in a and a in value_opts and i + 1 < len(args):
+                pre += [a, args[i + 1]]
+                i += 2
+            elif (a.startswith("--") and "=" not in a and i + 2 < len(args) and args[i + 1] not in known
+                  and not args[i + 1].startswith("-") and args[i + 2] in known):
+                pre.append(f"{a}={args[i + 1]}")
+                i += 2
+            else:
+                pre.append(a)
                 i += 1
-            i += 1
             continue
-        return a, args[:i], args[i + 1:]
-    return "", args, []
+        return a, pre, args[i + 1:]
+    return "", pre, []
 
 
-def _extract_segment(head: str, args: list[str], shell: Shell, result: Extraction) -> None:
+def _npm_normalize(args: list[str]) -> list[str]:
+    """Spell registry options as npm reads them.
+
+    npm accepts unambiguous abbreviations (`--reg` = `--registry`), and
+    `--@scope:registry URL` takes a separate value; both are rewritten to `--key=value`.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            out.extend(args[i:])
+            break
+        if a.startswith("--"):
+            key, eq, val = a.partition("=")
+            name = key[2:].lower()
+            if name.endswith(":registry") or (len(name) >= 3 and "registry".startswith(name)):
+                if not name.endswith(":registry"):
+                    key = "--registry"
+                if not eq and i + 1 < len(args):
+                    out.append(f"{key}={args[i + 1]}")
+                    i += 2
+                    continue
+                a = key + eq + val
+        out.append(a)
+        i += 1
+    return out
+
+
+def _extract_segment(head: str, args: list[str], shell: Shell, result: Extraction, prog: str = "") -> None:
     if head == "npm":
-        sub, pre, rest = _subcommand(args, _NPM_VALUE_OPTS)
-        if sub in ("install", "i", "add", "in", "isntall", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal"):
+        sub, pre, rest = _subcommand(_npm_normalize(args), _NPM_VALUE_OPTS, "npm")
+        if sub in _NPM_INSTALL_SUBCOMMANDS:
             _npm_install(pre + rest, shell, result, "npm", _NPM_VALUE_OPTS)
     elif head in ("pnpm", "yarn"):
-        sub, pre, rest = _subcommand(args, _PNPM_YARN_VALUE_OPTS)
+        sub, pre, rest = _subcommand(_npm_normalize(args), _PNPM_YARN_VALUE_OPTS, head)
         if sub == "add":
             _npm_install(pre + rest, shell, result, head, _PNPM_YARN_VALUE_OPTS)
     elif head == "npx":
-        _npx(args, shell, result)
+        _npx(_npm_normalize(args), shell, result)
     elif head in ("pip", "pip3"):
-        sub, pre, rest = _subcommand(args, _PIP_GLOBAL_VALUE_OPTS)
+        sub, pre, rest = _subcommand(args, _PIP_GLOBAL_VALUE_OPTS, "pip")
         if sub == "install":
-            _pip_install(pre + rest, shell, result, uv=False)
+            _pip_install(pre + rest, shell, result, uv=False, prog=prog)
     elif re.fullmatch(r"python(3(\.\d+)?)?", head):
         if args[:2] == ["-m", "pip"]:
-            sub, pre, rest = _subcommand(args[2:], _PIP_GLOBAL_VALUE_OPTS)
+            sub, pre, rest = _subcommand(args[2:], _PIP_GLOBAL_VALUE_OPTS, "pip")
             if sub == "install":
-                _pip_install(pre + rest, shell, result, uv=False)
+                _pip_install(pre + rest, shell, result, uv=False, prog=prog)
     elif head == "uv":
-        sub, pre, rest = _subcommand(args, _UV_VALUE_OPTS)
+        sub, pre, rest = _subcommand(args, _UV_VALUE_OPTS, "uv")
         if sub == "pip" and rest[:1] == ["install"]:
             _pip_install(pre + rest[1:], shell, result, uv=True)
         elif sub == "add":
@@ -422,6 +535,8 @@ def parse_npm_spec(spec: str) -> Package | None:
         return None
     if ver.lower().startswith(("git+", "git:", "http:", "https:", "file:", "github:")):
         return None
+    if "/" in ver:
+        return None  # GitHub shorthand after an alias (x@user/repo)
     name = name.lower()
     if ver in ("", "latest"):
         return Package("npm", name, ver, "none")
@@ -466,14 +581,21 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell) -> str
         return "registry configuration unknown (unexpanded shell variable)"
     userconfig = cli.get("userconfig") or _env_get(env, "npm_config_userconfig") or os.path.join(shell.home, ".npmrc")
     globalconfig = cli.get("globalconfig") or _env_get(env, "npm_config_globalconfig")
+    # The project .npmrc is the one in npm's local prefix: --prefix when given,
+    # otherwise the nearest directory up from cwd with package.json or node_modules.
     prefix = cli.get("prefix") or cli.get("C") or ""
-    for path in (".npmrc", os.path.join(prefix, ".npmrc") if prefix else "", userconfig, globalconfig):
+    project = os.path.join(shell.cwd, os.path.expanduser(prefix)) if prefix else _nearest_dir_with(shell.cwd, ("package.json", "node_modules"))
+    for path in (os.path.join(project, ".npmrc"), userconfig, globalconfig):
         if not path:
             continue
         entries = _read_npmrc(os.path.join(shell.cwd, path))
         if entries is None:
             return "npm configuration unreadable"
         configs.append(entries)
+    for key, value in cli.items():
+        # A scope registry for another scope on the command line: treated as private for every name.
+        if key.lower().endswith(":registry") and value and _host(value) not in PUBLIC_NPM_HOSTS:
+            return f"registry override ({_host(value) or 'unparsable URL'})"
     registry = ""
     if scope:
         for cfg in configs:
@@ -495,7 +617,7 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell) -> str
 # ---------------------------------------------------------------- pip and uv
 
 
-def _pip_install(args: list[str], shell: Shell, result: Extraction, uv: bool) -> None:
+def _pip_install(args: list[str], shell: Shell, result: Extraction, uv: bool, prog: str = "") -> None:
     positional, options = split_options(args, _UV_VALUE_OPTS if uv else _PIP_VALUE_OPTS, abbreviations=not uv)
     for opt in ("-r", "--requirement"):
         for path in options.get(opt, []):
@@ -503,7 +625,7 @@ def _pip_install(args: list[str], shell: Shell, result: Extraction, uv: bool) ->
     for opt in ("-e", "--editable"):
         for path in options.get(opt, []):
             result.notes.append(f"not checked: editable install `{_redact(path)}`")
-    override = _uv_override(options, shell) if uv else _pip_override(options, shell)
+    override = _uv_override(options, shell) if uv else _pip_override(options, shell, prog)
     for spec in positional:
         pkg = parse_pip_spec(spec)
         if pkg is None:
@@ -573,11 +695,11 @@ def _unexpanded(*values: str) -> bool:
     return any("$" in v for v in values if v)
 
 
-def _pip_override(options: dict[str, list[str]], shell: Shell) -> str:
+def _pip_override(options: dict[str, list[str]], shell: Shell, prog: str = "") -> str:
     """pip: the command line replaces the index URL from the environment and pip.conf; extra indexes add up."""
     env = shell.env
     pip_vars = [v for k, v in env.items() if k.upper().startswith("PIP_")]
-    if _unexpanded(*pip_vars, *[v for vals in options.values() for v in vals]):
+    if _unexpanded(prog, *pip_vars, *[v for vals in options.values() for v in vals]):
         return "package index configuration unknown (unexpanded shell variable)"
     if not shell.cwd_known or not shell.env_known:
         return "package index configuration unknown (an earlier cd or export may not have run)"
@@ -597,6 +719,11 @@ def _pip_override(options: dict[str, list[str]], shell: Shell) -> str:
     venv = _env_get(env, "VIRTUAL_ENV")
     if venv:
         paths.append(os.path.join(venv, "pip.conf"))
+    if "/" in prog:
+        # pip run by path (`/opt/venv/bin/pip`) reads the pip.conf of that virtual environment.
+        root = os.path.dirname(os.path.dirname(os.path.join(shell.cwd, os.path.expanduser(prog))))
+        if os.path.exists(os.path.join(root, "pyvenv.cfg")):
+            paths.append(os.path.join(root, "pip.conf"))
     for path in paths:
         found, unreadable = _pip_conf_values(os.path.join(shell.cwd, path), skip_index_url=bool(cli_index))
         if unreadable:
@@ -626,13 +753,17 @@ def _uv_override(options: dict[str, list[str]], shell: Shell) -> str:
     for key in ("UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_DEFAULT_INDEX", "UV_INDEX", "UV_FIND_LINKS"):
         urls.extend(_uv_index_url(v) for v in _env_get(env, key).split())
     xdg = _env_get(env, "XDG_CONFIG_HOME") or os.path.join(shell.home, ".config")
+    # --directory moves uv before it reads anything; --project names the project inside it.
+    base = os.path.join(shell.cwd, os.path.expanduser((options.get("--directory") or [""])[-1]))
+    project = os.path.join(base, os.path.expanduser((options.get("--project") or [""])[-1]))
+    project = _nearest_dir_with(os.path.normpath(project), ("pyproject.toml", "uv.toml"))
     config_file = (options.get("--config-file") or [""])[-1] or _env_get(env, "UV_CONFIG_FILE")
-    for path, section in ((os.path.join(shell.cwd, "pyproject.toml"), ("tool", "uv")),
-                          (os.path.join(shell.cwd, "pyproject.toml"), ("tool", "uv", "pip")),
-                          (os.path.join(shell.cwd, "uv.toml"), ("pip",)),
-                          (os.path.join(shell.cwd, "uv.toml"), ()),
+    for path, section in ((os.path.join(project, "pyproject.toml"), ("tool", "uv")),
+                          (os.path.join(project, "pyproject.toml"), ("tool", "uv", "pip")),
+                          (os.path.join(project, "uv.toml"), ("pip",)),
+                          (os.path.join(project, "uv.toml"), ()),
                           (os.path.join(xdg, "uv", "uv.toml"), ()),
-                          (os.path.join(shell.cwd, config_file) if config_file else "", ())):
+                          (os.path.join(base, config_file) if config_file else "", ())):
         if not path or not os.path.exists(path):
             continue
         found, unreadable = _uv_toml_urls(path, section)
@@ -640,6 +771,18 @@ def _uv_override(options: dict[str, list[str]], shell: Shell) -> str:
             return "uv configuration unreadable"
         urls.extend(found)
     return _first_non_public(urls)
+
+
+def _nearest_dir_with(start: str, names: tuple[str, ...]) -> str:
+    """The nearest directory from start upwards that holds one of names; start when none does."""
+    d = start
+    while True:
+        if any(os.path.exists(os.path.join(d, n)) for n in names):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return start
+        d = parent
 
 
 def _uv_toml_urls(path: str, section: tuple[str, ...]) -> tuple[list[str], bool]:

@@ -364,6 +364,133 @@ class ThirdReviewRegressionTest(unittest.TestCase):
         self.assertNotIn("FAKE", guard._redact("npm config set //registry.npmjs.org/:_authToken FAKE && npm i x"))
 
 
+class FourthReviewRegressionTest(unittest.TestCase):
+    """Inputs from the fourth review."""
+
+    def write(self, path: str, text: str) -> None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_forms(self):
+        cases = [
+            # 1: `config` after `i` is a package name, not the config subcommand.
+            ("npm i config chalk@5.6.1", [("npm", "config", "none", ""), ("npm", "chalk", "exact", "5.6.1")]),
+            # 2: a global option with a value before the subcommand.
+            ("npm --fetch-retries 2 i chalk@5.6.1", [("npm", "chalk", "exact", "5.6.1")]),
+            # 3: quoted punctuation is a word, not an operator.
+            ("echo '>' && npm i chalk@5.6.1", [("npm", "chalk", "exact", "5.6.1")]),
+            ("echo \"a;b|c\" \\; && npm i chalk@5.6.1", [("npm", "chalk", "exact", "5.6.1")]),
+            # 10: the --otp value is not a package.
+            ("npm i --otp 123456 lodash", [("npm", "lodash", "none", "")]),
+        ]
+        for command, want in cases:
+            with self.subTest(command=command):
+                got, e = pkgs(command)
+                self.assertEqual(got, want)
+                self.assertEqual(skipped_names(e), [])
+
+    def test_config_subcommand_still_makes_registry_unknown(self):
+        e = guard.extract("npm --loglevel warn config set registry https://npm.corp.example/ && npm i internal",
+                          {}, "/nonexistent", "/nonexistent")
+        self.assertEqual(skipped_names(e), ["internal"])
+
+    def test_private_names_are_not_scanned(self):
+        cases = [
+            # 4: npm option abbreviations and scope registries on the command line.
+            ("npm i --reg=https://private.example/ internal", {}),
+            ("npm i --regis https://private.example/ internal", {}),
+            ("npm i --@corp:registry https://private.example/ internal", {}),
+            # 7: an export after `||` may or may not have run.
+            ("true || export PIP_INDEX_URL=https://pypi.org/simple && pip install internal",
+             {"PIP_INDEX_URL": "https://private.example/simple"}),
+        ]
+        for command, env in cases:
+            with self.subTest(command=command):
+                e = guard.extract(command, env, "/nonexistent", "/nonexistent")
+                self.assertEqual(skipped_names(e), ["internal"])
+                self.assertEqual([p.name for p in e.packages if not p.skip], [])
+
+    def test_export_before_and_chain_still_applies(self):
+        e = guard.extract("echo a && export PIP_INDEX_URL=https://pypi.org/simple && pip install example",
+                          {"PIP_INDEX_URL": "https://private.example/simple"}, "/nonexistent", "/nonexistent")
+        self.assertEqual(skipped_names(e), [])
+
+    def test_github_shorthand_after_alias_is_not_scanned(self):
+        got, e = pkgs("npm i x@user/repo")
+        self.assertEqual(got, [])
+        self.assertTrue(any("not a registry package name" in n for n in e.notes), e.notes)
+
+    def test_project_npmrc_is_found_at_package_root(self):
+        # 5: npm reads .npmrc from the nearest directory with package.json.
+        with tempfile.TemporaryDirectory() as d:
+            self.write(os.path.join(d, "package.json"), "{}\n")
+            self.write(os.path.join(d, ".npmrc"), "registry=https://private.example/\n")
+            os.mkdir(os.path.join(d, "src"))
+            e = guard.extract("npm i internal", {}, os.path.join(d, "src"), "/nonexistent")
+            self.assertEqual(skipped_names(e), ["internal"])
+
+    def test_prefix_npmrc_replaces_cwd_npmrc(self):
+        # 6: with --prefix the project .npmrc is the one in the prefix directory.
+        with tempfile.TemporaryDirectory() as d:
+            self.write(os.path.join(d, ".npmrc"), "registry=https://registry.npmjs.org/\n")
+            self.write(os.path.join(d, "app", ".npmrc"), "registry=https://private.example/\n")
+            e = guard.extract("npm --prefix app i internal", {}, d, "/nonexistent")
+            self.assertEqual(skipped_names(e), ["internal"])
+            self.write(os.path.join(d, ".npmrc"), "registry=https://private.example/\n")
+            self.write(os.path.join(d, "app", ".npmrc"), "registry=https://registry.npmjs.org/\n")
+            e = guard.extract("npm -C app i public", {}, d, "/nonexistent")
+            self.assertEqual(skipped_names(e), [])
+
+    def test_pip_by_path_reads_its_venv(self):
+        # 8: /venv/bin/pip reads /venv/pip.conf without VIRTUAL_ENV.
+        with tempfile.TemporaryDirectory() as d:
+            venv = os.path.join(d, "venv")
+            self.write(os.path.join(venv, "pyvenv.cfg"), "home = /usr/bin\n")
+            self.write(os.path.join(venv, "pip.conf"), "[global]\nindex-url = https://private.example/simple\n")
+            for command in (f"{venv}/bin/pip install internal", "venv/bin/python -m pip install internal"):
+                with self.subTest(command=command):
+                    e = guard.extract(command, {}, d, d)
+                    self.assertEqual(skipped_names(e), ["internal"])
+
+    def test_uv_directory_and_project(self):
+        # 9: --directory and --project move where uv reads uv.toml and pyproject.toml.
+        with tempfile.TemporaryDirectory() as d:
+            self.write(os.path.join(d, "app", "uv.toml"), "index-url = 'https://private.example/simple'\n")
+            self.write(os.path.join(d, "svc", "pyproject.toml"),
+                       "[[tool.uv.index]]\nurl = 'https://private.example/simple'\n")
+            os.mkdir(os.path.join(d, "svc", "pkg"))
+            for command in ("uv --directory app pip install internal", "uv add --project svc internal",
+                            "uv --directory svc/pkg add internal"):
+                with self.subTest(command=command):
+                    e = guard.extract(command, {}, d, d)
+                    self.assertEqual(skipped_names(e), ["internal"])
+
+    def test_secrets_are_masked_in_log_text(self):
+        cases = [
+            ("npm i --otp 123456 lodash", "123456"),
+            ("UV_INDEX_CORP_PASSWORD='two words' uv add requests", "words"),
+            ('MY_SECRET="a b c" pip install x', "b c"),
+            ("NPM_TOKEN=FAKE npm i x", "FAKE"),
+        ]
+        for command, secret in cases:
+            with self.subTest(command=command):
+                masked = guard._redact(command)
+                self.assertNotIn(secret, masked)
+                self.assertIn("***", masked)
+        self.assertIn("lodash", guard._redact("npm i --otp 123456 lodash"))
+        self.assertIn("requests", guard._redact("UV_INDEX_CORP_PASSWORD='two words' uv add requests"))
+
+    def test_otp_is_masked_in_the_log(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "l.jsonl")
+            payload = {"tool_name": "Bash", "tool_input": {"command": "npm i --otp 123456 lodash"}, "cwd": d}
+            guard.run(payload, {"UZOMUZO_BIN": os.path.join(d, "missing"), "UZOMUZO_INSTALL_GUARD_LOG": log})
+            rows = read_jsonl(log)
+            self.assertEqual([r["name"] for r in rows], ["lodash"])
+            self.assertNotIn("123456", json.dumps(rows))
+
+
 FAKE_UZOMUZO = textwrap.dedent(
     """\
     #!/usr/bin/env python3
