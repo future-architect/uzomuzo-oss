@@ -81,9 +81,10 @@ looks at the environment and other requirements).
   (`==v1.2.3` → `1.2.3`). pip pads zeros, so `==1.0` installs a release the
   registry lists as `1.0.0`, and an advisory for `1.0.0` would not match the
   scanned `1.0`. A pin is therefore scanned as an exact version only when it
-  has at least three release numbers and the last one is not zero
-  (`==1.2.3`, `==2.9.1`). `==1.0`, `==1.2`, `==2.9.0` and `==1.2.3.0` are
-  treated as an unresolved range. `===` compares the text literally and stays
+  has at least three release numbers (`==1.2.3`, `==2.31.0`); `==1.0` and
+  `==1.2` are treated as an unresolved range. A three-number pin that ends in
+  zero can still install a release the registry lists with fewer numbers
+  (`==1.2.0` installs `1.2`), and an advisory for that spelling is then missed. `===` compares the text literally and stays
   exact. Spellings that need full PEP 440 normalization (`==1.0+local`,
   `==1.0.*`) are also a range.
 - Ranges and other tags: the bare name is scanned for records that cover every

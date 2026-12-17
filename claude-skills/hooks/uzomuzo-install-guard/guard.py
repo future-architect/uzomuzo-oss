@@ -1027,11 +1027,12 @@ def _spelling_is_unambiguous(version: str) -> bool:
     """True when `==version` cannot install a release the registry spells differently.
 
     PEP 440 pads zeros, so `==1.0` installs a release listed as `1.0.0`, and an advisory
-    for `1.0.0` would not match the scanned `1.0`. Only a pin with at least three
-    release numbers and a non-zero last one is taken as written.
+    for `1.0.0` would not match the scanned `1.0`. A pin with at least three release
+    numbers is taken as written: releases are almost always listed that way, and asking
+    for every `==2.31.0` pin would make the hook ask on ordinary installs.
     """
     release = re.match(r"\d+(?:\.\d+)*", version).group(0).split(".")
-    return len(release) >= 3 and int(release[-1]) != 0
+    return len(release) >= 3
 
 
 def _pep440_numbers(version: str) -> str:

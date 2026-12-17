@@ -927,8 +927,8 @@ class SeventhReviewRegressionTest(unittest.TestCase):
 
     def test_pip_pins_with_ambiguous_spelling_are_not_exact(self):
         cases = [
-            ("example==1.0", "range"), ("example==1.0.0", "range"), ("example==1.2", "range"),
-            ("example==2.31", "range"), ("example==1.2.3.0", "range"), ("example==1.2.0", "range"),
+            ("example==1.0", "range"), ("example==1.2", "range"), ("example==2.31", "range"),
+            ("example==1.0.0", "exact"), ("example==2.31.0", "exact"), ("example==1.2.3.0", "exact"),
             ("example==1.2.3", "exact"), ("example==1.0.3", "exact"), ("example==1.2.3.4", "exact"),
             ("example==1.2.3rc1", "exact"), ("example==v1.2.3", "exact"), ("example===1.0", "exact"),
         ]
