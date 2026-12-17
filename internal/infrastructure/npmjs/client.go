@@ -263,8 +263,12 @@ type DeprecationInfo struct {
 	Name        string // the packument's "name"; empty when missing
 	Deprecated  bool   // true if the version is marked deprecated
 	Message     string // deprecated message (if any)
-	Unpublished bool   // true if the version is unpublished
+	Unpublished bool   // true if the packument's "time" has an "unpublished" entry
 	Successor   string // extracted successor package name (if any)
+	// PackageUnpublished is true when every version was unpublished: "time"
+	// has an "unpublished" entry and "versions" is missing or empty. See
+	// WhollyUnpublished.
+	PackageUnpublished bool
 	// FromOtherHost is true when a redirect delivered the 200 from a host other
 	// than the one requested, so it does not show the registry has the package.
 	FromOtherHost bool
@@ -312,8 +316,10 @@ func (c *Client) GetDeprecation(ctx context.Context, namespace, name, version st
 			info.Unpublished = true
 		}
 	}
+	vmap, _ := doc["versions"].(map[string]any)
+	info.PackageUnpublished = WhollyUnpublished(info.Unpublished, len(vmap))
 	// Check for deprecated on the version
-	if vmap, ok := doc["versions"].(map[string]any); ok {
+	if vmap != nil {
 		if v, ok := vmap[version].(map[string]any); ok {
 			if msg, ok := v["deprecated"].(string); ok && msg != "" {
 				info.Deprecated = true
@@ -340,6 +346,9 @@ type PublishHistory struct {
 	// FromOtherHost is true when a redirect delivered the 200 from a host other
 	// than the one requested, so it does not show the registry has the package.
 	FromOtherHost bool
+	// PackageUnpublished is true when every version was unpublished; see
+	// WhollyUnpublished.
+	PackageUnpublished bool
 	// PublishedAt maps version to publish time. npm keeps an unpublished
 	// version's entry in the packument's "time" object, so this can list
 	// versions that are no longer installable.
@@ -583,6 +592,8 @@ func decodePublishHistory(r io.Reader, retainVersions bool) (*PublishHistory, er
 		recordFirstSeen(h.FirstSeen, at, publisher)
 	}
 	h.PublisherHistory.HiddenPublishedAt = h.hiddenPublishTimes(time.Time{})
+	_, marked := doc.Time["unpublished"]
+	h.PackageUnpublished = WhollyUnpublished(marked, len(doc.Versions))
 	return h, nil
 }
 
@@ -678,6 +689,14 @@ func redirectedHost(req *http.Request, resp *http.Response) (string, bool) {
 	}
 	host := resp.Request.URL.Host
 	return host, !strings.EqualFold(host, req.URL.Host)
+}
+
+// WhollyUnpublished reports whether a packument describes a package whose
+// every version was unpublished: npm writes "time.unpublished" and drops
+// "versions", and installing the name answers 404. The marker alone is not
+// enough, because a packument that still lists a version can be installed.
+func WhollyUnpublished(unpublishedMarker bool, versionCount int) bool {
+	return unpublishedMarker && versionCount == 0
 }
 
 // SamePackage reports whether a packument's "name" is the package that was

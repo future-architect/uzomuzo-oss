@@ -16,7 +16,7 @@ import (
 )
 
 // TestEnrichReleaseHistory_Existence pins how an npm packument response maps
-// to Analysis.Existence: only a 404 is not_found (ADR-0043).
+// to Analysis.Existence: of the statuses, only a 404 is not_found (ADR-0043).
 func TestEnrichReleaseHistory_Existence(t *testing.T) {
 	t.Parallel()
 	const packument = `{"name":"demo","time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{}}}`
@@ -419,5 +419,50 @@ func TestLookupEntry_CancelledSendsNothing(t *testing.T) {
 	}
 	if n := hits.Load(); n != 0 {
 		t.Errorf("requests sent = %d, want 0", n)
+	}
+}
+
+// TestEnrichReleaseHistory_ExistenceUnpublished pins that a packument for a
+// package whose every version was unpublished is not_found: npm answers 404 on
+// install and the name can be registered again (ADR-0043). A packument that
+// still lists a version stays found even with the marker, and one naming
+// another package stays unknown.
+func TestEnrichReleaseHistory_ExistenceUnpublished(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		packument   string
+		want        domain.ExistenceStatus
+		wantHistory bool // the 1.0.0 publish time is kept
+	}{
+		{"unpublished, no versions key", `{"name":"demo","time":{"created":"2020-01-01T00:00:00Z","1.0.0":"2020-01-01T00:00:00Z","unpublished":{"time":"2021-01-01T00:00:00Z","versions":["1.0.0"]}}}`, domain.ExistenceNotFound, true},
+		{"unpublished, empty versions", `{"name":"demo","time":{"1.0.0":"2020-01-01T00:00:00Z","unpublished":{"time":"2021-01-01T00:00:00Z"}},"versions":{}}`, domain.ExistenceNotFound, true},
+		{"marker with an installable version", `{"name":"demo","time":{"1.0.0":"2020-01-01T00:00:00Z","unpublished":{"time":"2021-01-01T00:00:00Z"}},"versions":{"1.0.0":{}}}`, domain.ExistenceFound, true},
+		{"unpublished packument naming another package", `{"name":"other","time":{"unpublished":{"time":"2021-01-01T00:00:00Z"}}}`, domain.ExistenceUnknown, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.packument))
+			}))
+			t.Cleanup(srv.Close)
+			nc := npmjs.NewClient()
+			nc.SetBaseURL(srv.URL)
+			s := &IntegrationService{npmClient: nc}
+			versioned := analysisFor("pkg:npm/demo@1.0.0", "npm")
+			versionless := analysisFor("pkg:npm/demo", "npm")
+			s.enrichReleaseHistory(t.Context(), map[string]*domain.Analysis{"a": versioned, "b": versionless}, false)
+			want := domain.Existence{Status: tc.want, Source: domain.ExistenceSourceNpm}
+			for _, a := range []*domain.Analysis{versioned, versionless} {
+				if a.Existence == nil || *a.Existence != want {
+					t.Errorf("%s: Existence = %+v, want %+v", a.Package.PURL, a.Existence, want)
+				}
+			}
+			// The release history is still recorded from the kept time entries.
+			kept := versioned.ReleaseHistory != nil && !versioned.ReleaseHistory.PublishedAt["1.0.0"].IsZero()
+			if kept != tc.wantHistory {
+				t.Errorf("ReleaseHistory = %+v, want the 1.0.0 publish time kept: %v", versioned.ReleaseHistory, tc.wantHistory)
+			}
+		})
 	}
 }

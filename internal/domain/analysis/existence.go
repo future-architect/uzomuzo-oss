@@ -6,8 +6,8 @@ type ExistenceStatus string
 const (
 	// ExistenceFound means the registry returned the package.
 	ExistenceFound ExistenceStatus = "found"
-	// ExistenceNotFound means the registry answered that the package does not
-	// exist (HTTP 404).
+	// ExistenceNotFound means the registry host that was asked answered HTTP
+	// 404, or returned an npm packument whose every version was unpublished.
 	ExistenceNotFound ExistenceStatus = "not_found"
 	// ExistenceUnknown means a lookup was sent and failed: any other status, a
 	// timeout, a response that could not be read, or a scan cancelled while the

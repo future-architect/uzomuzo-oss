@@ -30,6 +30,9 @@ func TestEvaluator_NpmDeprecationRecordsExistence(t *testing.T) {
 		{"error", nil, &fakeNpmClient{err: errors.New("npm HTTP 503")}, domain.ExistenceUnknown},
 		{"packument for another package", nil, &fakeNpmClient{info: &npmjs.DeprecationInfo{Name: "another-package"}, found: true}, domain.ExistenceUnknown},
 		{"packument without a name", nil, &fakeNpmClient{info: &npmjs.DeprecationInfo{}, found: true}, domain.ExistenceUnknown},
+		{"every version unpublished", nil, &fakeNpmClient{info: &npmjs.DeprecationInfo{Name: "demo", Unpublished: true, PackageUnpublished: true}, found: true}, domain.ExistenceNotFound},
+		{"unpublished packument for another package", nil, &fakeNpmClient{info: &npmjs.DeprecationInfo{Name: "other", Unpublished: true, PackageUnpublished: true}, found: true}, domain.ExistenceUnknown},
+		{"unpublished packument from another host", nil, &fakeNpmClient{info: &npmjs.DeprecationInfo{Name: "demo", Unpublished: true, PackageUnpublished: true, FromOtherHost: true}, found: true}, domain.ExistenceUnknown},
 		{"earlier 404 is kept over a failed request", &domain.Existence{Status: domain.ExistenceNotFound, Source: domain.ExistenceSourceNpm},
 			&fakeNpmClient{err: errors.New("npm HTTP 429")}, domain.ExistenceNotFound},
 	} {
@@ -261,5 +264,32 @@ func TestEvaluator_RedirectedOKIsUnknown(t *testing.T) {
 				t.Errorf("same-host 200: Existence = %+v, want found", got)
 			}
 		})
+	}
+}
+
+// TestEvaluator_NpmUnpublishedIsNotFound pins that the deprecation check reads
+// a packument whose every version was unpublished as not_found (ADR-0043),
+// both on its own and after the release-history lookup of the same packument
+// already recorded not_found.
+func TestEvaluator_NpmUnpublishedIsNotFound(t *testing.T) {
+	const p = "pkg:npm/demo@1.0.0"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"demo","time":{"created":"2020-01-01T00:00:00Z","1.0.0":"2020-01-01T00:00:00Z","unpublished":{"time":"2021-01-01T00:00:00Z","versions":["1.0.0"]}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	for _, prior := range []*domain.Existence{nil, {Status: domain.ExistenceNotFound, Source: domain.ExistenceSourceNpm}} {
+		c := npmjs.NewClient()
+		c.SetBaseURL(srv.URL)
+		ev := NewEvaluator(nil)
+		ev.SetMaxWorkers(1)
+		ev.SetNpmClient(c)
+		a := &domain.Analysis{OriginalPURL: p, EffectivePURL: p, Package: &domain.Package{PURL: p, Ecosystem: "npm", Version: "1.0.0"}, Existence: prior}
+		if _, err := ev.EvaluateBatch(context.Background(), map[string]*domain.Analysis{"k": a}); err != nil {
+			t.Fatal(err)
+		}
+		want := domain.Existence{Status: domain.ExistenceNotFound, Source: domain.ExistenceSourceNpm}
+		if a.Existence == nil || *a.Existence != want {
+			t.Errorf("prior %+v: Existence = %+v, want %+v", prior, a.Existence, want)
+		}
 	}
 }

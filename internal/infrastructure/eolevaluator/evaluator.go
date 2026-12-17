@@ -283,9 +283,9 @@ func (e *Evaluator) checkNpmDeprecation(ctx context.Context, a *domain.Analysis,
 }
 
 // observeNpmExistence records what one packument request said about the
-// package: found only when the packument names it, not_found on a 404 (the
-// client reports one only from the registry host it asked), unknown otherwise.
-// An empty name sends no request, so it records nothing.
+// package: found only when the packument names it, not_found on a 404 (the client reports one only from the registry host it
+// asked) or when every version was unpublished, unknown otherwise. An empty
+// name sends no request, so it records nothing. See ADR-0043.
 func observeNpmExistence(a *domain.Analysis, fullName string, info *npmjs.DeprecationInfo, found bool, err error) {
 	if strings.TrimSpace(fullName) == "" {
 		return
@@ -295,10 +295,12 @@ func observeNpmExistence(a *domain.Analysis, fullName string, info *npmjs.Deprec
 		a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourceNpm)
 	case !found || info == nil:
 		a.ObserveExistence(domain.ExistenceNotFound, domain.ExistenceSourceNpm)
-	case !info.FromOtherHost && npmjs.SamePackage(info.Name, fullName):
-		a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourceNpm)
-	default:
+	case info.FromOtherHost || !npmjs.SamePackage(info.Name, fullName):
 		a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourceNpm)
+	case info.PackageUnpublished:
+		a.ObserveExistence(domain.ExistenceNotFound, domain.ExistenceSourceNpm)
+	default:
+		a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourceNpm)
 	}
 }
 

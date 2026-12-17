@@ -117,13 +117,22 @@ func (s *IntegrationService) lookupNpmPackage(ctx context.Context, fullName stri
 	case !found || h == nil:
 		return npmLookup{existence: domain.ExistenceNotFound}, true, nil
 	}
-	l := npmLookup{history: releaseHistoryFrom(h), existence: domain.ExistenceFound}
-	// A 200 whose packument names another package, or none (a body of null or
-	// {}), does not show that this name exists; the history is kept as before.
-	if h.FromOtherHost || !npmjs.SamePackage(h.Name, fullName) {
-		l.existence = domain.ExistenceUnknown
+	return npmLookup{history: releaseHistoryFrom(h), existence: npmPackumentExistence(h, fullName)}, true, nil
+}
+
+// npmPackumentExistence reads existence from a 200 packument. One that names
+// another package, or none (a body of null or {}), or came from another host
+// does not show that this name exists: unknown. One whose every version was
+// unpublished is not_found, because installing it answers 404 and the name can
+// be registered again (ADR-0043). The history is kept either way.
+func npmPackumentExistence(h *npmjs.PublishHistory, fullName string) domain.ExistenceStatus {
+	switch {
+	case h.FromOtherHost || !npmjs.SamePackage(h.Name, fullName):
+		return domain.ExistenceUnknown
+	case h.PackageUnpublished:
+		return domain.ExistenceNotFound
 	}
-	return l, true, nil
+	return domain.ExistenceFound
 }
 
 // releaseHistoryFrom converts an npm publish history to the domain record.

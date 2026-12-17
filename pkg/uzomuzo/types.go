@@ -215,7 +215,8 @@ type ExistenceStatus = domain.ExistenceStatus
 const (
 	// ExistenceFound means the registry returned the package.
 	ExistenceFound = domain.ExistenceFound
-	// ExistenceNotFound means the registry answered HTTP 404.
+	// ExistenceNotFound means the registry answered HTTP 404, or every
+	// version of the npm package was unpublished.
 	ExistenceNotFound = domain.ExistenceNotFound
 	// ExistenceUnknown means the lookup failed.
 	ExistenceUnknown = domain.ExistenceUnknown
