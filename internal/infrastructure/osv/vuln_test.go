@@ -326,6 +326,7 @@ func TestGetVulnMaintenanceEvidence(t *testing.T) {
 	const v4 = `{"type":"CVSS_V4","score":"CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H"}`
 	const pkg = `"package":{"ecosystem":"crates.io","name":"wee_alloc"},`
 	const info = `"informational":"unmaintained"`
+	const unsound = `"database_specific":{"informational":"unsound"}`
 	const ranges = `"versions":["0.4.5"],"ranges":[{"type":"SEMVER","events":[{"introduced":"0"}]}],`
 	for _, tc := range []struct {
 		name, top, affected, db, sibling string
@@ -353,6 +354,15 @@ func TestGetVulnMaintenanceEvidence(t *testing.T) {
 		{"cvss variant", "", "", `"CVSS":null,`, "", false},
 		{"other affected", "", "", "", `,{"package":{"name":"other","ecosystem":"crates.io"},"severity":[` + v3 + `]}`, false},
 		{"unnamed affected", "", "", "", `,{"database_specific":{"cvss":"bad"}}`, false},
+		{"missing package", "", "", "", `,{` + unsound + `}`, false},
+		{"missing name", "", "", "", `,{"package":{"ecosystem":"crates.io"},` + unsound + `}`, false},
+		{"null name", "", "", "", `,{"package":{"ecosystem":"crates.io","name":null},` + unsound + `}`, false},
+		{"empty name", "", "", "", `,{"package":{"ecosystem":"crates.io","name":""},` + unsound + `}`, false},
+		{"blank name", "", "", "", `,{"package":{"ecosystem":"crates.io","name":" "},` + unsound + `}`, false},
+		{"missing ecosystem", "", "", "", `,{"package":{"name":"wee_alloc"},` + unsound + `}`, false},
+		{"null ecosystem", "", "", "", `,{"package":{"name":"wee_alloc","ecosystem":null},` + unsound + `}`, false},
+		{"empty ecosystem", "", "", "", `,{"package":{"name":"wee_alloc","ecosystem":""},` + unsound + `}`, false},
+		{"blank ecosystem", "", "", "", `,{"package":{"name":"wee_alloc","ecosystem":" "},` + unsound + `}`, false},
 		{"duplicate affected", `"affected":[],`, "", "", "", false},
 		{"duplicate package", "", pkg, "", "", false},
 		{"variant package", "", `"Package":{"name":"other"},`, "", "", false},
@@ -420,9 +430,13 @@ func TestGetVulnMaintenanceEvidence(t *testing.T) {
 func TestGetVulnRustSecWithoutAffected(t *testing.T) {
 	t.Parallel()
 	const id = "RUSTSEC-2022-0054"
-	for _, tc := range []struct{ name, body string }{
-		{"omitted", `{"id":"RUSTSEC-2022-0054"}`},
-		{"empty", `{"id":"RUSTSEC-2022-0054","affected":[]}`},
+	for _, tc := range []struct {
+		name, body            string
+		wantNoSeverityEntries bool
+	}{
+		{"omitted", `{"id":"RUSTSEC-2022-0054"}`, true},
+		{"empty", `{"id":"RUSTSEC-2022-0054","affected":[]}`, true},
+		{"nameless unsound", `{"id":"RUSTSEC-2022-0054","affected":[{"package":{"ecosystem":"crates.io"},"database_specific":{"informational":"unsound"}}]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -434,7 +448,7 @@ func TestGetVulnRustSecWithoutAffected(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body)), Header: make(http.Header), Request: r}, nil
 			})})
 			rec, found, err := c.GetVuln(t.Context(), id)
-			if err != nil || !found || rec.ID != id || !rec.NoSeverityEntries || len(rec.Affected) != 0 {
+			if err != nil || !found || rec.ID != id || rec.NoSeverityEntries != tc.wantNoSeverityEntries || len(rec.Affected) != 0 {
 				t.Fatalf("record=%+v found=%v err=%v", rec, found, err)
 			}
 			facts := map[string]domain.AdvisoryRecord{id: rec}
@@ -453,12 +467,31 @@ func TestGetVulnRustSecWithoutAffected(t *testing.T) {
 	}
 }
 
-// TestGetVulnMirrorWithoutClassification checks a GHSA that names the crate but omits informational.
+// TestGetVulnMirrorWithoutClassification checks when a GHSA can rely on its RustSec alias.
 func TestGetVulnMirrorWithoutClassification(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name, affected          string
+		wantAffected, wantMoved int
+	}{
+		{"named", `,"affected":[{"package":{"ecosystem":"crates.io","name":"wee_alloc"}}]`, 1, 2},
+		{"omitted", "", 0, 2},
+		{"empty", `,"affected":[]`, 0, 2},
+		{"nameless unsound", `,"affected":[{"package":{"ecosystem":"crates.io"},"database_specific":{"informational":"unsound"}}]`, 0, 1},
+		{"null name unsound", `,"affected":[{"package":{"ecosystem":"crates.io","name":null},"database_specific":{"informational":"unsound"}}]`, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkMirrorAffected(t, tc.affected, tc.wantAffected, tc.wantMoved)
+		})
+	}
+}
+
+func checkMirrorAffected(t *testing.T, affected string, wantAffected, wantMoved int) {
+	t.Helper()
 	const rust = "RUSTSEC-2022-0054"
 	const ghsa = "GHSA-rc23-xxgq-x27g"
-	const body = `{"id":"GHSA-rc23-xxgq-x27g","aliases":["RUSTSEC-2022-0054"],"affected":[{"package":{"ecosystem":"crates.io","name":"wee_alloc"}}]}`
+	body := `{"id":"` + ghsa + `","aliases":["` + rust + `"]` + affected + `}`
 	c := NewClient()
 	c.SetHTTPClient(&http.Client{Transport: byIDRoundTripper(func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/vulns/"+ghsa {
@@ -467,8 +500,11 @@ func TestGetVulnMirrorWithoutClassification(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
 	})})
 	rec, found, err := c.GetVuln(t.Context(), ghsa)
-	if err != nil || !found || len(rec.Affected) != 1 || rec.Affected[0].Name != "wee_alloc" || rec.Affected[0].Ecosystem != "crates.io" || rec.Affected[0].Informational != "" {
+	if err != nil || !found || len(rec.Affected) != wantAffected {
 		t.Fatalf("record=%+v found=%v err=%v", rec, found, err)
+	}
+	if wantAffected == 1 && (rec.Affected[0].Name != "wee_alloc" || rec.Affected[0].Ecosystem != "crates.io" || rec.Affected[0].Informational != "") {
+		t.Fatalf("unexpected affected entry: %+v", rec.Affected[0])
 	}
 	facts := map[string]domain.AdvisoryRecord{
 		ghsa: rec,
@@ -483,8 +519,8 @@ func TestGetVulnMirrorWithoutClassification(t *testing.T) {
 			}
 			entries := []domain.Advisory{{ID: rust, Relation: rel, DependencyName: via}, {ID: ghsa, Relation: rel, DependencyName: via}}
 			kept, moved := domain.PartitionMaintenanceNotices("wee_alloc", mark, entries, facts, facts)
-			if len(kept) != 0 || !slices.Equal(moved, entries) {
-				t.Fatalf("kept=%v moved=%v, want both entries moved", kept, moved)
+			if !slices.Equal(kept, entries[wantMoved:]) || !slices.Equal(moved, entries[:wantMoved]) {
+				t.Fatalf("kept=%v moved=%v, want %d moved", kept, moved, wantMoved)
 			}
 		})
 	}
@@ -510,6 +546,8 @@ func TestGetVulnMaintenanceCache(t *testing.T) {
 	}{
 		{affected + `"unmaintained"`, true, false, false, ""},
 		{affected + `false}}]}`, true, false, false, ""},
+		{`"affected":[{"package":{"ecosystem":"crates.io","name":42}}]}`, true, false, false, ""},
+		{`"affected":[{"package":{"ecosystem":true,"name":"wee_alloc"}}]}`, true, false, false, ""},
 		{affected + `"unmaintained"}}]}`, false, true, false, "unmaintained"},
 		{affected + `null}}]}`, false, true, false, ""},
 		{affected + `" unmaintained "}}]}`, false, false, false, ""},

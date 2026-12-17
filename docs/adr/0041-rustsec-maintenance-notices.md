@@ -58,18 +58,22 @@ retain precedence. Apply this to Stable and MaxSemver within the existing
   lookup does not prevent the move.
   A dependency's maintenance status says nothing about the parent's upkeep.
 - **Evidence for each ID.** Require a successful deps.dev detail with CVSS v3
-  score zero and a matching active OSV by-ID answer. The RustSec answer must
-  classify the matching crate unambiguously as `unmaintained`. Keep `unsound`,
-  `notice` and conflicting or missing classifications. Titles supply no proof.
+  score zero and a matching active OSV by-ID answer. In every supplied
+  `affected` entry, `package.name` and `package.ecosystem` must be nonblank
+  strings. An unidentified entry could hide a conflicting classification.
+  The RustSec answer must classify the matching crate unambiguously as
+  `unmaintained`. Keep `unsound`, `notice` and conflicting or missing
+  classifications. Titles supply no proof.
 - **Absence of scores.** An unknown score can hide a malformed vector. Require
   `severity` and every `affected[].severity` to be absent, null or `[]`, and
   every `affected[].database_specific.cvss` to be absent or null. Check even
   unrelated and unnamed affected entries. Keep scored entries, including a
   known v4 zero, and any ambiguous or unreadable severity, including duplicate
   or variant keys.
-- **GHSA mirrors.** A GHSA can omit the RustSec classification. Move it only
-  when one eligible RustSec entry on the same release uniquely identifies it
-  as an alias for the same crate or the same dependency and version.
+- **GHSA mirrors.** A GHSA can omit the RustSec classification. Its
+  `affected` array may be absent or empty. Move it only when one eligible
+  RustSec entry on the same release uniquely identifies it as an alias for
+  the same crate or the same dependency and version.
   Require independent proof that **neither ID has a v3 or v4 score**.
   For own entries, both IDs must match the mark. A GHSA alone stays
   counted because the crate lookup cannot establish the RustSec ID's lack

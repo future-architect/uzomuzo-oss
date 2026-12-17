@@ -1041,8 +1041,12 @@ func checkNoticeFields(raw []byte) (valid, unscored bool) {
 		if err != nil {
 			return false, false
 		}
-		if pkg := af["package"]; pkg != nil {
-			if _, err := strictFields(pkg, "ecosystem", "name"); err != nil {
+		pkg, err := strictFields(af["package"], "ecosystem", "name")
+		if err != nil {
+			return false, false
+		}
+		for _, key := range []string{"ecosystem", "name"} {
+			if value, ok := optionalString(pkg[key]); !ok || strings.TrimSpace(value) == "" {
 				return false, false
 			}
 		}
