@@ -98,7 +98,7 @@ func (s *IntegrationService) fetchPyPIRegistryState(ctx context.Context, name st
 		return &registryFacts{existence: domain.ExistenceNotFound}, true, nil
 	}
 	existence := domain.ExistenceFound
-	if !pypi.SameProject(name, info.Name) {
+	if info.FromOtherHost || !pypi.SameProject(name, info.Name) {
 		existence = domain.ExistenceUnknown
 	}
 	return &registryFacts{

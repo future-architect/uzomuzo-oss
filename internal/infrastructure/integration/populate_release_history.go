@@ -115,7 +115,7 @@ func (s *IntegrationService) lookupNpmPackage(ctx context.Context, fullName stri
 	l := npmLookup{history: releaseHistoryFrom(h), existence: domain.ExistenceFound}
 	// A 200 whose packument names another package, or none (a body of null or
 	// {}), does not show that this name exists; the history is kept as before.
-	if !npmjs.SamePackage(h.Name, fullName) {
+	if h.FromOtherHost || !npmjs.SamePackage(h.Name, fullName) {
 		l.existence = domain.ExistenceUnknown
 	}
 	return l, true, nil

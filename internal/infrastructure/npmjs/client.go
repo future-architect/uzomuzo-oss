@@ -265,6 +265,9 @@ type DeprecationInfo struct {
 	Message     string // deprecated message (if any)
 	Unpublished bool   // true if the version is unpublished
 	Successor   string // extracted successor package name (if any)
+	// FromOtherHost is true when a redirect delivered the 200 from a host other
+	// than the one requested, so it does not show the registry has the package.
+	FromOtherHost bool
 }
 
 // GetDeprecation queries npm registry for the given package and version.
@@ -301,6 +304,7 @@ func (c *Client) GetDeprecation(ctx context.Context, namespace, name, version st
 		return nil, false, fmt.Errorf("npm decode failed: %w", err)
 	}
 	info := &DeprecationInfo{}
+	_, info.FromOtherHost = redirectedHost(req, resp)
 	info.Name, _ = doc["name"].(string)
 	// Check for unpublished
 	if t, ok := doc["time"].(map[string]any); ok {
@@ -333,6 +337,9 @@ type PublishHistory struct {
 	// Name is the packument's "name"; empty when missing, as in a body of
 	// null or {}.
 	Name string
+	// FromOtherHost is true when a redirect delivered the 200 from a host other
+	// than the one requested, so it does not show the registry has the package.
+	FromOtherHost bool
 	// PublishedAt maps version to publish time. npm keeps an unpublished
 	// version's entry in the packument's "time" object, so this can list
 	// versions that are no longer installable.
@@ -438,6 +445,7 @@ func (c *Client) GetPublishHistory(ctx context.Context, fullName string) (*Publi
 	if err != nil {
 		return nil, false, fmt.Errorf("npm packument %q: %w", fullName, err)
 	}
+	_, h.FromOtherHost = redirectedHost(req, resp)
 	// Each slice shares its backing array with the map value, so the names
 	// are filled in place.
 	for _, publishes := range h.PublisherHistory.Latest {

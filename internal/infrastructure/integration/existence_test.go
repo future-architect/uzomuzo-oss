@@ -333,3 +333,62 @@ func TestEnrichPyPI_ExistenceCancelledAndOtherName(t *testing.T) {
 		}
 	})
 }
+
+// TestExistence_RedirectedOKIsUnknown pins that a 200 delivered by another host
+// is unknown, not found, for the npm packument and the PyPI summary and
+// registry-state lookups, and that it cannot override a not_found (ADR-0042).
+func TestExistence_RedirectedOKIsUnknown(t *testing.T) {
+	t.Parallel()
+	npmBody := `{"name":"demo","time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{}}}`
+	pypiBody := `{"info":{"name":"demo","version":"1.0.0","summary":"s"},"urls":[],"releases":{}}`
+	redirected := func(t *testing.T, body string) *httptest.Server {
+		t.Helper()
+		other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(other.Close)
+		return redirectingServer(t, strings.Replace(other.URL, "127.0.0.1", "localhost", 1))
+	}
+	notFound := domain.Existence{Status: domain.ExistenceNotFound, Source: domain.ExistenceSourceNpm}
+	pypiNotFound := domain.Existence{Status: domain.ExistenceNotFound, Source: domain.ExistenceSourcePyPI}
+
+	t.Run("npm packument", func(t *testing.T) {
+		t.Parallel()
+		nc := npmjs.NewClient()
+		nc.SetBaseURL(redirected(t, npmBody).URL)
+		s := &IntegrationService{npmClient: nc}
+		a := analysisFor("pkg:npm/demo", "npm")
+		s.enrichReleaseHistory(t.Context(), map[string]*domain.Analysis{"a": a}, false)
+		if a.Existence == nil || a.Existence.Status != domain.ExistenceUnknown {
+			t.Errorf("Existence = %+v, want unknown", a.Existence)
+		}
+		prior := analysisFor("pkg:npm/demo", "npm")
+		prior.Existence = &notFound
+		s.enrichReleaseHistory(t.Context(), map[string]*domain.Analysis{"a": prior}, false)
+		if *prior.Existence != notFound {
+			t.Errorf("Existence = %+v, want not_found kept", prior.Existence)
+		}
+	})
+	t.Run("pypi summary and registry state", func(t *testing.T) {
+		t.Parallel()
+		s := newRegistryStateService(t, redirected(t, pypiBody).URL)
+		for name, enrich := range map[string]func(*IntegrationService, map[string]*domain.Analysis){
+			"summary":        func(s *IntegrationService, m map[string]*domain.Analysis) { s.enrichPyPISummary(t.Context(), m) },
+			"registry state": func(s *IntegrationService, m map[string]*domain.Analysis) { s.enrichRegistryState(t.Context(), m) },
+		} {
+			a := analysisFor("pkg:pypi/demo", "pypi")
+			a.Repository = &domain.Repository{}
+			enrich(s, map[string]*domain.Analysis{"a": a})
+			if a.Existence == nil || a.Existence.Status != domain.ExistenceUnknown {
+				t.Errorf("%s: Existence = %+v, want unknown", name, a.Existence)
+			}
+			prior := analysisFor("pkg:pypi/demo", "pypi")
+			prior.Repository = &domain.Repository{}
+			prior.Existence = &pypiNotFound
+			enrich(s, map[string]*domain.Analysis{"a": prior})
+			if *prior.Existence != pypiNotFound {
+				t.Errorf("%s: Existence = %+v, want not_found kept", name, prior.Existence)
+			}
+		}
+	})
+}

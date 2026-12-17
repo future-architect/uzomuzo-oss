@@ -168,3 +168,78 @@ func TestEvaluator_PyPIOtherProjectName(t *testing.T) {
 		})
 	}
 }
+
+// redirectedRegistry returns a registry that redirects every request to a
+// second host (localhost vs 127.0.0.1) answering 200 with body.
+func redirectedRegistry(t *testing.T, body string) *httptest.Server {
+	t.Helper()
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(other.Close)
+	target := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(registry.Close)
+	return registry
+}
+
+// TestEvaluator_RedirectedOKIsUnknown pins that a 200 delivered by another host
+// is unknown existence, never found, and cannot override a genuine not_found
+// (ADR-0042). A same-host 200 still yields found.
+func TestEvaluator_RedirectedOKIsUnknown(t *testing.T) {
+	const npmBody = `{"name":"demo","time":{},"versions":{"1.0.0":{}}}`
+	const pypiBody = `{"info":{"name":"demo","version":"1.0.0","classifiers":[]},"urls":[],"releases":{}}`
+	run := func(t *testing.T, ecosystem, p string, setup func(ev *Evaluator, base string), base string, prior *domain.Existence) *domain.Existence {
+		t.Helper()
+		ev := NewEvaluator(nil)
+		ev.SetMaxWorkers(1)
+		setup(ev, base)
+		a := &domain.Analysis{OriginalPURL: p, EffectivePURL: p, Package: &domain.Package{PURL: p, Ecosystem: ecosystem, Version: "1.0.0"}, Existence: prior}
+		if _, err := ev.EvaluateBatch(context.Background(), map[string]*domain.Analysis{"k": a}); err != nil {
+			t.Fatal(err)
+		}
+		return a.Existence
+	}
+	setupNpm := func(ev *Evaluator, base string) {
+		c := npmjs.NewClient()
+		c.SetBaseURL(base)
+		ev.SetNpmClient(c)
+	}
+	setupPyPI := func(ev *Evaluator, base string) {
+		c := pypi.NewClient()
+		c.SetBaseURL(base)
+		c.SetCacheTTL(0)
+		ev.SetPyPIClient(c)
+	}
+	for _, tc := range []struct {
+		name      string
+		purl      string
+		ecosystem string
+		body      string
+		setup     func(*Evaluator, string)
+		source    string
+	}{
+		{"npm deprecation", "pkg:npm/demo@1.0.0", "npm", npmBody, setupNpm, domain.ExistenceSourceNpm},
+		{"pypi project and version", "pkg:pypi/demo@1.0.0", "pypi", pypiBody, setupPyPI, domain.ExistenceSourcePyPI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			redirected := redirectedRegistry(t, tc.body)
+			if got := run(t, tc.ecosystem, tc.purl, tc.setup, redirected.URL, nil); got == nil || got.Status != domain.ExistenceUnknown {
+				t.Errorf("redirected 200: Existence = %+v, want unknown", got)
+			}
+			notFound := &domain.Existence{Status: domain.ExistenceNotFound, Source: tc.source}
+			if got := run(t, tc.ecosystem, tc.purl, tc.setup, redirected.URL, notFound); got == nil || got.Status != domain.ExistenceNotFound {
+				t.Errorf("redirected 200 after not_found: Existence = %+v, want not_found", got)
+			}
+			same := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(same.Close)
+			if got := run(t, tc.ecosystem, tc.purl, tc.setup, same.URL, nil); got == nil || got.Status != domain.ExistenceFound {
+				t.Errorf("same-host 200: Existence = %+v, want found", got)
+			}
+		})
+	}
+}

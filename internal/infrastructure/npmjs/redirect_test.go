@@ -64,3 +64,39 @@ func TestPackumentName(t *testing.T) {
 		}
 	}
 }
+
+// TestFromOtherHostOn200 pins that a 200 delivered by a host the request was
+// redirected to is flagged, and a same-host 200 is not (ADR-0042).
+func TestFromOtherHostOn200(t *testing.T) {
+	t.Parallel()
+	body := `{"name":"demo","time":{},"versions":{}}`
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(other.Close)
+	target := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(registry.Close)
+
+	for _, tc := range []struct {
+		name string
+		base string
+		want bool
+	}{
+		{"redirected to another host", registry.URL, true},
+		{"same host", other.URL, false},
+	} {
+		c := NewClient()
+		c.SetBaseURL(tc.base)
+		h, found, err := c.GetPublishHistory(context.Background(), "demo")
+		if err != nil || !found || h.FromOtherHost != tc.want {
+			t.Errorf("%s: GetPublishHistory h=%+v found=%v err=%v, want FromOtherHost=%v", tc.name, h, found, err, tc.want)
+		}
+		d, found, err := c.GetDeprecation(context.Background(), "", "demo", "1.0.0")
+		if err != nil || !found || d.FromOtherHost != tc.want {
+			t.Errorf("%s: GetDeprecation d=%+v found=%v err=%v, want FromOtherHost=%v", tc.name, d, found, err, tc.want)
+		}
+	}
+}

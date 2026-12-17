@@ -295,7 +295,7 @@ func observeNpmExistence(a *domain.Analysis, fullName string, info *npmjs.Deprec
 		a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourceNpm)
 	case !found || info == nil:
 		a.ObserveExistence(domain.ExistenceNotFound, domain.ExistenceSourceNpm)
-	case npmjs.SamePackage(info.Name, fullName):
+	case !info.FromOtherHost && npmjs.SamePackage(info.Name, fullName):
 		a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourceNpm)
 	default:
 		a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourceNpm)
@@ -405,7 +405,7 @@ func (e *Evaluator) applyPyPIClassifier(ctx context.Context, a *domain.Analysis,
 	a.ObservePyPIPublishedAt(info.ReleasePublishedAt[a.Package.Version])
 	if observe {
 		// A response for another project does not show that this one exists.
-		if pypi.SameProject(name, info.Name) {
+		if !info.FromOtherHost && pypi.SameProject(name, info.Name) {
 			a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourcePyPI)
 		} else {
 			a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourcePyPI)
@@ -515,7 +515,7 @@ func (e *Evaluator) applyPyPIYanked(ctx context.Context, a *domain.Analysis, sta
 			// A version PyPI serves shows its project exists, even when the
 			// project request failed or answered 404. A version 404 says
 			// nothing about the project, so it records nothing (ADR-0042).
-			if unnamespacedPURL(a.OriginalPURL) && pypi.SameProject(name, info.Name) {
+			if unnamespacedPURL(a.OriginalPURL) && !info.FromOtherHost && pypi.SameProject(name, info.Name) {
 				a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourcePyPI)
 			}
 			a.ObservePyPIPublishedAt(info.PublishedAt)

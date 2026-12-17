@@ -87,7 +87,7 @@ func (s *IntegrationService) enrichPyPISummary(ctx context.Context, analyses map
 				existence = domain.ExistenceUnknown
 			case !found || info == nil:
 				existence = domain.ExistenceNotFound
-			case !pypi.SameProject(name, info.Name):
+			case info.FromOtherHost || !pypi.SameProject(name, info.Name):
 				existence = domain.ExistenceUnknown
 			}
 			for _, a := range targets {
