@@ -426,3 +426,70 @@ func TestAnalysis_AdvisoryDBUnmaintained(t *testing.T) {
 		})
 	}
 }
+
+// TestLifecycleAssessor_AdvisoryDBMarkerSeverity checks that retained markers
+// count as advisories without escalating their own maintenance warning.
+func TestLifecycleAssessor_AdvisoryDBMarkerSeverity(t *testing.T) {
+	t.Parallel()
+	const marker = "RUSTSEC-2024-0375"
+	const alias = "GHSA-marker"
+	const stalled = "Flagged unmaintained by RUSTSEC-2024-0375: atty is unmaintained"
+	for _, scope := range []string{"whole", "in range"} {
+		for _, tt := range []struct {
+			name     string
+			advisory Advisory
+			eol      EOLStatus
+			registry *RegistryState
+			label    MaintenanceStatus
+			reason   string
+		}{
+			{"v3", Advisory{ID: marker, CVSS3Score: 9.8}, EOLStatus{}, nil, LabelStalled, stalled},
+			{"v4", Advisory{ID: marker, CVSS4Score: 9.8, CVSS4Known: true}, EOLStatus{}, nil, LabelStalled, stalled},
+			{"lookup failed", Advisory{ID: marker, CVSS4LookupFailed: true}, EOLStatus{}, nil, LabelStalled, stalled},
+			{"alias v3", Advisory{ID: alias, CVSS3Score: 9.8}, EOLStatus{}, nil, LabelStalled, stalled},
+			{"alias v4", Advisory{ID: alias, CVSS4Score: 9.8, CVSS4Known: true}, EOLStatus{}, nil, LabelStalled, stalled},
+			{"alias lookup failed", Advisory{ID: alias, CVSS4LookupFailed: true}, EOLStatus{}, nil, LabelStalled, stalled},
+			{"separate HIGH", Advisory{ID: "RUSTSEC-2099-0001", CVSS3Score: 9.8}, EOLStatus{}, nil, LabelEOLEffective, "Unmaintained per RUSTSEC-2024-0375, unpatched vulnerabilities"},
+			{"primary EOL", Advisory{ID: marker}, EOLStatus{State: EOLEndOfLife, Reason: "Deprecated"}, nil, LabelEOLConfirmed, "Deprecated"},
+			{"all yanked", Advisory{ID: marker}, EOLStatus{}, withdrawn(RegistryCrates, ""), LabelReviewNeeded, "All releases yanked on crates.io"},
+		} {
+			t.Run(scope+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+				r := goodAtty()
+				r.Aliases = []string{alias}
+				if scope == "in range" {
+					r.Affected[0].Ranges[0].Events = []AdvisoryRangeEvent{{Introduced: "0"}, {Fixed: "0.2.15"}}
+				}
+				release := &ReleaseInfo{StableVersion: &VersionDetail{Version: "0.2.14", Advisories: []Advisory{tt.advisory}}}
+				state := ClassifyUnmaintainedForRelease([]AdvisoryRecord{r}, "crates.io", "atty", unmaintainedNow, release)
+				if !state.Unmaintained {
+					t.Fatal("expected an admitted marker")
+				}
+				a := &Analysis{ReleaseInfo: release, AdvisoryDBState: &state, RegistryState: tt.registry}
+				got, err := NewLifecycleAssessorService().Assess(t.Context(), AssessmentInput{Analysis: a, EOL: tt.eol})
+				if err != nil || got == nil {
+					t.Fatalf("Assess = %v, %v", got, err)
+				}
+				if got.Label != string(tt.label) || got.Reason != tt.reason {
+					t.Errorf("got %s (%s), want %s (%s)", got.Label, got.Reason, tt.label, tt.reason)
+				}
+				if count, advisories := release.LatestAdvisories(); count != 1 || len(advisories) != 1 || advisories[0].ID != tt.advisory.ID {
+					t.Errorf("expected one retained %s, got %v", tt.advisory.ID, advisories)
+				}
+			})
+		}
+	}
+}
+
+// TestMaintenanceNoticePreservesParentMarker checks that removing a dependency
+// notice leaves only the parent's maintenance reason.
+func TestMaintenanceNoticePreservesParentMarker(t *testing.T) {
+	t.Parallel()
+	mark := flagged("RUSTSEC-parent", "")
+	kept, moved := PartitionMaintenanceNotices("parent", mark, []Advisory{noticeEntry(rustNotice, AdvisoryRelationTransitive)}, nil, map[string]AdvisoryRecord{rustNotice: noticeRecord()})
+	a := &Analysis{AdvisoryDBState: mark, ReleaseInfo: &ReleaseInfo{StableVersion: &VersionDetail{Advisories: kept}}}
+	res, err := NewLifecycleAssessorService().Assess(t.Context(), AssessmentInput{Analysis: a})
+	if err != nil || res == nil || len(moved) != 1 || len(kept) != 0 || res.Label != "Stalled" || res.Reason != "Flagged unmaintained by RUSTSEC-parent" || hasSignal(res.Signals, SignalTransitiveAdvisoryCount) {
+		t.Fatalf("got %+v err=%v kept=%v moved=%v", res, err, kept, moved)
+	}
+}

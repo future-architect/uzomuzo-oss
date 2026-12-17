@@ -309,6 +309,8 @@ uzomuzo scan --file go.mod --format sarif > uzomuzo.sarif  # SARIF for code scan
 
 **Smart default:** `detailed` for ≤3 inputs, `table` for bulk.
 
+For Cargo, the detailed view lists unscored RustSec maintenance notices under **Signals** when present. For example, `Maintenance notices: RUSTSEC-2024-0370 (via proc-macro-error@1.0.4)` identifies a dependency. These notices are excluded from advisory counts and severity maxima. A notice about the crate itself must match the selected release's maintenance mark. Scored entries and entries with inconclusive evidence stay in the advisory list.
+
 `--format sarif` writes a SARIF 2.1.0 report. It includes non-ok findings and any
 entries selected by `--fail-on` or `--deny-licenses`, with `--show-only` applied to the results.
 Policy matches have level `error`; other `replace` findings have level `warning`,
@@ -405,6 +407,7 @@ Without `--show-transitive`, only `direct` entries are displayed — transitive 
       "transitive_advisory_count": 3,
       "max_transitive_advisory_severity": "MEDIUM",
       "max_transitive_cvss3_score": 6.5,
+      "maintenance_notices": [],
       "reason": "Deprecated in npm registry"
     }
   ],
@@ -419,6 +422,15 @@ Without `--show-transitive`, only `direct` entries are displayed — transitive 
 
 The JSON format includes all analysis fields (verdict, lifecycle, EOL evidence, scores, license info), making it suitable for CI pipelines and downstream tooling without needing a separate detailed run.
 
+`packages[].maintenance_notices` is always an array. Its length is the notice count for the selected release. Each entry has an `id`, a `relation` to the scanned package and a `via` string. A direct notice has an empty `via`. A dependency notice names the crate and version.
+
+```json
+[
+  {"id": "RUSTSEC-2020-0144", "relation": "DIRECT", "via": ""},
+  {"id": "RUSTSEC-2024-0370", "relation": "TRANSITIVE", "via": "proc-macro-error@1.0.4"}
+]
+```
+
 For a v4-only advisory, JSON may also include `"max_cvss4_score": 6.6` (and `"max_transitive_cvss4_score"` for a dependency advisory). These fields are omitted when no v4 fallback score is known; a known zero is emitted as `0`. V4 maxima include only advisories without a deps.dev v3 score. `max_cvss3_score` and `max_transitive_cvss3_score` remain v3-only; `max_advisory_severity` uses the highest effective severity band across both versions.
 
 </details>
@@ -429,10 +441,12 @@ For a v4-only advisory, JSON may also include `"max_cvss4_score": 6.6` (and `"ma
 <!-- begin:output:usage-request-csv -->
 ```text
 $ uzomuzo scan pkg:npm/request@2.88.2 --format csv
-verdict,purl,lifecycle,build_integrity,build_integrity_score,successor,advisory_count,max_advisory_severity,max_cvss3_score,direct_advisory_count,transitive_advisory_count,max_transitive_advisory_severity,max_transitive_cvss3_score,repo_url,source,via,malicious_advisory,dormant_release,archived,disabled,max_cvss4_score,max_transitive_cvss4_score
-replace,pkg:npm/request@2.88.2,EOL-Confirmed,Ungraded,,,4,MEDIUM,6.5,1,3,MEDIUM,6.5,https://github.com/request/request,,,,,false,false,,
+verdict,purl,lifecycle,build_integrity,build_integrity_score,successor,advisory_count,max_advisory_severity,max_cvss3_score,direct_advisory_count,transitive_advisory_count,max_transitive_advisory_severity,max_transitive_cvss3_score,repo_url,source,via,malicious_advisory,dormant_release,archived,disabled,max_cvss4_score,max_transitive_cvss4_score,maintenance_notice_count
+replace,pkg:npm/request@2.88.2,EOL-Confirmed,Ungraded,,,4,MEDIUM,6.5,1,3,MEDIUM,6.5,https://github.com/request/request,,,,,false,false,,,0
 ```
 <!-- end:output:usage-request-csv -->
+
+The final column, `maintenance_notice_count`, contains the number of notices for the selected release, including `0` when there are none. It is blank when no release detail is available. The optional `relation` and `relation_via` columns do not change its position at the end of the row.
 
 </details>
 
@@ -646,9 +660,25 @@ versions included) or the earliest file upload of any release (PyPI, which can
 be later than the true first publish when files were deleted). `days` counts
 whole days to the scan time. `version_count` is the number of installable npm
 versions or PyPI releases with at least one file. `source_repo` is the same
-repository as `repo_url`, or an empty string. `new_package` is true for the
-first 45 days after `first_published`. The field is absent when the registry
-lookup fails, the package is not found, or the time is in the future.
+repository as `repo_url`, or an empty string. `new_package` is true when
+`first_published` is no more than 45 × 24 hours before the scan time, so a
+package 45 days and a few hours old shows `days: 45` with `new_package: false`.
+
+The field is absent, and a consumer cannot tell a new package from an old one,
+when any of these holds:
+
+- the registry request failed (rate limiting, a server error, a timeout, a
+  response that is not valid JSON, or a response over the size limit);
+- the registry answered 404 (the package is not found);
+- no publish time in the response could be read;
+- the package has no versions (npm) or no release with a file (PyPI);
+- the earliest publish time is later than the scan time;
+- the input is a PyPI PURL with a namespace, which names no PyPI project;
+- the input is a GitHub URL rather than a package PURL.
+
+A tool that acts on `new_package` should treat a missing `package_age` as
+"not checked", not as "old". npm input without a version costs one extra
+registry request per package name to read the publish times.
 
 Every package is new for its first 45 days, legitimate or not, so treat
 `new_package: true` as a reason to check who published the package, not as a

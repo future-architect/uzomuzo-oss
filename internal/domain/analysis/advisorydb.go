@@ -72,12 +72,14 @@ type AdvisoryRecord struct {
 	// CVSS4Score is the published CVSS v4 score when a usable vector was present.
 	CVSS4Score float64
 	CVSS4Known bool
+	// NoSeverityEntries confirms that the by-ID record has no top-level or affected scores.
+	NoSeverityEntries bool
 	// Aliases are other identifiers of the same advisory (a GHSA or CVE ID).
 	Aliases  []string
 	Affected []AdvisoryAffected
 }
 
-// AdvisoryDBState captures package-level maintenance facts asserted by a
+// AdvisoryDBState captures maintenance facts asserted by a
 // third-party advisory database (today: RustSec, reached through OSV).
 //
 // It is deliberately NOT part of EOLStatus: an advisory curator is not a
@@ -90,8 +92,8 @@ type AdvisoryRecord struct {
 // request failed. A non-nil value always means the database answered,
 // including when nothing is flagged.
 type AdvisoryDBState struct {
-	// Unmaintained is true when an admitted advisory marks the whole package
-	// as unmaintained.
+	// Unmaintained is true when an admitted advisory marks the package or
+	// its selected release as unmaintained.
 	Unmaintained bool
 	// AdvisoryID identifies the advisory the fact came from, empty when
 	// Unmaintained is false.
@@ -111,23 +113,19 @@ type AdvisoryDBState struct {
 	MarkerIDs []string
 }
 
-// ClassifyUnmaintained decides whether any of recs marks the package
-// (ecosystem, name) as unmaintained as a whole, at evaluation time now.
-//
-// Every admission rule is applied here rather than at the fetch site, because
-// each one is a business rule: which curator is trusted, which marker value
-// counts, whether a retracted advisory still speaks, whether the advisory
-// covers the whole package, and how long a fresh filing must settle before it
-// is believed. The clock is a parameter so the cooldown is deterministic.
-//
-// The returned state is always meaningful: a false Unmaintained means the
-// records were read and nothing qualified, never "not asked".
-func ClassifyUnmaintained(recs []AdvisoryRecord, ecosystem, name string, now time.Time) AdvisoryDBState {
+// ClassifyUnmaintainedForRelease admits package-wide markers and those whose
+// SEMVER ranges cover Stable, falling back to MaxSemver when Stable is absent.
+// A nil release admits only package-wide markers. See ADR-0025 and ADR-0041.
+func ClassifyUnmaintainedForRelease(recs []AdvisoryRecord, ecosystem, name string, now time.Time, release *ReleaseInfo) AdvisoryDBState {
+	var version string
+	if selected := release.stableOrMax(); selected != nil {
+		version = selected.Version
+	}
 	var best *AdvisoryRecord
 	var markerIDs []string
 	for i := range recs {
 		rec := &recs[i]
-		if !admitsUnmaintained(rec, ecosystem, name, now) {
+		if !admitsUnmaintained(rec, ecosystem, name, version, now) {
 			continue
 		}
 		markerIDs = append(markerIDs, rec.ID)
@@ -180,9 +178,7 @@ func recordOrder(rec *AdvisoryRecord) string {
 	return rec.ID + "\x00" + rec.Published.UTC().Format(time.RFC3339Nano) + "\x00" + rec.Summary + "\x00" + rec.Reference
 }
 
-// admitsUnmaintained reports whether one advisory may assert that the whole
-// package is unmaintained.
-func admitsUnmaintained(rec *AdvisoryRecord, ecosystem, name string, now time.Time) bool {
+func admitsUnmaintained(rec *AdvisoryRecord, ecosystem, name, version string, now time.Time) bool {
 	if rec == nil || rec.Withdrawn {
 		return false
 	}
@@ -194,24 +190,39 @@ func admitsUnmaintained(rec *AdvisoryRecord, ecosystem, name string, now time.Ti
 		return false
 	}
 
-	matched := 0
+	matched, whole := false, true
 	for i := range rec.Affected {
 		af := &rec.Affected[i]
 		if !affectedMatchesPackage(af, ecosystem, name) {
 			continue
 		}
-		matched++
-		// Every entry naming this package must carry the marker and cover the
-		// package as a whole. One bounded or differently-marked entry makes the
-		// advisory's claim about this package narrower than the fact we emit.
 		if af.Informational != InformationalUnmaintained {
 			return false
 		}
-		if !coversWholePackage(af) {
-			return false
+		matched = true
+		whole = whole && coversWholePackage(af)
+	}
+	if !matched {
+		return false
+	}
+	if whole {
+		return true
+	}
+	if version == "" {
+		return false
+	}
+	for i := range rec.Affected {
+		af := &rec.Affected[i]
+		if !affectedMatchesPackage(af, ecosystem, name) {
+			continue
+		}
+		for _, r := range af.Ranges {
+			if r.Type == "SEMVER" && semverRangeContains(r.Events, version, false) {
+				return true
+			}
 		}
 	}
-	return matched > 0
+	return false
 }
 
 // affectedMatchesPackage reports whether an affected entry names the queried
