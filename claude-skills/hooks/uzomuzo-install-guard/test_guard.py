@@ -1,0 +1,383 @@
+"""Tests for guard.py. Run: python3 -m unittest discover -s claude-skills/hooks/uzomuzo-install-guard"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import guard  # noqa: E402
+
+
+def pkgs(command: str, env: dict | None = None, cwd: str = "/nonexistent", home: str = "/nonexistent"):
+    e = guard.extract(command, env or {}, cwd, home)
+    return [(p.ecosystem, p.name, p.kind, p.version) for p in e.packages if not p.skip], e
+
+
+def skipped_names(e) -> list:
+    return [p.name for p in e.packages if p.skip]
+
+
+class ExtractTest(unittest.TestCase):
+    def test_forms(self):
+        cases = [
+            ("npm install lodahs", [("npm", "lodahs", "none", "")]),
+            ("npm i -D @types/node@20.1.0 chalk@^5", [("npm", "@types/node", "exact", "20.1.0"), ("npm", "chalk", "range", "")]),
+            ("cd app && npm add left-pad@1.3.0", [("npm", "left-pad", "exact", "1.3.0")]),
+            ("pnpm add zod@latest", [("npm", "zod", "none", "")]),
+            ("yarn add React", [("npm", "react", "none", "")]),
+            ("npx -y create-react-app my-app", [("npm", "create-react-app", "none", "")]),
+            ("npx --package=cowsay@1.6.0 cowsay hi", [("npm", "cowsay", "exact", "1.6.0")]),
+            ("npm i foo@npm:bar@1.2.3", [("npm", "bar", "exact", "1.2.3")]),
+            ("pip install 'requests[socks]==2.32.3'", [("pypi", "requests", "exact", "2.32.3")]),
+            ("pip3 install Flask_Login", [("pypi", "flask-login", "none", "")]),
+            ("python3 -m pip install 'numpy>=2'", [("pypi", "numpy", "range", "")]),
+            ("uv pip install httpx", [("pypi", "httpx", "none", "")]),
+            ("uv add 'pydantic==2.9.0'", [("pypi", "pydantic", "exact", "2.9.0")]),
+            ("npm test; pip install six", [("pypi", "six", "none", "")]),
+            ("FOO=1 npm i ms", [("npm", "ms", "none", "")]),
+            ("git status", []),
+        ]
+        for command, want in cases:
+            with self.subTest(command=command):
+                got, _ = pkgs(command)
+                self.assertEqual(got, want)
+
+    def test_not_read_forms_leave_notes(self):
+        cases = [
+            ("npm install", "installs from the manifest"),
+            ("npm i github:user/repo", "not a registry package name"),
+            ("npm i ./local-dir", "not a registry package name"),
+            ("pip install -r requirements.txt", "requirements file"),
+            ("pip install -e .", "editable install"),
+            ("sudo npm i -g typescript", "under `sudo`"),
+            ("echo $(npm i x)", "shell substitution"),
+            ("pip install git+https://example.com/x.git", "not a registry package name"),
+        ]
+        for command, fragment in cases:
+            with self.subTest(command=command):
+                got, e = pkgs(command)
+                self.assertEqual(got, [])
+                self.assertTrue(any(fragment in n for n in e.notes), e.notes)
+
+    def test_registry_overrides(self):
+        cases = [
+            ("npm i @corp/lib --registry https://npm.corp.example", {}),
+            ("npm i @corp/lib", {"npm_config_registry": "https://npm.corp.example"}),
+            ("npm_config_registry=https://npm.corp.example npm i x", {}),
+            ("pip install --extra-index-url https://pypi.corp.example/simple foo", {}),
+            ("pip install foo", {"PIP_INDEX_URL": "https://pypi.corp.example/simple"}),
+            ("uv add foo", {"UV_INDEX_URL": "https://pypi.corp.example/simple"}),
+        ]
+        for command, env in cases:
+            with self.subTest(command=command):
+                got, e = pkgs(command, env)
+                self.assertEqual(got, [])
+                self.assertTrue(skipped_names(e))
+
+    def test_public_registry_is_not_an_override(self):
+        got, e = pkgs("npm i x --registry https://registry.npmjs.org/", {"PIP_INDEX_URL": "https://pypi.org/simple"})
+        self.assertEqual(got, [("npm", "x", "none", "")])
+        self.assertEqual(skipped_names(e), [])
+        got, e = pkgs("pip install y", {"PIP_INDEX_URL": "https://pypi.org/simple"})
+        self.assertEqual(got, [("pypi", "y", "none", "")])
+
+    def test_npmrc_scope_registry(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, ".npmrc"), "w", encoding="utf-8") as fh:
+                fh.write("@corp:registry=https://npm.corp.example/\n")
+            got, e = pkgs("npm i @corp/lib lodash", cwd=d)
+            self.assertEqual(got, [("npm", "lodash", "none", "")])
+            self.assertEqual(skipped_names(e), ["@corp/lib"])
+
+    def test_purl(self):
+        self.assertEqual(guard.purl(guard.Package("npm", "@babel/core", "", "none")), "pkg:npm/%40babel/core")
+        self.assertEqual(guard.purl(guard.Package("npm", "chalk", "", "none"), "5.6.1"), "pkg:npm/chalk@5.6.1")
+        self.assertEqual(guard.purl(guard.Package("pypi", "flask-login", "", "none"), "0.6.3"), "pkg:pypi/flask-login@0.6.3")
+
+
+MAL_PKG = {"advisory_id": "MAL-1", "summary": "Malicious code", "scope": "package"}
+MAL_VER = {"advisory_id": "MAL-2", "summary": "Malicious code", "scope": "version"}
+
+
+class DecideTest(unittest.TestCase):
+    def decide(self, kind, first, latest=None, latest_version=""):
+        p = guard.Package("npm", "x", "1.0.0" if kind == "exact" else ("^1" if kind == "range" else ""), kind, "1.0.0" if kind == "exact" else "")
+        return guard.decide(p, first, latest, latest_version, "")
+
+    def test_table(self):
+        cases = [
+            ("exact, version record", "exact", {"malicious": MAL_VER}, None, guard.DENY),
+            ("exact, package record", "exact", {"malicious": MAL_PKG}, None, guard.DENY),
+            ("no version, package record", "none", {"malicious": MAL_PKG}, None, guard.DENY),
+            ("no version, latest has record", "none", {"stable_version": "2.0.0"}, {"malicious": MAL_VER}, guard.ASK),
+            ("no version, clean", "none", {"stable_version": "2.0.0"}, {}, guard.NONE),
+            ("range, clean", "range", {}, None, guard.ASK),
+            ("range, package record", "range", {"malicious": MAL_PKG}, None, guard.DENY),
+            ("new package", "exact", {"package_age": {"new_package": True, "first_published": "2026-12-14", "days": 3}}, None, guard.ASK),
+            ("old package", "exact", {"package_age": {"new_package": False, "days": 900}}, None, guard.NONE),
+            ("not found", "none", {"existence": {"status": "not_found"}}, None, guard.NONE),
+        ]
+        for name, kind, first, latest, want in cases:
+            with self.subTest(name=name):
+                f = self.decide(kind, first, latest, "2.0.0" if latest is not None else "")
+                self.assertEqual(f.decision, want, f.reason)
+
+    def test_not_found_tells_the_agent(self):
+        f = self.decide("none", {"existence": {"status": "not_found"}})
+        self.assertIn("Do not guess a similar name", f.note)
+
+    def test_missing_entry_is_noted_not_decided(self):
+        p = guard.Package("pypi", "x", "", "none")
+        f = guard.decide(p, None, None, "", "uzomuzo timed out after 50s")
+        self.assertEqual(f.decision, guard.NONE)
+        self.assertIn("timed out", f.note)
+
+    def test_combine_precedence(self):
+        p = guard.Package("npm", "x", "", "none")
+        deny = guard.Finding(p, guard.DENY, "bad")
+        ask = guard.Finding(p, guard.ASK, "new")
+        out = guard.combine([ask, deny], [])["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("bad", out["permissionDecisionReason"])
+        out = guard.combine([ask], ["note"])["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "ask")
+        self.assertIn("note", out["additionalContext"])
+        self.assertIsNone(guard.combine([guard.Finding(p)], []))
+        for f in ([deny], [ask], [guard.Finding(p, note="n")]):
+            self.assertNotEqual(guard.combine(f, []).get("hookSpecificOutput", {}).get("permissionDecision"), "allow")
+
+
+class ReviewRegressionTest(unittest.TestCase):
+    """Inputs from the first review that were read wrongly."""
+
+    def test_forms(self):
+        cases = [
+            ("npm install \\\n  chalk@5.6.1", [("npm", "chalk", "exact", "5.6.1")]),
+            ("npm i chalk@5.6.1>/dev/null 2>&1", [("npm", "chalk", "exact", "5.6.1")]),
+            ("npm i chalk@5.6.1 # --registry=https://private.example", [("npm", "chalk", "exact", "5.6.1")]),
+            ("npx tool@1.2.3 -p 8080", [("npm", "tool", "exact", "1.2.3")]),
+            ("npm -g install chalk@5.6.1", [("npm", "chalk", "exact", "5.6.1")]),
+            ("pip -q install example==1.2.3", [("pypi", "example", "exact", "1.2.3")]),
+            ("npm install -p chalk@5.6.1", [("npm", "chalk", "exact", "5.6.1")]),
+            ("npm i git-url-parse@1.2.3", [("npm", "git-url-parse", "exact", "1.2.3")]),
+            ("npm i alias@npm:@org/pkg@1.2.3", [("npm", "@org/pkg", "exact", "1.2.3")]),
+            ("npm i chalk@=5.6.1", [("npm", "chalk", "exact", "5.6.1")]),
+            ("npm i internal-build.tgz", []),
+            ("pip install vendor/internal", []),
+            ("pip install 'example==v1.0'", [("pypi", "example", "exact", "1.0")]),
+            ("pip install 'x==1.0+local'", [("pypi", "x", "range", "")]),
+        ]
+        for command, want in cases:
+            with self.subTest(command=command):
+                got, _ = pkgs(command)
+                self.assertEqual(got, want)
+
+    def skipped(self, command, env=None, cwd="/nonexistent", home="/nonexistent"):
+        e = guard.extract(command, env or {}, cwd, home)
+        return [(p.name, bool(p.skip)) for p in e.packages]
+
+    def test_private_names_are_not_scanned(self):
+        cases = [
+            ("pip install -ihttps://private.example/simple internal", {}),
+            ("pip install -fhttps://private.example/wheels internal", {}),
+            ("pip install --no-index internal", {}),
+            ("export PIP_INDEX_URL=https://private.example/simple && pip install internal", {}),
+            ("uv add internal", {"UV_DEFAULT_INDEX": "https://private.example/simple"}),
+        ]
+        for command, env in cases:
+            with self.subTest(command=command):
+                self.assertEqual(self.skipped(command, env), [("internal", True)])
+
+    def test_pip_and_uv_settings_are_separate(self):
+        self.assertEqual(self.skipped("uv add example==1.0.0", {"PIP_INDEX_URL": "https://private.example/simple"}), [("example", False)])
+        self.assertEqual(self.skipped("pip install example", {"UV_DEFAULT_INDEX": "https://private.example/simple"}), [("example", False)])
+
+    def test_scope_registry_beats_public_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, ".npmrc"), "w", encoding="utf-8") as fh:
+                fh.write("@corp:registry=https://npm.corp.example/\n")
+            self.assertEqual(self.skipped("npm i @corp/lib --registry=https://registry.npmjs.org/", cwd=d), [("@corp/lib", True)])
+
+    def test_cd_into_project_with_npmrc(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "app"))
+            with open(os.path.join(d, "app", ".npmrc"), "w", encoding="utf-8") as fh:
+                fh.write("registry=https://npm.corp.example/\n")
+            self.assertEqual(self.skipped("cd app && npm i lib", cwd=d), [("lib", True)])
+            self.assertEqual(self.skipped("cd $X && npm i lib", cwd=d), [("lib", True)])
+
+    def test_pip_conf_with_percent_and_config_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            conf = os.path.join(d, "private.conf")
+            with open(conf, "w", encoding="utf-8") as fh:
+                fh.write("[global]\nindex-url = https://user:t%40k@private.example/simple\n")
+            self.assertEqual(self.skipped("pip install internal", {"PIP_CONFIG_FILE": conf}, cwd=d, home=d), [("internal", True)])
+
+    def test_uv_pyproject_index(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "pyproject.toml"), "w", encoding="utf-8") as fh:
+                fh.write("[[ tool.uv.index ]]\nname = 'corp'\nurl = 'https://private.example/simple'\n")
+            self.assertEqual(self.skipped("uv add internal", cwd=d, home=d), [("internal", True)])
+            with open(os.path.join(d, "pyproject.toml"), "w", encoding="utf-8") as fh:
+                fh.write("[[tool.uv.index]]\nurl = 'https://pypi.org/simple'\n")
+            self.assertEqual(self.skipped("uv add public", cwd=d, home=d), [("public", False)])
+
+    def test_credentials_are_not_shown(self):
+        e = guard.extract("pip install internal", {"PIP_INDEX_URL": "https://user:FAKE_TOKEN@private.example/simple"}, "/nonexistent", "/nonexistent")
+        findings = guard.evaluate(e, "/nonexistent/uzomuzo")
+        out = json.dumps(guard.combine(findings, e.notes))
+        self.assertNotIn("FAKE_TOKEN", out)
+        self.assertEqual(guard._redact("npm i x --registry https://u:FAKE@h.example/ --_authToken=FAKE2"), "npm i x --registry https://***@h.example/ --_authToken=***")
+
+    def test_version_case_is_kept_when_matching(self):
+        entries = {"pkg:npm/x@1.0.0-A": {"malicious": MAL_VER}, "pkg:npm/x@1.0.0-a": {}}
+        self.assertEqual(guard._lookup(entries, "pkg:npm/x@1.0.0-A"), {"malicious": MAL_VER})
+        self.assertEqual(guard._lookup(entries, "pkg:npm/X@1.0.0-A"), {"malicious": MAL_VER})
+
+    def test_second_scan_findings_are_kept(self):
+        p = guard.Package("npm", "x", "", "none")
+        f = guard.decide(p, {"stable_version": "1.0.0"}, {"malicious": MAL_PKG}, "1.0.0", "")
+        self.assertEqual(f.decision, guard.DENY)
+        f = guard.decide(p, {"stable_version": "1.0.0"}, {"malicious_check": "unknown"}, "1.0.0", "")
+        self.assertEqual(f.decision, guard.NONE)
+        self.assertIn("could not be checked", f.note)
+
+    def test_not_found_and_errors_do_not_ask(self):
+        p = guard.Package("pypi", "missing", ">=1", "range")
+        self.assertEqual(guard.decide(p, {"existence": {"status": "not_found"}}, None, "", "").decision, guard.NONE)
+        f = guard.decide(p, {"error": "lookup failed"}, None, "", "")
+        self.assertEqual(f.decision, guard.NONE)
+        self.assertIn("lookup failed", f.note)
+
+    def test_odd_payloads_never_crash(self):
+        for payload in ([], None, {"tool_name": "Bash"}, {"tool_name": "Bash", "tool_input": []}, {"tool_name": "Bash", "tool_input": {"command": 3}}):
+            with self.subTest(payload=payload):
+                self.assertIsNone(guard.run(payload, {}))
+
+
+FAKE_UZOMUZO = textwrap.dedent(
+    """\
+    #!/usr/bin/env python3
+    import json, os, sys, urllib.parse
+    with open(os.environ["FAKE_SCAN_DATA"]) as fh:
+        data = json.load(fh)
+    with open(os.environ["FAKE_SCAN_CALLS"], "a") as fh:
+        fh.write(json.dumps(sys.argv[1:]) + "\\n")
+    purls = [a for a in sys.argv[1:] if a.startswith("pkg:")]
+    out = [dict(data.get(urllib.parse.unquote(p), {}), purl=p) for p in purls if urllib.parse.unquote(p) in data]
+    print(json.dumps({"summary": {}, "packages": out}))
+    """
+)
+
+
+def read_jsonl(path: str) -> list:
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh]
+
+
+class MainTest(unittest.TestCase):
+    def run_hook(self, command: str, data: dict):
+        with tempfile.TemporaryDirectory() as d:
+            fake = os.path.join(d, "uzomuzo")
+            with open(fake, "w", encoding="utf-8") as fh:
+                fh.write(FAKE_UZOMUZO)
+            os.chmod(fake, 0o755)
+            data_path = os.path.join(d, "data.json")
+            with open(data_path, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            calls = os.path.join(d, "calls.jsonl")
+            log = os.path.join(d, "log.jsonl")
+            env = dict(os.environ, UZOMUZO_BIN=fake, FAKE_SCAN_DATA=data_path, FAKE_SCAN_CALLS=calls,
+                       UZOMUZO_INSTALL_GUARD_LOG=log, HOME=d)
+            for key in list(env):
+                if key.lower().startswith(("npm_config_", "pip_", "uv_")) or key in ("VIRTUAL_ENV", "XDG_CONFIG_HOME"):
+                    env.pop(key)
+            payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "s1", "cwd": d}
+            proc = subprocess.run([sys.executable, os.path.join(HERE, "guard.py")], input=json.dumps(payload),
+                                  capture_output=True, text=True, env=env, check=True)
+            out = json.loads(proc.stdout) if proc.stdout.strip() else None
+            return out, read_jsonl(calls), read_jsonl(log)
+
+    def test_deny_on_package_wide_record(self):
+        out, scans, rows = self.run_hook("npm install lodahs", {"pkg:npm/lodahs": {"malicious": MAL_PKG, "stable_version": "0.0.1-security"}})
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(len(scans), 1)  # no second scan after a package-wide record
+        self.assertEqual(rows[0]["decision"], "deny")
+        self.assertEqual(rows[0]["name"], "lodahs")
+        self.assertEqual(rows[0]["session_id"], "s1")
+
+    def test_versionless_scans_latest_as_candidate(self):
+        data = {"pkg:npm/chalk": {"stable_version": "5.6.1"}, "pkg:npm/chalk@5.6.1": {"malicious": MAL_VER}}
+        out, scans, rows = self.run_hook("npm i chalk", data)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertEqual([s[-1] for s in scans], ["pkg:npm/chalk", "pkg:npm/chalk@5.6.1"])
+        self.assertEqual(rows[0]["scanned"], ["pkg:npm/chalk", "pkg:npm/chalk@5.6.1"])
+
+    def test_clean_install_prints_nothing_but_logs(self):
+        data = {"pkg:npm/chalk@5.6.2": {}}
+        out, _, rows = self.run_hook("npm i chalk@5.6.2", data)
+        self.assertIsNone(out)
+        self.assertEqual(rows[0]["decision"], "none")
+
+    def test_scoped_npm_and_pypi(self):
+        data = {"pkg:npm/@babel/core@7.24.0": {}, "pkg:pypi/requests@2.32.3": {"malicious": MAL_VER}}
+        out, scans, _ = self.run_hook("npm i @babel/core@7.24.0 && pip install requests==2.32.3", data)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("pkg:npm/%40babel/core@7.24.0", scans[0])
+
+    def test_unknown_package_gives_note(self):
+        out, _, rows = self.run_hook("npm i x@1.0.0", {})
+        ctx = out["hookSpecificOutput"]
+        self.assertNotIn("permissionDecision", ctx)
+        self.assertIn("not checked", ctx["additionalContext"])
+
+    def test_missing_binary_gives_note(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, UZOMUZO_BIN=os.path.join(d, "missing"), UZOMUZO_INSTALL_GUARD_LOG=os.path.join(d, "l.jsonl"), HOME=d)
+            payload = {"tool_name": "Bash", "tool_input": {"command": "npm i x@1.0.0"}, "cwd": d}
+            proc = subprocess.run([sys.executable, os.path.join(HERE, "guard.py")], input=json.dumps(payload),
+                                  capture_output=True, text=True, env=env, check=True)
+            ctx = json.loads(proc.stdout)["hookSpecificOutput"]
+            self.assertNotIn("permissionDecision", ctx)
+            self.assertIn("could not run", ctx["additionalContext"])
+
+    def test_malformed_scanner_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake = os.path.join(d, "uzomuzo")
+            with open(fake, "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\necho \'{"packages": null}\'\n')
+            os.chmod(fake, 0o755)
+            env = dict(os.environ, UZOMUZO_BIN=fake, UZOMUZO_INSTALL_GUARD_LOG=os.path.join(d, "l.jsonl"), HOME=d)
+            payload = {"tool_name": "Bash", "tool_input": {"command": "npm i x@1.0.0"}, "cwd": d}
+            proc = subprocess.run([sys.executable, os.path.join(HERE, "guard.py")], input=json.dumps(payload),
+                                  capture_output=True, text=True, env=env, check=True)
+            self.assertIn("no package list", proc.stdout)
+            rows = read_jsonl(os.path.join(d, "l.jsonl"))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(oct(os.stat(os.path.join(d, "l.jsonl")).st_mode & 0o777), "0o600")
+
+    def test_skipped_package_logged_per_name(self):
+        out, scans, rows = self.run_hook("npm i a b --registry=https://npm.corp.example/", {})
+        self.assertEqual(scans, [])
+        self.assertEqual([r["name"] for r in rows], ["a", "b"])
+        self.assertNotIn("permissionDecision", out["hookSpecificOutput"])
+
+    def test_non_install_command_is_silent(self):
+        out, scans, rows = self.run_hook("ls -la", {})
+        self.assertIsNone(out)
+        self.assertEqual(scans, [])
+        self.assertEqual(rows, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

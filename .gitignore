@@ -12,6 +12,8 @@ uzomuzo.base
 scorecard.csv
 
 *.py
+!claude-skills/hooks/**/*.py
+__pycache__/
 *.txt
 !docs/assets/*.txt
 
