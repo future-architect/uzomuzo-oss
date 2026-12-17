@@ -1,9 +1,10 @@
 # Look-alike names, missing packages, an install-time hook, and purpose-based discovery — design
 
 Date: 2026-12-17
-Status: Draft, revision 2. Revision 1 was reviewed independently by Claude Fable
-and Codex (gpt-6.3-astra); see "Review record". The approach is not yet chosen
-by the maintainer; see "Open decisions".
+Status: Draft, revision 3. Revision 1 was reviewed independently by Claude Fable
+and Codex (gpt-6.3-astra); see "Review record". Revision 3 fixes the first
+milestone (see "First milestone") and records the maintainer's decisions (see
+"Decisions").
 
 ## Summary
 
@@ -115,7 +116,7 @@ blocked installs is the union of both.
 
 ## Approaches
 
-### Approach 1 (recommended): uzomuzo reports the facts; a thin reference hook asks it; mekiki is documented for broader command coverage
+### Approach 1 (chosen): uzomuzo reports the facts; a thin reference hook asks it; mekiki is documented for broader command coverage
 
 - uzomuzo adds three facts to its scan result (parts 1 and 2).
 - The repository ships a small reference hook under `claude-skills/hooks/` that
@@ -141,7 +142,7 @@ Zero code. `scan`, SBOM and CI users still get `review` for a missing name and
 `ok` for a missing version, and the install-time check still does not compare
 the installed version with malicious-package records.
 
-Approach 1 is recommended. Both reviewers reached the same conclusion
+Approach 1 was chosen by the maintainer. Both reviewers reached the same conclusion
 independently, on the condition that the hook only refuses on malicious records
 and asks a person in the other cases (part 3).
 
@@ -231,33 +232,47 @@ fields.
 
 ## Part 2 — New-and-unused packages, and look-alike names
 
-### 2a. New and barely used (any name)
+### 2a. Newly published packages (any name)
 
-`package_age` records the first publish date of the package (not of the version)
-and the adoption measurement already collected:
+`package_age` records facts about the package (not the version):
 
 ```json
-"package_age": { "first_published": "2026-12-14", "days": 3, "dependents_total": 0, "dependents_scope": "version" }
+"package_age": { "first_published": "2026-12-14", "days": 3, "version_count": 1, "source_repo": "", "new_package": true }
 ```
 
-`new_and_unused: true` is set when `days` is at most 45 **and** a measured
-adoption value is below a per-ecosystem threshold. A missing measurement is
-reported as missing, never as zero, and never makes the flag true on its own.
+`new_package: true` is set when `days` is at most 45. It is the only condition.
+`version_count` and `source_repo` are reported as evidence and quoted in the
+hook's reason, but do not change the marker.
 
-| Ecosystem | First publish date | Adoption measurement |
+Why the age alone, measured on 2026-12-17 against 49 npm packages recently added
+to OSV's malicious-package records (36 still published, 13 replaced by npm
+holding packages) and 14 legitimate npm packages first published in the last 45
+days by known organizations:
+
+| Signal | malicious, published (36) | new legitimate (14) | Used? |
+|---|---|---|---|
+| first publish ≤ 45 days | 27 | 14 | yes, the marker |
+| ≤ 45 days and ≤ 3 versions | 16 | 0 | evidence only; an attacker can publish more versions |
+| ≤ 45 days and no source repository in deps.dev | 20 | 0 | evidence only; an attacker can fill the field |
+| ≤ 45 days and < 500 npm downloads last month | 2 | 0 | no; mirrors and scanners download every new package (350–3,000 a week even at 2–5 days old), and PyPI has no official download API |
+| deps.dev dependents = 0 | 25 | 0 | no; deps.dev answered 404 for many packages |
+| OpenSSF Scorecard present | ~0 | 1 | no; it does not separate the two |
+| absent from deps.dev | 1 | 0 | no; deps.dev had every npm and PyPI package sampled within about 30 minutes of publication, and it keeps packages the registry removed |
+
+The legitimate sample is small and biased to popular packages, so the 0s are not
+a false-positive rate. Every package gets the marker in its first 45 days, which
+is why it leads to `ask`, never to a refusal. The marker is not meant to catch
+old names taken over, or names registered and left dormant for more than 45
+days.
+
+| Ecosystem | First publish date | Version count |
 |---|---|---|
-| npm | packument `time.created` (currently discarded by `npmjs/client.go`) | deps.dev dependents of the selected version |
-| PyPI | earliest upload among surviving releases (deleted releases are invisible) | deps.dev dependents |
-| crates.io | crate `created_at` | crate `downloads` |
-| RubyGems | earliest `created_at` across the versions list (the list is ordered by version, not by date) | gem `downloads` |
-| Packagist | earliest version `time` | `downloads.total` |
-| NuGet | earliest `published` in the registration index | `totalDownloads` from search |
+| npm | earliest entry in the packument `time` map, excluding `created`/`modified` (uzomuzo already parses it for `release_age`) | packument `versions` |
+| PyPI | earliest upload among surviving files (`GetProject`); deleted files are invisible, so this can be later than the true first publish | releases with at least one file |
 
-The builder confirms each source before relying on it. Package age is fetched
-only when it can change a result: for packages deps.dev knows little about (no
-dependents measurement, or a first version within the last 45 days according to
-data already fetched), and for every name that matches the look-alike list (2b
-needs the age up to 365 days). Other scans make no new requests.
+Other ecosystems report no `package_age` in the first milestone. Package age is
+fetched for every npm and PyPI PURL in the scan, including versionless ones
+(today npm publish history is fetched only for versioned input).
 
 ### 2b. Look-alike names
 
@@ -289,10 +304,8 @@ result for each example pinned as a test:
 **When the marker is set.** A match alone is not enough, because legitimate
 packages resemble each other. `name_resemblance` is recorded when the name
 matches **and** the package is young: `package_age.days` at most 365. When the
-age could not be obtained, a measured adoption below the threshold of 2a is used
-instead. Low adoption of one version never flags a package whose age shows it is
-older than 365 days (a long-established package that just released a new major
-version has few dependents on that version).
+age could not be obtained, the match is reported with `age_unknown: true` and the
+false-positive measurement decides whether such matches lead to `ask`.
 
 ```json
 "name_resemblance": { "resembles": "lodash", "kind": "transposition", "distance": 1, "list_date": "2026-12-01" }
@@ -301,8 +314,8 @@ version has few dependents on that version).
 ### Output and exit codes
 
 Neither marker changes `verdict` (same pattern as ADR-0031's `release_age`).
-`--fail-on new-unused` and `--fail-on lookalike` opt in, with the same malicious
-implication as every other token. Detailed view: one line each. Table and CSV:
+`--fail-on new-package` and `--fail-on lookalike` (later milestone) opt in, with
+the same malicious implication as every other token. Detailed view: one line each. Table and CSV:
 unchanged. SARIF: one rule each, after malicious and existence.
 
 ### Measuring before release (required in the PR)
@@ -334,9 +347,10 @@ a hook that exits 0 is not shown to Claude.
 | Fact for any extracted name | Decision |
 |---|---|
 | `malicious` object for the version that would be installed | `deny`, with the advisory ID |
-| `existence` `not_found`, `version_not_found`, `holding` | `ask` |
-| `new_and_unused` or `name_resemblance` | `ask` |
-| `malicious_check: unknown` together with `not_found` | `ask` (the `scan-before-add` rule) |
+| `existence` `version_not_found`, `holding` (later milestone) | `ask` |
+| `existence` `not_found` | no decision; `additionalContext` tells the agent the name is not on the public registry and not to guess a similar name or write it into a manifest (first milestone; see Q3) |
+| `package_age.new_package` (2a) or `name_resemblance` (2b, later) | `ask` |
+| no version in the command, and a malicious record matches only some versions (see below) | `ask` |
 | a non-default registry is configured for this name (see below) | no decision; `additionalContext` says "not checked: private registry" |
 | `uzomuzo` fails, times out, is older than the version the hook needs, returns no entry for a requested name, or returns unparsable JSON | no decision; `additionalContext` gives the reason |
 | form not read by the hook | no decision; `additionalContext` says it was not checked |
@@ -361,30 +375,48 @@ the Claude Code version current at implementation time.
 
 ### The version that would be installed
 
+Predicting the exact version a package manager will pick (Node engine
+constraints, existing local packages for `npx`, pip constraints) is not part of
+the first milestone. The hook uses only what it can know:
+
 - Exact version in the command (`lodash@4.17.21`, `requests==2.32.3`): scan
-  that version, spelled as the registry spells it. For PyPI the registry's own
-  version string is used (`==1.0` installs `1.0.0`, and malicious-package
-  records list `1.0.0`), so the existence check and the malicious check look at
-  the same string.
-- No version, or `latest`: the version the package manager picks is the
-  registry's latest (npm `dist-tags.latest`; PyPI the highest non-prerelease;
-  the others as the builder verifies). Scan once without a version, then scan
-  that exact version before deciding. If it cannot be determined, `ask`.
-- A range or any other selector (`^1.0.0`, `~=2.1`, `1`): the latest version may
-  not satisfy it (`example@^1.0.0` installs 1.x even when `latest` is 2.0.0), so
-  the first version does not guess: the decision is `ask`, with "version range
-  not resolved". Resolving ranges under each manager's rules is a later step.
+  that version, spelled as the registry spells it (PyPI: `==1.0` installs
+  `1.0.0`, and malicious records list `1.0.0`). A malicious record → `deny`.
+- No version, or `latest`: scan the bare name. A record that covers every
+  version (`scope: package`, as for `lodahs`) → `deny`. Then scan the
+  registry's current latest version as a candidate; a record on that version
+  only → `ask` ("the latest version has a malicious record; the version your
+  package manager picks may differ"). The example: today's records refuse
+  `chalk@5.6.1` and let `chalk@5.6.2` through; a bare `chalk` scans clean
+  because 5.6.2 is the latest.
+- A range or other selector (`^1.0.0`, `~=2.1`): `ask`, "version range not
+  resolved".
 - npm aliases (`foo@npm:bar@1.2.3`): check `bar@1.2.3`.
+
+A malicious record can only stop an install after it is published. For
+`chalk@5.6.1`, npm shows the publish at 2025-09-08 13:13 UTC and OSV's
+MAL-2025-46969 at 17:11; the package-age marker (2a) is what covers that kind of
+gap for new names.
+
+### Decision log (required)
+
+Every hook run appends one JSON line per extracted package to a log file:
+time, session id, the command (truncated), ecosystem, name, requested and
+scanned versions, the facts read (`malicious` advisory and scope, `existence`,
+`package_age`), the decision, the reason, and any lookup failure. The location
+is set in the hook's settings snippet, with a default under the user's cache
+directory. The log lets a person audit what the hook did, and lets an
+experiment count decisions without parsing transcripts. Package names may be
+private; the log stays on the local machine.
 
 ### Forms read (first version)
 
-`npm install|i|add`, `pnpm add`, `yarn add`, `bun add`, `npx`, `bunx`,
-`pnpm dlx`, `pip install`/`pip3 install`/`python -m pip install` with plain
-names and extras stripped, `uv add`, `uv pip install`, `uvx`, `pipx install`,
-`pipx run`, `cargo add`, `cargo install`, `gem install`, `composer require`,
-`dotnet add package`. Go (`go get`, `go install`) is read, but existence is
-`unknown` for Go in the first version, so only malicious records and the new
-markers apply. Commands are split on `&&`, `||`, `;` and `|`; arguments are
+First milestone: `npm install|i|add`, `npx`, `pnpm add`, `yarn add`,
+`pip install`/`pip3 install`/`python -m pip install` with plain names and
+extras stripped, `uv add`, `uv pip install`. Later: `bun add`, `bunx`,
+`pnpm dlx`, `uvx`, `pipx install`, `pipx run`, `cargo add`, `cargo install`,
+`gem install`, `composer require`, `dotnet add package`, and Go (`go get`,
+`go install`, where existence stays `unknown`). Commands are split on `&&`, `||`, `;` and `|`; arguments are
 tokenized without evaluating the shell.
 
 Not read: `-r requirements.txt`, lock-file installs (`npm ci`), URLs, local
@@ -455,7 +487,7 @@ Trigger: the argument is a sentence, not PURLs.
 5. **Check**: scan all candidates in one `uzomuzo scan --format json` call.
    Then follow `scan-before-add`'s rules: a `review` result is retried once; a
    candidate with a `malicious` object, or (once parts 1–2 ship) an `existence`
-   other than `found`/`unknown`, `new_and_unused` or `name_resemblance`, goes in
+   other than `found`/`unknown`, `new_package` or `name_resemblance`, goes in
    a "set aside" table with the field and value that set it aside. Nothing is
    removed silently. Before parts 1–2 ship, a `review` result with "not found in
    deps.dev" is shown as "could not confirm the package exists", not set aside.
@@ -493,52 +525,72 @@ The same PR fixes, in both the prompt and the shim:
 
 The two requests are designed together because discovery's candidates must pass
 the same checks. They ship as separate PRs because they touch different code and
-fail differently:
+fail differently.
 
-| PR | Touches | Depends on |
+### First milestone
+
+Built in this order; if time runs out, the later items are dropped first.
+
+| PR | Content | Depends on |
 |---|---|---|
-| D1 — `/oss-select` housekeeping + discover stage (reads `malicious` and `review` only) | prompt and shim | nothing; can go first |
-| 1 — `existence` (package and exact version), `--fail-on not-found`, SARIF rule, ADR | infrastructure, domain, CLI, docs | nothing |
-| 2 — `package_age` / `new_and_unused`, list generator, `name_resemblance`, `--fail-on` tokens, measurement, ADR | infrastructure, generated file, domain, CLI | PR 1 |
-| 3 — reference hook, hook page, README section with mekiki, `scan-before-add` update | `claude-skills/` | PRs 1 and 2 |
-| D2 — `/oss-select` reads the new fields when setting candidates aside | prompt | PRs 1 and 2 |
+| M1 | reference hook for npm and pip forms: `deny` on malicious records with the version rule above; decision log; hook page | nothing (reads today's JSON) |
+| M2 | `package_age` with the `new_package` marker for npm and PyPI; the hook asks on it | M1 |
+| M3 | `existence` `not_found` for npm and PyPI (JSON field only); the hook passes it to the agent as context | M1 |
 
-Each code PR adds an ADR (next free numbers after 0039) and a runtime
+Before M1 is used unattended, the builder confirms how `claude -p` treats an
+`ask` with the current Claude Code version.
+
+### Later
+
+| PR | Content |
+|---|---|
+| 1b | `version_not_found`, `holding`, `--fail-on not-found`, SARIF rule, ADR |
+| 2b | popular-name list and generator, `name_resemblance`, false-positive measurement, `--fail-on` tokens, ADR |
+| 3b | more command forms and ecosystems in the hook |
+| D1 | `/oss-select` housekeeping + discover stage |
+| D2 | `/oss-select` reads the new fields when setting candidates aside |
+
+Each code PR adds an ADR where it changes uzomuzo's output, and a runtime
 verification section with real commands, per `git-workflow.md`. The Go proxy
-upper-case escaping bug found during review is filed separately.
+upper-case escaping bug found during review is to be filed separately.
 
-## Open decisions (for the maintainer)
+## Decisions (made by the maintainer on 2026-12-17)
 
-- **Q1 Approach** — recommended: Approach 1. Flips to Approach 2 if the hook
+All five were decided as recommended. The flip conditions are kept so that a
+later change can be judged against them.
+
+
+- **Q1 Approach** — decided: Approach 1. Flips to Approach 2 if the hook
   needs per-manager grammar or registry lookups beyond part 3, or if users will
   not install a second tool; to Approach 3 if maintaining the popularity list is
   judged too costly (then only part 1 and 2a are built).
 - **Q2 Missing packages and versions: keep the verdict plus a new field, or a
-  new verdict?** — recommended: keep `verdict` (`review` for a missing package,
+  new verdict?** — decided: keep `verdict` (`review` for a missing package,
   whatever it is today for a missing version), add `existence`, and
   `--fail-on not-found`. Flips if private packages can be told apart reliably
   and every consumer of `verdict` agrees to a new value.
-- **Q3 What the hook does with markers and missing names** — recommended: `deny`
-  only on malicious records; `ask` for missing names, new-and-unused packages,
-  look-alikes and unresolved ranges; no decision (normal permission rules, with
+- **Q3 What the hook does with markers and missing names** — decided: `deny`
+  only on malicious records; `ask` for new packages, look-alikes, unresolved
+  ranges and (later milestone) missing versions and holding packages; a name
+  missing from the public registry is passed to the agent as context in the
+  first milestone, since the install fails anyway; no decision (normal permission rules, with
   a visible note) for private-registry names and tool failures. Flips to `deny`
   for a marker once the measurement in part 2 shows almost no markers on real
   projects' direct dependencies. Flips to `ask` on tool failures if the
   maintainer prefers stopping unattended installs during an outage to letting
   them through unchecked.
-- **Q4 `/oss-select` housekeeping** — recommended: fix the prompt and the shim in
+- **Q4 `/oss-select` housekeeping** — decided: fix the prompt and the shim in
   PR D1 as listed. Flips if `/oss-select` is to be merged into `scan-before-add`,
   in which case it is removed instead.
 - **Q5 Reach of the discover stage** — `/oss-select` is not in the distributed
   `claude-skills/`, so only this repository's developers get the stage.
-  Recommended: keep it in `/oss-select` as decided, and revisit if outside users
+  Decided: keep it in `/oss-select`, and revisit if outside users
   ask for it (then it would go into `scan-before-add` Step 1).
 
 ## Left to the builder
 
 Names of commands, files and JSON keys (the ones above are proposals); the
-hook's language; ranking sources and N within the stated constraints; adoption
-thresholds per ecosystem, after measurement; how holding packages are detected
+hook's language; ranking sources and N within the stated constraints; how holding packages are detected
 in ecosystems other than npm.
 
 ## Review record
@@ -565,3 +617,4 @@ Approach 1 and both rejected revision 1's hook. Changes in revision 2:
 | SARIF, `--fail-on` implication, output formats undefined | stated per part |
 | Verification of revision 2 (Codex): explicit `allow` skips the permission prompt; ranges resolved to `latest`; PyPI version spelling; headless `ask`; RubyGems ordering | no `allow` ever; ranges → `ask`; registry spelling; failures and private names return no decision; earliest `created_at` |
 | Go has an official search API (Codex); housekeeping wider than S4 | discover table and housekeeping list corrected |
+| Revision 3 (maintainer's choice after a second review round): a missing name makes the install fail anyway, so the first milestone targets new names and malicious records | first milestone M1–M3; 2a uses age only; versionless installs not resolved beyond "latest as a candidate"; decision log required |
