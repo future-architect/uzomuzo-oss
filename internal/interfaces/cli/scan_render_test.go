@@ -538,6 +538,7 @@ func TestRenderScanCSV_TransitiveAdvisories(t *testing.T) {
 
 	// Verify transitive columns exist and have correct values
 	checks := map[string]string{
+		"maintenance_notice_count":         "0",
 		"advisory_count":                   "2", // total: 1 direct + 1 transitive
 		"max_advisory_severity":            "CRITICAL",
 		"max_cvss3_score":                  "9.8",
@@ -771,7 +772,7 @@ func TestRenderScanJSON_AlwaysSerializesZeroValueFields(t *testing.T) {
 	}
 
 	first := probe.Packages[0]
-	for key, want := range map[string]string{"archived": "false", "overall_score": "0"} {
+	for key, want := range map[string]string{"archived": "false", "overall_score": "0", "maintenance_notices": "[]"} {
 		raw, ok := first[key]
 		if !ok {
 			t.Errorf("entry[0] missing key %q (omitempty must not be set)", key)

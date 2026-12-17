@@ -29,6 +29,12 @@ import (
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/rubygems"
 )
 
+type advisoryClient interface {
+	PrimeNoAdvisories(context.Context, []osv.PackageRef)
+	QueryPackage(context.Context, string, string) ([]domain.AdvisoryRecord, error)
+	GetVuln(context.Context, string) (domain.AdvisoryRecord, bool, error)
+}
+
 // IntegrationService handles repository data fetching and analysis from external APIs
 type IntegrationService struct {
 	githubClient    *github.Client
@@ -40,7 +46,7 @@ type IntegrationService struct {
 	pypiClient      *pypi.Client
 	cratesClient    *crates.Client
 	npmClient       *npmjs.Client
-	osvClient       *osv.Client
+	osvClient       advisoryClient
 	mavenClient     *maven.Client
 	cdClient        *clearlydefined.Client
 	hexClient       *hex.Client
@@ -94,11 +100,17 @@ func WithNpmClient(c *npmjs.Client) IntegrationOption {
 	return func(s *IntegrationService) { s.npmClient = c }
 }
 
-// WithOSVClient injects an OSV.dev client used to populate
-// Analysis.AdvisoryDBState for cargo packages (see ADR-0025). Optional — when
-// unset, cargo analyses carry no advisory-database maintenance fact.
+// WithOSVClient supplies the optional OSV client for package and by-ID lookups.
+// Without it, Cargo analyses have no advisory-database mark and retain all
+// maintenance notices as advisories. See ADR-0025, ADR-0036 and ADR-0037.
 func WithOSVClient(c *osv.Client) IntegrationOption {
-	return func(s *IntegrationService) { s.osvClient = c }
+	return func(s *IntegrationService) {
+		if c == nil {
+			s.osvClient = nil
+			return
+		}
+		s.osvClient = c
+	}
 }
 
 // WithMavenClient injects a Maven client used by enrichLicenseFromManifest to

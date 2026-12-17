@@ -164,6 +164,10 @@ The `Analysis` type provides rich domain methods:
 - `HasError()` / `GetErrorMessage()` — Error handling
 - Direct field access to all analysis data
 
+For Cargo, `VersionDetail.MaintenanceNotices` holds the unscored RustSec maintenance notices and eligible GHSA mirrors excluded from `VersionDetail.Advisories`. Read the selected release with `a.ReleaseInfo.LatestVersionDetail()` and check for a nil result. Each notice is an `uzomuzo.Advisory` with its listed `ID`, `Relation` (`DIRECT` or `TRANSITIVE`) and `DependencyName` (`name@version` for dependencies, empty for direct notices). `LatestAdvisories()` continues to count only entries in `Advisories`.
+
+The new slice is an additive field. Use keyed `uzomuzo.VersionDetail` literals, as existing unkeyed literals need updating when a field is added.
+
 Users should define their own health/risk criteria rather than relying on opinionated convenience methods.
 
 ## Switching Assessor Implementations
