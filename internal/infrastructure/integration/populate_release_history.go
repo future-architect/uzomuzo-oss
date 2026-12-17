@@ -18,7 +18,8 @@ import (
 // burst after a long silence (ADR-0026). It also carries the current maintainers
 // and the first appearance of each address for --maintainer-domain (ADR-0030).
 // The same packument gives Analysis.PackageHistory for the package-age marker
-// (ADR-0041), so npm PURLs without a selected version are always fetched.
+// (ADR-0041) and Analysis.Existence (ADR-0042), so npm PURLs without a
+// selected version are always fetched.
 // No-op when the npm client is unwired.
 //
 // Best-effort: a fetch failure leaves ReleaseHistory and PackageHistory nil,
@@ -35,7 +36,7 @@ func (s *IntegrationService) enrichReleaseHistory(ctx context.Context, analyses 
 	if len(analyses) == 0 || s.npmClient == nil {
 		return
 	}
-	jobs := map[packageJobKey]*packageJob[*domain.ReleaseHistory]{}
+	jobs := map[packageJobKey]*packageJob[npmLookup]{}
 	parser := purl.NewParser()
 	versionless := map[*domain.Analysis]bool{}
 	for _, a := range analyses {
@@ -55,15 +56,18 @@ func (s *IntegrationService) enrichReleaseHistory(ctx context.Context, analyses 
 		key := packageJobKey{ecosystem: "npm", name: full}
 		job, seen := jobs[key]
 		if !seen {
-			job = &packageJob[*domain.ReleaseHistory]{fetch: s.fetchNpmReleaseHistory}
+			job = &packageJob[npmLookup]{fetch: s.lookupNpmPackage}
 			jobs[key] = job
 		}
 		job.targets = append(job.targets, a)
 	}
-	runPackageJobs(ctx, "release_history", jobs, func(a *domain.Analysis, h *domain.ReleaseHistory) {
+	runPackageJobs(ctx, "release_history", jobs, func(a *domain.Analysis, l npmLookup) {
+		h := l.history
 		if h == nil {
+			a.ObserveExistence(domain.ExistenceNotFound, domain.ExistenceSourceNpm)
 			return
 		}
+		a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourceNpm)
 		a.ObservePackageHistory(domain.NpmPackageHistory(h.PublishedAt, h.Installable))
 		// Only the maintainer domain check reads a versionless packument's
 		// version-level history.
@@ -84,7 +88,31 @@ func (s *IntegrationService) enrichReleaseHistory(ctx context.Context, analyses 
 		cp.PublisherHistory.HiddenPublishedAt = slices.Clone(h.PublisherHistory.HiddenPublishedAt)
 		cp.PublisherHistory.Maintainers = maps.Clone(h.PublisherHistory.Maintainers)
 		a.ReleaseHistory = &cp
+	}, func(_ packageJobKey, targets []*domain.Analysis) {
+		// A failed or never-started request says nothing about existence.
+		for _, a := range targets {
+			a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourceNpm)
+		}
 	})
+}
+
+// npmLookup is one packument lookup; a nil history means the registry
+// answered 404. See ADR-0042.
+type npmLookup struct {
+	history *domain.ReleaseHistory
+}
+
+// lookupNpmPackage wraps fetchNpmReleaseHistory so that a 404 reaches the
+// apply step as a value: runPackageJobs drops not-found results silently.
+func (s *IntegrationService) lookupNpmPackage(ctx context.Context, fullName string) (npmLookup, bool, error) {
+	h, found, err := s.fetchNpmReleaseHistory(ctx, fullName)
+	if err != nil {
+		return npmLookup{}, false, err
+	}
+	if !found {
+		return npmLookup{}, true, nil
+	}
+	return npmLookup{history: h}, true, nil
 }
 
 // fetchNpmReleaseHistory asks registry.npmjs.org for the package's publish times.

@@ -25,7 +25,8 @@ import (
 // Unlike enrichPyPISummary this does not require a populated Repository: the
 // fact is asserted by the registry and is independent of the source repository.
 // For the same reason the PyPI response also gives Analysis.PackageHistory for
-// the package-age marker (ADR-0041), with no extra request.
+// the package-age marker (ADR-0041) and Analysis.Existence (ADR-0042), with no
+// extra request.
 //
 // DDD Layer: Infrastructure (best-effort parallel enrichment).
 func (s *IntegrationService) enrichRegistryState(ctx context.Context, analyses map[string]*domain.Analysis) {
@@ -54,12 +55,26 @@ func (s *IntegrationService) enrichRegistryState(ctx context.Context, analyses m
 		return packageJobKey{}, nil
 	})
 	runPackageJobs(ctx, "registry_state", jobs, func(a *domain.Analysis, facts *registryFacts) {
-		if facts == nil || facts.state == nil {
+		if facts == nil {
+			return
+		}
+		if facts.existence != "" {
+			a.ObserveExistence(facts.existence, domain.ExistenceSourcePyPI)
+		}
+		if facts.state == nil {
 			return
 		}
 		cp := *facts.state
 		a.RegistryState = &cp
 		a.ObservePackageHistory(facts.history)
+	}, func(key packageJobKey, targets []*domain.Analysis) {
+		// A failed or never-started PyPI request says nothing about existence.
+		if key.ecosystem != "pypi" {
+			return
+		}
+		for _, a := range targets {
+			a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourcePyPI)
+		}
 	})
 }
 
@@ -68,16 +83,25 @@ type registryFacts struct {
 	state *domain.RegistryState
 	// history is the package-level publish record; nil for crates.io.
 	history *domain.PackageHistory
+	// existence is what PyPI answered: found, or not_found for a 404 (state
+	// is then nil). Empty for crates.io.
+	existence domain.ExistenceStatus
 }
 
 // fetchPyPIRegistryState reports whether PyPI has yanked every release.
 // It also returns the package's publish record from the same response.
 func (s *IntegrationService) fetchPyPIRegistryState(ctx context.Context, name string) (*registryFacts, bool, error) {
 	info, found, err := s.pypiClient.GetProject(ctx, name)
-	if err != nil || !found || info == nil {
-		return nil, found, err
+	if err != nil {
+		return nil, false, err
+	}
+	// A 404 is returned as a value so the apply step records it; runPackageJobs
+	// drops not-found results silently.
+	if !found || info == nil {
+		return &registryFacts{existence: domain.ExistenceNotFound}, true, nil
 	}
 	return &registryFacts{
+		existence: domain.ExistenceFound,
 		state: &domain.RegistryState{
 			AllReleasesYanked: info.Yanked,
 			Registry:          domain.RegistryPyPI,

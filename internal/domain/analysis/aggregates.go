@@ -109,6 +109,10 @@ type Analysis struct {
 	PackageHistory *PackageHistory
 	// PackageAge records when the package was first published. See ADR-0041.
 	PackageAge *PackageAge
+	// Existence records whether the public npm or PyPI registry has the
+	// package, set through ObserveExistence. Nil when no lookup was attempted.
+	// See ADR-0042.
+	Existence *Existence
 
 	// Release information
 	ReleaseInfo *ReleaseInfo

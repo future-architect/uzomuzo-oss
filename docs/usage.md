@@ -656,6 +656,28 @@ finding. This field does not change a label, verdict, exit code, or `--fail-on`
 decision, and table, CSV and detailed output are unchanged. See
 [ADR-0041](adr/0041-package-age-marker.md).
 
+## Registry existence
+
+For npm and PyPI input, `--format json` includes `existence`, which says what
+the public registry answered when the scan asked it about the package:
+
+```json
+"existence": {"status": "not_found", "source": "pypi.org"}
+```
+
+`status` is `found`, `not_found` (the registry answered HTTP 404), or `unknown`
+(the request failed in another way, such as 429, 5xx or a timeout). `source` is
+`registry.npmjs.org` or `pypi.org`. The field is absent for other ecosystems.
+It describes the package, not the version: a missing version of an existing
+package is `found`.
+
+The field is written even when the entry has an `error`, such as "package not
+found in deps.dev", so a made-up name such as `pkg:pypi/reqeusts` can be told
+apart from a real package deps.dev has not indexed yet. A private registry may
+still serve a name the public registry does not have, so `existence` does not
+change a verdict, exit code, or `--fail-on` decision, and table, CSV and
+detailed output are unchanged. See [ADR-0042](adr/0042-registry-existence-fact.md).
+
 ## Verdict Mapping
 
 | Verdict | Lifecycle states | Action |

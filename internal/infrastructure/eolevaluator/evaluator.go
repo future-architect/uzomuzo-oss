@@ -341,9 +341,9 @@ func (e *Evaluator) applyMavenRelocation(ctx context.Context, a *domain.Analysis
 // applyPyPIExplicit checks PyPI project metadata for explicit deprecation/EOL phrases.
 // Short-circuits on confirmed EOL. This is a primary-source registry signal.
 // applyPyPIClassifier: terminal rule – only classifier-based explicit inactivity.
-// It also records the requested version's earliest upload time (ADR-0031) and
-// the package history (ADR-0041) from the project response, before the
-// classifier check.
+// It also records the requested version's earliest upload time (ADR-0031), the
+// package history (ADR-0041) and the registry existence (ADR-0042) from the
+// project response, before the classifier check.
 func (e *Evaluator) applyPyPIClassifier(ctx context.Context, a *domain.Analysis, status *domain.EOLStatus) (done bool) {
 	if status.State == domain.EOLEndOfLife || a == nil || a.Package == nil || a.Package.PURL == "" || e.pypi == nil {
 		return false
@@ -355,17 +355,26 @@ func (e *Evaluator) applyPyPIClassifier(ctx context.Context, a *domain.Analysis,
 	}
 	name := strings.ToLower(parsed.Name())
 	info, found, err := e.pypi.GetProject(ctx, name)
+	// A namespaced pypi PURL names no PyPI project, and an empty name sends no
+	// request, so registry-state enrichment skips both; skip them here too.
+	// See ADR-0041 and ADR-0042.
+	observe := parsed.Namespace() == "" && strings.TrimSpace(name) != ""
 	if err != nil {
 		slog.Error("eol: pypi fetch failed", "name", name, "error", err)
+		if observe {
+			a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourcePyPI)
+		}
 		return false
 	}
 	if !found || info == nil {
+		if observe {
+			a.ObserveExistence(domain.ExistenceNotFound, domain.ExistenceSourcePyPI)
+		}
 		return false
 	}
 	a.ObservePyPIPublishedAt(info.ReleasePublishedAt[a.Package.Version])
-	// A namespaced pypi PURL names no PyPI project, so registry-state
-	// enrichment skips it; skip it here too. See ADR-0041.
-	if parsed.Namespace() == "" {
+	if observe {
+		a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourcePyPI)
 		a.ObservePackageHistory(domain.PyPIPackageHistory(info.ReleasePublishedAt))
 	}
 	if hasPyPIInactiveClassifier(info.Classifiers) { // explicit EOL

@@ -479,5 +479,6 @@ func detachPackageIdentity(analysis *domain.Analysis, githubURL string) {
 	analysis.ReleaseAge = nil
 	analysis.PackageHistory = nil
 	analysis.PackageAge = nil
+	analysis.Existence = nil
 	analysis.EnsureCanonical()
 }

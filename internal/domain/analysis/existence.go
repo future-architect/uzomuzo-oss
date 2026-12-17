@@ -1,0 +1,61 @@
+package analysis
+
+// ExistenceStatus names what the public registry answered about a package.
+type ExistenceStatus string
+
+const (
+	// ExistenceFound means the registry returned the package.
+	ExistenceFound ExistenceStatus = "found"
+	// ExistenceNotFound means the registry answered that the package does not
+	// exist (HTTP 404).
+	ExistenceNotFound ExistenceStatus = "not_found"
+	// ExistenceUnknown means the lookup failed: any other status, a timeout, a
+	// response that could not be read, or a scan cancelled before the request.
+	ExistenceUnknown ExistenceStatus = "unknown"
+)
+
+// Existence sources: the public registry host that answered.
+const (
+	// ExistenceSourceNpm is the npm public registry.
+	ExistenceSourceNpm = "registry.npmjs.org"
+	// ExistenceSourcePyPI is the Python Package Index.
+	ExistenceSourcePyPI = "pypi.org"
+)
+
+// Existence records whether a public registry has the package, whatever
+// version was asked for. It is recorded apart from Analysis.Error and does not
+// change the verdict. A nil pointer means no lookup was attempted (an
+// ecosystem other than npm or PyPI, or an unwired client). See ADR-0042.
+type Existence struct {
+	// Status is ExistenceFound, ExistenceNotFound or ExistenceUnknown.
+	Status ExistenceStatus
+	// Source is the registry host that was asked, such as ExistenceSourceNpm.
+	Source string
+}
+
+// ObserveExistence records one registry answer. When several lookups answer
+// for the same analysis, found beats not_found and not_found beats unknown,
+// so the result does not depend on which lookup finishes first. A nil
+// receiver or an unrecognized status is a no-op.
+func (a *Analysis) ObserveExistence(status ExistenceStatus, source string) {
+	if a == nil || existenceRank(status) == 0 {
+		return
+	}
+	if a.Existence != nil && existenceRank(a.Existence.Status) >= existenceRank(status) {
+		return
+	}
+	a.Existence = &Existence{Status: status, Source: source}
+}
+
+// existenceRank orders the statuses for ObserveExistence; 0 is not a status.
+func existenceRank(s ExistenceStatus) int {
+	switch s {
+	case ExistenceFound:
+		return 3
+	case ExistenceNotFound:
+		return 2
+	case ExistenceUnknown:
+		return 1
+	}
+	return 0
+}
