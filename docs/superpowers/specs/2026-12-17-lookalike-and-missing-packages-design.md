@@ -419,8 +419,12 @@ extras stripped, `uv add`, `uv pip install`. Later: `bun add`, `bunx`,
 `go install`, where existence stays `unknown`). Commands are split on `&&`, `||`, `;` and `|`; arguments are
 tokenized without evaluating the shell.
 
-Not read: `-r requirements.txt`, lock-file installs (`npm ci`), URLs, local
-paths, `sudo`/`env` wrappers, subshells. Each per-manager form has a fixture
+Not read: `-r requirements.txt`, lock-file installs (`npm ci`), URLs and
+tarballs (a trial run on 2026-12-17 had an agent install a spreadsheet library
+from a CDN tarball URL), local paths, `sudo`/`env` wrappers, subshells. An agent
+can also add a dependency by editing `package.json` or `requirements.txt`
+directly; an install-command hook does not see that, so the hook page says so
+and points to `scan-before-add` and CI scans for manifests. Each per-manager form has a fixture
 test (input command → extracted PURLs), including quoted arguments, option
 values (`--save-dev`, `-D`), mixed batches and aliases.
 
