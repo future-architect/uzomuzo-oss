@@ -23,7 +23,7 @@ For npm and PyPI input, with or without a version, a scan records a `package_age
 - `source_repo` is the repository uzomuzo resolved for the package (the same value as `repo_url`); empty when none.
 - `new_package` is true when the first publish is no more than 45 days before the scan clock. The window is a constant, not a setting.
 
-The data comes from responses the scan already fetches: the npm packument used by ADR-0026, which is now also fetched for npm input without a version, and the PyPI project response used for the registry withdrawal fact of [ADR-0022](0022-all-releases-yanked-is-not-eol.md). No other request is added. When the registry lookup fails or the package is not found, or the first publish time is in the future, `package_age` is absent. It is also evaluated when deps.dev does not know the package, since the registry, not deps.dev, supplies the publish times.
+The data comes from responses the scan already fetches: the npm packument used by ADR-0026, which is now also fetched for npm input without a version, and the PyPI project response used for the registry withdrawal fact of [ADR-0022](0022-all-releases-yanked-is-not-eol.md) and for the inactive-classifier check; when both record a history, the earlier first publish time is kept. No other request is added. When the registry lookup fails or the package is not found, or the first publish time is in the future, `package_age` is absent. It is also evaluated when deps.dev does not know the package, since the registry, not deps.dev, supplies the publish times.
 
 The marker uses age alone. On 2026-12-17 we compared 36 npm packages recently added to OSV malicious-package records and still published with 14 legitimate npm packages first published in the previous 45 days:
 
@@ -40,4 +40,4 @@ Adding a download threshold dropped 25 of the 27 malicious packages the age rule
 
 Every npm and PyPI package is marked new in its first 45 days, legitimate ones included. A consumer such as an install-time check should ask a person when `new_package` is true, not refuse the install.
 
-An old name taken over by a new owner, or a malicious version of an established package, is not new and is not caught here; ADR-0027, ADR-0028 and ADR-0031 cover those cases. npm input without a version now costs one packument request per package name.
+An old name taken over by a new owner, or a malicious version of an established package, is not new and is not caught here; ADR-0027, ADR-0028 and ADR-0031 cover those cases. npm input without a version now costs one packument request per package name. Repository resolution and EOL evaluation still fetch the same npm packument through their own requests, as before this change.

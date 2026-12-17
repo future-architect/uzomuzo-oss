@@ -114,7 +114,7 @@ func TestEnrichReleaseHistory_Versionless(t *testing.T) {
 				mu.Lock()
 				paths[r.URL.EscapedPath()]++
 				mu.Unlock()
-				_, _ = w.Write([]byte(`{"time":{"1.0.0":"2020-01-01T00:00:00Z","1.0.1":"2023-01-01T00:00:00Z"}}`))
+				_, _ = w.Write([]byte(`{"time":{"1.0.0":"2020-01-01T00:00:00Z","1.0.1":"2023-01-01T00:00:00Z"},"versions":{"1.0.1":{}}}`))
 			}))
 			t.Cleanup(srv.Close)
 			client := npmjs.NewClient()
@@ -147,7 +147,7 @@ func TestEnrichReleaseHistory_Versionless(t *testing.T) {
 					}
 					continue
 				}
-				want := domain.PackageHistory{Registry: domain.RegistryNpm, FirstPublished: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), VersionCount: 0}
+				want := domain.PackageHistory{Registry: domain.RegistryNpm, FirstPublished: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), VersionCount: 1}
 				if ph == nil || *ph != want {
 					t.Errorf("%s: PackageHistory = %+v, want %+v", purl, ph, want)
 				}

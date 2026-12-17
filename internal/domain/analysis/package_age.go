@@ -37,11 +37,12 @@ type PackageAge struct {
 
 // NpmPackageHistory builds the package record from an npm packument: the
 // earliest per-version publish time, unpublished versions included, and the
-// number of installable versions. It returns nil when no version has a
-// non-zero publish time.
+// number of installable versions. It returns nil when no version has a usable
+// publish time, or when installable is nil (the packument had no "versions",
+// so the count is unknown); an empty non-nil installable counts as 0.
 func NpmPackageHistory(publishedAt map[string]time.Time, installable map[string]struct{}) *PackageHistory {
 	first := earliestTime(publishedAt)
-	if first.IsZero() {
+	if first.IsZero() || installable == nil {
 		return nil
 	}
 	return &PackageHistory{Registry: RegistryNpm, FirstPublished: first, VersionCount: len(installable)}
@@ -51,7 +52,7 @@ func NpmPackageHistory(publishedAt map[string]time.Time, installable map[string]
 // given each release's earliest file upload time keyed by release. Every key
 // counts as a version, so the caller passes only releases with at least one
 // file. PyPI does not list deleted files, so the earliest upload can be later
-// than the true first publish. It returns nil when no release has a non-zero
+// than the true first publish. It returns nil when no release has a usable
 // upload time.
 func PyPIPackageHistory(releaseUploads map[string]time.Time) *PackageHistory {
 	first := earliestTime(releaseUploads)
@@ -61,10 +62,15 @@ func PyPIPackageHistory(releaseUploads map[string]time.Time) *PackageHistory {
 	return &PackageHistory{Registry: RegistryPyPI, FirstPublished: first, VersionCount: len(releaseUploads)}
 }
 
-// ObservePackageHistory records h as the analysis's package history. A nil
-// receiver or a nil h is a no-op, so a failed lookup never clears a record.
+// ObservePackageHistory records h as the analysis's package history when none
+// is recorded yet or h has an earlier first publish time, so the result does
+// not depend on which lookup answers first. A nil receiver or a nil h is a
+// no-op, so a failed lookup never clears a record.
 func (a *Analysis) ObservePackageHistory(h *PackageHistory) {
 	if a == nil || h == nil {
+		return
+	}
+	if a.PackageHistory != nil && !h.FirstPublished.Before(a.PackageHistory.FirstPublished) {
 		return
 	}
 	cp := *h
@@ -84,20 +90,36 @@ func (a *Analysis) EvaluatePackageAge(now time.Time) *PackageAge {
 	}
 	return &PackageAge{
 		FirstPublished: h.FirstPublished,
-		Days:           daysBetween(h.FirstPublished, now),
+		Days:           wholeDaysBetween(h.FirstPublished, now),
 		VersionCount:   h.VersionCount,
 		SourceRepo:     a.RepoURL,
 		NewPackage:     now.Sub(h.FirstPublished) <= NewPackageWindow,
 	}
 }
 
-// earliestTime returns the earliest non-zero value in m, or the zero time.
+// wholeDaysBetween returns the complete days from t to now, truncated.
+// daysBetween is not reused: its float hours can round a day up.
+func wholeDaysBetween(t, now time.Time) int { return int(now.Sub(t) / (24 * time.Hour)) }
+
+// earliestTime returns the earliest usable value in m, or the zero time. A
+// zero time is skipped, and so is one that cannot be written as JSON (a zone
+// offset of 24 hours or more, or a year outside 0-9999), because it would
+// fail the whole scan output.
 func earliestTime(m map[string]time.Time) time.Time {
 	var first time.Time
 	for _, t := range m {
-		if !t.IsZero() && (first.IsZero() || t.Before(first)) {
+		if t.IsZero() || !encodable(t) {
+			continue
+		}
+		if first.IsZero() || t.Before(first) {
 			first = t
 		}
 	}
 	return first
+}
+
+// encodable reports whether t can be written by time.Time.MarshalJSON.
+func encodable(t time.Time) bool {
+	_, err := t.MarshalJSON()
+	return err == nil
 }

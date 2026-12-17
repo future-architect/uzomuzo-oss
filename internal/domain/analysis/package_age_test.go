@@ -77,6 +77,8 @@ func TestNpmPackageHistory(t *testing.T) {
 		want        *PackageHistory
 	}{
 		{"no times", nil, map[string]struct{}{"1.0.0": {}}, nil},
+		{"versions missing from the packument", map[string]time.Time{"1.0.0": first}, nil, nil},
+		{"versions known empty", map[string]time.Time{"1.0.0": first}, map[string]struct{}{}, &PackageHistory{Registry: RegistryNpm, FirstPublished: first, VersionCount: 0}},
 		{"only zero times", map[string]time.Time{"1.0.0": {}}, nil, nil},
 		{
 			// 0.9.0 was unpublished: its time still counts as the first publish,
@@ -108,6 +110,12 @@ func TestPyPIPackageHistory(t *testing.T) {
 	}{
 		{"no releases", nil, nil},
 		{"no parseable upload time", map[string]time.Time{"0.1.0": {}}, nil},
+		{"only an offset JSON cannot write", map[string]time.Time{"0.1.0": invalidOffset(t)}, nil},
+		{
+			"offset JSON cannot write is skipped",
+			map[string]time.Time{"0.0.1": invalidOffset(t), "0.1.0": first},
+			&PackageHistory{Registry: RegistryPyPI, FirstPublished: first, VersionCount: 2},
+		},
 		{
 			"two releases with files",
 			map[string]time.Time{"0.1.0": first, "0.2.0": first.Add(72 * time.Hour)},
@@ -122,6 +130,53 @@ func TestPyPIPackageHistory(t *testing.T) {
 				t.Errorf("PyPIPackageHistory = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// invalidOffset parses a time whose +24:00 offset time.Parse accepts but
+// MarshalJSON rejects.
+func invalidOffset(t *testing.T) time.Time {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, "2026-12-01T00:00:00+24:00")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := at.MarshalJSON(); err == nil {
+		t.Fatal("expected MarshalJSON to reject a +24:00 offset")
+	}
+	return at
+}
+
+func TestWholeDaysBetween(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		age  time.Duration
+		want int
+	}{
+		{0, 0},
+		{24*time.Hour - time.Nanosecond, 0},
+		{24 * time.Hour, 1},
+		{3*24*time.Hour - time.Nanosecond, 2},
+	} {
+		if got := wholeDaysBetween(now.Add(-tc.age), now); got != tc.want {
+			t.Errorf("wholeDaysBetween(age %v) = %d, want %d", tc.age, got, tc.want)
+		}
+	}
+}
+
+func TestObservePackageHistory_KeepsEarliest(t *testing.T) {
+	t.Parallel()
+	early := &PackageHistory{Registry: RegistryPyPI, FirstPublished: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), VersionCount: 2}
+	late := &PackageHistory{Registry: RegistryPyPI, FirstPublished: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC), VersionCount: 5}
+	for _, order := range [][]*PackageHistory{{early, late}, {late, early}} {
+		a := &Analysis{}
+		for _, h := range order {
+			a.ObservePackageHistory(h)
+		}
+		if a.PackageHistory == nil || *a.PackageHistory != *early {
+			t.Errorf("PackageHistory = %+v, want %+v", a.PackageHistory, early)
+		}
 	}
 }
 
