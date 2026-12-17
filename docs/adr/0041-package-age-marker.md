@@ -23,7 +23,7 @@ For npm and PyPI input, with or without a version, a scan records a `package_age
 - `source_repo` is the repository uzomuzo resolved for the package (the same value as `repo_url`); empty when none.
 - `new_package` is true when the first publish is no more than 45 days before the scan clock. The window is a constant, not a setting.
 
-The data comes from responses the scan already fetches: the npm packument used by ADR-0026, which is now also fetched for npm input without a version, and the PyPI project response used for the registry withdrawal fact of [ADR-0022](0022-all-releases-yanked-is-not-eol.md). No other request is added. When the registry lookup fails or the package is not found, or the first publish time is in the future, `package_age` is absent. It is also evaluated when deps.dev does not know the package, which is the usual state of a name registered minutes ago.
+The data comes from responses the scan already fetches: the npm packument used by ADR-0026, which is now also fetched for npm input without a version, and the PyPI project response used for the registry withdrawal fact of [ADR-0022](0022-all-releases-yanked-is-not-eol.md). No other request is added. When the registry lookup fails or the package is not found, or the first publish time is in the future, `package_age` is absent. It is also evaluated when deps.dev does not know the package, since the registry, not deps.dev, supplies the publish times.
 
 The marker uses age alone. On 2026-12-17 we compared 36 npm packages recently added to OSV malicious-package records and still published with 14 legitimate npm packages first published in the previous 45 days:
 
