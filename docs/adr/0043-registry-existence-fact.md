@@ -15,16 +15,20 @@ For npm and PyPI input, JSON includes an `existence` object built from those res
 "existence": {"status": "not_found", "source": "registry.npmjs.org"}
 ```
 
-- `found`: the registry returned the package. For npm the packument's `name` must equal the requested name; a 200 that names another package or none (a body of `null` or `{}`) is `unknown`. For PyPI a version response for the requested version also counts.
-- `not_found`: the registry host that was asked answered HTTP 404. A 404 from another host the request was redirected to is `unknown`, and a 404 for a version says nothing about the package.
-- `unknown`: a lookup was sent and failed in another way (another status such as 403, 429 or 5xx, a timeout, an unreadable response).
+- `found`: the registry returned the package. For npm the packument's `name` must equal the requested name, and the packument must not show that every version was unpublished. For PyPI a version response for the requested version also counts.
+- `not_found`: the registry host that was asked answered HTTP 404, or an npm packument shows that every version was unpublished (`time.unpublished` is set and `versions` is missing or empty). A 404 for a version says nothing about the package.
+- `unknown`: a lookup was sent and gave no clear answer: another status such as 403, 429 or 5xx, a timeout, an unreadable response, a 404 or a 200 from another host the request was redirected to, a PyPI response naming another project, or an npm packument naming another package or none (a body of `null` or `{}`). Hosts are compared by host name, ignoring case and port.
 - `source` is `registry.npmjs.org` or `pypi.org`.
 
-The object is absent for other ecosystems and when no lookup was sent (for example, an unwired client, or a scan cancelled before the request). Several requests can answer for one analysis: the npm packument is read by the release-history enrichment and the deprecation check, and the PyPI project response by the summary, registry-state and inactive-classifier steps. `found` beats `not_found` and `not_found` beats `unknown`, whatever the order.
+The object is absent when no lookup was sent: for other ecosystems, a namespaced PyPI PURL (it names no PyPI project), an unwired client, a scan cancelled before the request, and GitHub URL input that does not resolve to an npm or PyPI package. Several requests can answer for one analysis: the npm packument is read by the release-history enrichment and the deprecation check, and the PyPI project response by the summary, registry-state and inactive-classifier steps. `found` beats `not_found` and `not_found` beats `unknown`, whatever the order.
 
 The fact is recorded apart from the analysis error. A deps.dev miss keeps its error entry and also carries `existence`, and a registry result that clears the error leaves `existence` in place.
 
 A 404 from the public registry does not prove the package exists nowhere: a private registry or a mirror may serve the name. The fact therefore never changes the verdict, lifecycle label, exit code, `--fail-on`, SARIF, or table, CSV and detailed output.
+
+An npm package whose every version was unpublished answers 200 with only its `name` and `time`, but installing it answers 404 and anyone can register the name again ([npm unpublish policy](https://docs.npmjs.com/policies/unpublish)). For a consumer that is the same risk as a name that was never published, so it is `not_found`. Both readers of the packument (release history and deprecation check) apply the same rule, so a `found` from the other one cannot hide it. The `package_age` handling of that packument does not change. A packument that has the marker but still lists a version is `found`, since that version can be installed.
+
+A private scoped npm package, such as `@acme/internal-tool`, answers 404 on the public registry and is therefore `not_found`. This is one reason the fact never changes the verdict: the organization's own registry may serve it.
 
 The fact is about the package, not the requested version: a missing pinned version of an existing package is `found`.
 

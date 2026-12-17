@@ -9,9 +9,11 @@ const (
 	// ExistenceNotFound means the registry host that was asked answered HTTP
 	// 404, or returned an npm packument whose every version was unpublished.
 	ExistenceNotFound ExistenceStatus = "not_found"
-	// ExistenceUnknown means a lookup was sent and failed: any other status, a
-	// timeout, a response that could not be read, or a scan cancelled while the
-	// request was in flight. A scan cancelled before any request leaves the
+	// ExistenceUnknown means a lookup was sent and gave no clear answer: any
+	// status other than 200 or 404, a timeout, a response that could not be
+	// read, a scan cancelled while the request was in flight, a 404 or 200 from
+	// a host the request was redirected to, or a response naming another
+	// package (npm: also none). A scan cancelled before any request leaves the
 	// existence absent instead.
 	ExistenceUnknown ExistenceStatus = "unknown"
 )
@@ -26,8 +28,10 @@ const (
 
 // Existence records whether a public registry has the package, whatever
 // version was asked for. It is recorded apart from Analysis.Error and does not
-// change the verdict. A nil pointer means no lookup was attempted (an
-// ecosystem other than npm or PyPI, or an unwired client). See ADR-0043.
+// change the verdict. A nil pointer means no lookup was sent: an ecosystem
+// other than npm or PyPI, a namespaced PyPI PURL, an unwired client, a scan
+// cancelled before the request, or GitHub URL input that did not resolve to an
+// npm or PyPI package. See ADR-0043.
 type Existence struct {
 	// Status is ExistenceFound, ExistenceNotFound or ExistenceUnknown.
 	Status ExistenceStatus
