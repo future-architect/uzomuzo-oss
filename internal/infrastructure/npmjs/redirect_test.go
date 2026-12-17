@@ -100,3 +100,49 @@ func TestFromOtherHostOn200(t *testing.T) {
 		}
 	}
 }
+
+// TestRedirectToSamePortlessHost pins that a redirect to the same host name on
+// another port is not "from another host": its 404 is not_found and its 200
+// is not flagged.
+func TestRedirectToSamePortlessHost(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"404", http.StatusNotFound},
+		{"200", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				if tc.status == http.StatusOK {
+					_, _ = w.Write([]byte(`{"name":"demo","time":{},"versions":{"1.0.0":{}}}`))
+				}
+			}))
+			t.Cleanup(other.Close)
+			// Both servers listen on 127.0.0.1; only the port differs.
+			registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+			}))
+			t.Cleanup(registry.Close)
+			c := NewClient()
+			c.SetBaseURL(registry.URL)
+			h, found, err := c.GetPublishHistory(context.Background(), "demo")
+			info, dfound, derr := c.GetDeprecation(context.Background(), "", "demo", "1.0.0")
+			if tc.status == http.StatusNotFound {
+				if err != nil || found || derr != nil || dfound {
+					t.Errorf("404: GetPublishHistory found=%v err=%v, GetDeprecation found=%v err=%v, want not found without error", found, err, dfound, derr)
+				}
+				return
+			}
+			if err != nil || !found || h.FromOtherHost {
+				t.Errorf("200: GetPublishHistory h=%+v found=%v err=%v, want FromOtherHost=false", h, found, err)
+			}
+			if derr != nil || !dfound || info.FromOtherHost {
+				t.Errorf("200: GetDeprecation info=%+v found=%v err=%v, want FromOtherHost=false", info, dfound, derr)
+			}
+		})
+	}
+}

@@ -67,3 +67,50 @@ func TestFromOtherHostOn200(t *testing.T) {
 		}
 	}
 }
+
+// TestRedirectToSamePortlessHost pins that a redirect to the same host name on
+// another port is not "from another host": its 404 is not found and its 200
+// is not flagged.
+func TestRedirectToSamePortlessHost(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"404", http.StatusNotFound},
+		{"200", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				if tc.status == http.StatusOK {
+					_, _ = w.Write([]byte(`{"info":{"name":"demo","version":"1.0.0"},"urls":[],"releases":{}}`))
+				}
+			}))
+			t.Cleanup(other.Close)
+			// Both servers listen on 127.0.0.1; only the port differs.
+			registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+			}))
+			t.Cleanup(registry.Close)
+			c := NewClient()
+			c.SetBaseURL(registry.URL)
+			c.SetCacheTTL(0)
+			p, found, err := c.GetProject(context.Background(), "demo")
+			if tc.status == http.StatusNotFound {
+				if err != nil || found {
+					t.Errorf("404: GetProject found=%v err=%v, want not found without error", found, err)
+				}
+				return
+			}
+			if err != nil || !found || p.FromOtherHost {
+				t.Errorf("200: GetProject p=%+v found=%v err=%v, want FromOtherHost=false", p, found, err)
+			}
+			v, found, err := c.GetVersion(context.Background(), "demo", "1.0.0")
+			if err != nil || !found || v.FromOtherHost {
+				t.Errorf("200: GetVersion v=%+v found=%v err=%v, want FromOtherHost=false", v, found, err)
+			}
+		})
+	}
+}

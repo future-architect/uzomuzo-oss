@@ -680,15 +680,17 @@ func decodePerson(raw json.RawMessage) Person {
 	return p
 }
 
-// redirectedHost reports the host of the final request when a redirect took
-// the request away from the host it was sent to. A 404 from another host does
+// redirectedHost reports the host name of the final request when a redirect
+// took the request away from the host it was sent to. Host names compare
+// without the port and ignoring case, so a redirect that only changes the port
+// stays on the same host. A 404 from another host does
 // not show that this registry lacks the package (ADR-0043).
 func redirectedHost(req *http.Request, resp *http.Response) (string, bool) {
 	if resp == nil || resp.Request == nil || resp.Request.URL == nil || req == nil || req.URL == nil {
 		return "", false
 	}
-	host := resp.Request.URL.Host
-	return host, !strings.EqualFold(host, req.URL.Host)
+	host := resp.Request.URL.Hostname()
+	return host, !strings.EqualFold(host, req.URL.Hostname())
 }
 
 // WhollyUnpublished reports whether a packument describes a package whose

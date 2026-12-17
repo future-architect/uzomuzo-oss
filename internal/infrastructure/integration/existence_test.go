@@ -216,6 +216,8 @@ func TestEnrichRegistryState_Existence(t *testing.T) {
 		{"200 found", http.StatusOK, domain.ExistenceFound},
 		{"404 not found", http.StatusNotFound, domain.ExistenceNotFound},
 		{"500 unknown", http.StatusInternalServerError, domain.ExistenceUnknown},
+		{"503 unknown", http.StatusServiceUnavailable, domain.ExistenceUnknown},
+		{"429 unknown", http.StatusTooManyRequests, domain.ExistenceUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
