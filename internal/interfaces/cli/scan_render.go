@@ -566,6 +566,7 @@ type enrichedJSONEntry struct {
 	DormantRelease      *dormantJSON          `json:"dormant_release,omitempty"`
 	ReleaseAge          *releaseAgeJSON       `json:"release_age,omitempty"`
 	PackageAge          *packageAgeJSON       `json:"package_age,omitempty"`
+	Existence           *existenceJSON        `json:"existence,omitempty"`
 	MaintainerDomain    *maintainerDomainJSON `json:"maintainer_domain,omitempty"`
 	BuildIntegrity      string                `json:"build_integrity,omitempty"`
 	BuildIntegrityScore *float64              `json:"build_integrity_score,omitempty"`
@@ -661,6 +662,11 @@ type releaseAgeJSON struct {
 	Source      string    `json:"source,omitempty"`
 	WindowDays  int       `json:"window_days"`
 	Until       time.Time `json:"until,omitzero"`
+}
+
+type existenceJSON struct {
+	Status string `json:"status"`
+	Source string `json:"source"`
 }
 
 type packageAgeJSON struct {
@@ -849,6 +855,9 @@ func newEnrichedJSONEntry(e *domainaudit.AuditEntry) enrichedJSONEntry {
 	if a.ReleaseAge != nil {
 		r := a.ReleaseAge
 		je.ReleaseAge = &releaseAgeJSON{Status: string(r.Status), PublishedAt: r.PublishedAt, Source: string(r.Source), WindowDays: r.WindowDays, Until: r.Until}
+	}
+	if x := a.Existence; x != nil {
+		je.Existence = &existenceJSON{Status: string(x.Status), Source: x.Source}
 	}
 	if p := a.PackageAge; p != nil {
 		je.PackageAge = &packageAgeJSON{FirstPublished: p.FirstPublished, Days: p.Days, VersionCount: p.VersionCount, SourceRepo: p.SourceRepo, NewPackage: p.NewPackage}

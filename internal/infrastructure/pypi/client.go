@@ -20,6 +20,7 @@ import (
 
 	"github.com/future-architect/uzomuzo-oss/internal/common"
 	"github.com/future-architect/uzomuzo-oss/internal/common/ttlcache"
+	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/httpclient"
 )
 
@@ -92,14 +93,25 @@ func (c *Client) resolvedBaseURL() string {
 	return "https://pypi.org"
 }
 
+// SameProject reports whether a response's project name is the project that
+// was requested. Names compare under PEP 503 normalization (case-insensitive;
+// runs of "-", "_" and "." are equal); an empty returned name never matches.
+func SameProject(requested, returned string) bool {
+	returned = strings.TrimSpace(returned)
+	return returned != "" && domain.NormalizePyPIName(strings.TrimSpace(requested)) == domain.NormalizePyPIName(returned)
+}
+
 // ProjectInfo is the minimal subset of PyPI project metadata we need.
 type ProjectInfo struct {
-	Name        string
-	Summary     string
-	Description string
-	Classifiers []string
-	ProjectURLs map[string]string // e.g. "Repository" -> "https://github.com/..."
-	HomePage    string
+	Name string
+	// FromOtherHost is true when a redirect delivered the 200 from a host other
+	// than the one requested; it is cached with the result.
+	FromOtherHost bool
+	Summary       string
+	Description   string
+	Classifiers   []string
+	ProjectURLs   map[string]string // e.g. "Repository" -> "https://github.com/..."
+	HomePage      string
 
 	// Version is info.version: the release PyPI presents as current. Empty when
 	// PyPI omits it.
@@ -119,10 +131,13 @@ type ProjectInfo struct {
 // Used for yanked-version detection during EOL evaluation and for the
 // young-release marker's publish time (ADR-0031).
 type VersionInfo struct {
-	Name         string
-	Version      string
-	Yanked       bool
-	YankedReason string // info.yanked_reason; optional
+	Name string
+	// FromOtherHost is true when a redirect delivered the 200 from a host other
+	// than the one requested; it is cached with the result.
+	FromOtherHost bool
+	Version       string
+	Yanked        bool
+	YankedReason  string // info.yanked_reason; optional
 	// PublishedAt is the earliest valid urls[].upload_time_iso_8601; zero when none parse.
 	PublishedAt time.Time
 }
@@ -193,11 +208,13 @@ func (c *Client) GetVersion(ctx context.Context, name, version string) (*Version
 	if strings.TrimSpace(raw.Info.Name) == "" {
 		return nil, false, fmt.Errorf("pypi version response for %q@%q carried no project name", n, v)
 	}
+	_, moved := redirectedHost(req, resp)
 	info := &VersionInfo{
-		Name:         raw.Info.Name,
-		Version:      raw.Info.Version,
-		Yanked:       yanked,
-		YankedReason: raw.Info.YankedReason,
+		FromOtherHost: moved,
+		Name:          raw.Info.Name,
+		Version:       raw.Info.Version,
+		Yanked:        yanked,
+		YankedReason:  raw.Info.YankedReason,
 	}
 	for _, u := range raw.URLs {
 		info.PublishedAt = earlierUpload(info.PublishedAt, u.UploadTime)
@@ -230,6 +247,9 @@ func (c *Client) GetProject(ctx context.Context, name string) (*ProjectInfo, boo
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
+		if host, moved := redirectedHost(req, resp); moved {
+			return nil, false, fmt.Errorf("pypi HTTP 404 from redirected host %q", host)
+		}
 		return nil, false, nil
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -259,7 +279,9 @@ func (c *Client) GetProject(ctx context.Context, name string) (*ProjectInfo, boo
 	if strings.TrimSpace(raw.Info.Name) == "" {
 		return nil, false, fmt.Errorf("pypi project response for %q carried no project name", n)
 	}
+	_, moved := redirectedHost(req, resp)
 	info := &ProjectInfo{
+		FromOtherHost:      moved,
 		Name:               raw.Info.Name,
 		Summary:            raw.Info.Summary,
 		Description:        raw.Info.Description,
@@ -376,4 +398,17 @@ func parseGitHubURL(raw string) *url.URL {
 		return nil
 	}
 	return u
+}
+
+// redirectedHost reports the host name of the final request when a redirect
+// took the request away from the host it was sent to. Host names compare
+// without the port and ignoring case, so a redirect that only changes the port
+// stays on the same host. A 404 from another host does
+// not show that PyPI lacks the project (ADR-0043).
+func redirectedHost(req *http.Request, resp *http.Response) (string, bool) {
+	if resp == nil || resp.Request == nil || resp.Request.URL == nil || req == nil || req.URL == nil {
+		return "", false
+	}
+	host := resp.Request.URL.Hostname()
+	return host, !strings.EqualFold(host, req.URL.Hostname())
 }

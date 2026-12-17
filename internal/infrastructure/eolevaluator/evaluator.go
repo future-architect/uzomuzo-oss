@@ -217,7 +217,7 @@ func (e *Evaluator) applyNpmStableDeprecation(ctx context.Context, a *domain.Ana
 	if err != nil || parsed.Ecosystem() != "npm" {
 		return false
 	}
-	return e.checkNpmDeprecation(ctx, parsed.Namespace(), parsed.Name(), a.ReleaseInfo.StableVersion.Version, "npmjs_stable_version_is_eol", status)
+	return e.checkNpmDeprecation(ctx, a, parsed.Namespace(), parsed.Name(), a.ReleaseInfo.StableVersion.Version, "npmjs_stable_version_is_eol", status)
 }
 
 // applyNpmPURLDeprecation is a fallback npm deprecation check that uses the version
@@ -241,18 +241,24 @@ func (e *Evaluator) applyNpmPURLDeprecation(ctx context.Context, a *domain.Analy
 	if ver == "" {
 		return false
 	}
-	return e.checkNpmDeprecation(ctx, parsed.Namespace(), parsed.Name(), ver, "npmjs_purl_version_is_eol", status)
+	return e.checkNpmDeprecation(ctx, a, parsed.Namespace(), parsed.Name(), ver, "npmjs_purl_version_is_eol", status)
 }
 
 // checkNpmDeprecation is the shared core for npm deprecation detection.
 // It queries the npm registry for the given namespace/name/version and populates
 // status on confirmed EOL. logEvent identifies the caller in structured log output.
-func (e *Evaluator) checkNpmDeprecation(ctx context.Context, ns, name, ver, logEvent string, status *domain.EOLStatus) (done bool) {
+// The packument it reads also records the registry existence on a (ADR-0043).
+func (e *Evaluator) checkNpmDeprecation(ctx context.Context, a *domain.Analysis, ns, name, ver, logEvent string, status *domain.EOLStatus) (done bool) {
 	// Guard against typed-nil interface (e.g., var c *npmjs.Client = nil passed to SetNpmClient).
 	if isNilInterface(e.npm) {
 		return false
 	}
+	// A cancelled context sends no request, so there is nothing to record.
+	if ctx.Err() != nil {
+		return false
+	}
 	info, found, err := e.npm.GetDeprecation(ctx, ns, name, ver)
+	observeNpmExistence(a, links.JoinNpmName(strings.TrimSpace(ns), strings.TrimSpace(name)), info, found, err)
 	if err != nil || !found || info == nil {
 		if err != nil {
 			slog.Error("eol: npmjs deprecation check failed", "event", logEvent, "error", err, "namespace", ns, "name", name, "version", ver)
@@ -274,6 +280,28 @@ func (e *Evaluator) checkNpmDeprecation(ctx context.Context, ns, name, ver, logE
 		return true
 	}
 	return false
+}
+
+// observeNpmExistence records what one packument request said about the
+// package: found only when the packument names it, not_found on a 404 (the client reports one only from the registry host it
+// asked) or when every version was unpublished, unknown otherwise. An empty
+// name sends no request, so it records nothing. See ADR-0043.
+func observeNpmExistence(a *domain.Analysis, fullName string, info *npmjs.DeprecationInfo, found bool, err error) {
+	if strings.TrimSpace(fullName) == "" {
+		return
+	}
+	switch {
+	case err != nil:
+		a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourceNpm)
+	case !found || info == nil:
+		a.ObserveExistence(domain.ExistenceNotFound, domain.ExistenceSourceNpm)
+	case info.FromOtherHost || !npmjs.SamePackage(info.Name, fullName):
+		a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourceNpm)
+	case info.PackageUnpublished:
+		a.ObserveExistence(domain.ExistenceNotFound, domain.ExistenceSourceNpm)
+	default:
+		a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourceNpm)
+	}
 }
 
 // isNilInterface reports whether v is nil or a typed-nil interface (e.g., a nil
@@ -341,9 +369,9 @@ func (e *Evaluator) applyMavenRelocation(ctx context.Context, a *domain.Analysis
 // applyPyPIExplicit checks PyPI project metadata for explicit deprecation/EOL phrases.
 // Short-circuits on confirmed EOL. This is a primary-source registry signal.
 // applyPyPIClassifier: terminal rule – only classifier-based explicit inactivity.
-// It also records the requested version's earliest upload time (ADR-0031) and
-// the package history (ADR-0042) from the project response, before the
-// classifier check.
+// It also records the requested version's earliest upload time (ADR-0031), the
+// package history (ADR-0042) and the registry existence (ADR-0043) from the
+// project response, before the classifier check.
 func (e *Evaluator) applyPyPIClassifier(ctx context.Context, a *domain.Analysis, status *domain.EOLStatus) (done bool) {
 	if status.State == domain.EOLEndOfLife || a == nil || a.Package == nil || a.Package.PURL == "" || e.pypi == nil {
 		return false
@@ -354,18 +382,36 @@ func (e *Evaluator) applyPyPIClassifier(ctx context.Context, a *domain.Analysis,
 		return false
 	}
 	name := strings.ToLower(parsed.Name())
+	// A cancelled context sends no request, so nothing is recorded or fetched.
+	if ctx.Err() != nil {
+		return false
+	}
 	info, found, err := e.pypi.GetProject(ctx, name)
+	// A namespaced pypi PURL names no PyPI project, and an empty name sends no
+	// request, so registry-state enrichment skips both; skip them here too.
+	// See ADR-0042 and ADR-0043.
+	observe := parsed.Namespace() == "" && strings.TrimSpace(name) != ""
 	if err != nil {
 		slog.Error("eol: pypi fetch failed", "name", name, "error", err)
+		if observe {
+			a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourcePyPI)
+		}
 		return false
 	}
 	if !found || info == nil {
+		if observe {
+			a.ObserveExistence(domain.ExistenceNotFound, domain.ExistenceSourcePyPI)
+		}
 		return false
 	}
 	a.ObservePyPIPublishedAt(info.ReleasePublishedAt[a.Package.Version])
-	// A namespaced pypi PURL names no PyPI project, so registry-state
-	// enrichment skips it; skip it here too. See ADR-0042.
-	if parsed.Namespace() == "" {
+	if observe {
+		// A response for another project does not show that this one exists.
+		if !info.FromOtherHost && pypi.SameProject(name, info.Name) {
+			a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourcePyPI)
+		} else {
+			a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourcePyPI)
+		}
 		a.ObservePackageHistory(domain.PyPIPackageHistory(info.ReleasePublishedAt))
 	}
 	if hasPyPIInactiveClassifier(info.Classifiers) { // explicit EOL
@@ -464,9 +510,20 @@ func (e *Evaluator) applyPyPIYanked(ctx context.Context, a *domain.Analysis, sta
 	}
 	return e.applyRegistryYanked(ctx, a, status, "pypi", domain.RegistryPyPI, true,
 		func(ctx context.Context, name, version string) (bool, string, string, bool, error) {
+			// GetVersion can answer from its cache without a request, so a
+			// cancelled scan must stop here or it would record found.
+			if ctx.Err() != nil {
+				return false, "", "", false, nil
+			}
 			info, found, err := e.pypi.GetVersion(ctx, name, version)
 			if err != nil || !found || info == nil {
 				return false, "", "", found, err
+			}
+			// A version PyPI serves shows its project exists, even when the
+			// project request failed or answered 404. A version 404 says
+			// nothing about the project, so it records nothing (ADR-0043).
+			if unnamespacedPURL(a.OriginalPURL) && !info.FromOtherHost && pypi.SameProject(name, info.Name) {
+				a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourcePyPI)
 			}
 			a.ObservePyPIPublishedAt(info.PublishedAt)
 			summary := "Version yanked on PyPI"
@@ -477,6 +534,12 @@ func (e *Evaluator) applyPyPIYanked(ctx context.Context, a *domain.Analysis, sta
 			return info.Yanked, summary, ref, true, nil
 		},
 		0.95, "eol: pypi version yanked")
+}
+
+// unnamespacedPURL reports whether raw parses as a PURL without a namespace.
+func unnamespacedPURL(raw string) bool {
+	parsed, err := purl.NewParser().Parse(raw)
+	return err == nil && parsed.Namespace() == ""
 }
 
 // applyCargoYanked checks whether the Cargo version the caller requested (the

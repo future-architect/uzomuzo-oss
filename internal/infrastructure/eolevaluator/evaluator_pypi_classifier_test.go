@@ -130,3 +130,41 @@ func TestEvaluator_PyPI_NamespacedPURLHasNoPackageHistory(t *testing.T) {
 		t.Fatalf("PackageHistory = %+v, want nil for a namespaced PURL", a.PackageHistory)
 	}
 }
+
+// TestEvaluator_PyPI_Existence pins that the classifier's project request
+// records the registry answer too (ADR-0043): 200 found, 404 not_found.
+func TestEvaluator_PyPI_Existence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   domain.ExistenceStatus
+	}{
+		{"200 found", http.StatusOK, domain.ExistenceFound},
+		{"404 not found", http.StatusNotFound, domain.ExistenceNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				if tc.status == http.StatusOK {
+					_, _ = w.Write([]byte(`{"info":{"name":"demo","classifiers":[]},"releases":{}}`))
+				}
+			}))
+			defer srv.Close()
+			pc := pypi.NewClient()
+			pc.SetBaseURL(srv.URL)
+			pc.SetCacheTTL(0)
+			ev := NewEvaluator(nil)
+			ev.SetMaxWorkers(1)
+			ev.SetPyPIClient(pc)
+			const p = "pkg:pypi/demo"
+			a := &domain.Analysis{OriginalPURL: p, Package: &domain.Package{PURL: p, Ecosystem: "pypi"}}
+			if _, err := ev.EvaluateBatch(context.Background(), map[string]*domain.Analysis{"k": a}); err != nil {
+				t.Fatal(err)
+			}
+			want := domain.Existence{Status: tc.want, Source: domain.ExistenceSourcePyPI}
+			if a.Existence == nil || *a.Existence != want {
+				t.Fatalf("Existence = %+v, want %+v", a.Existence, want)
+			}
+		})
+	}
+}

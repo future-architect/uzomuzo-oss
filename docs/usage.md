@@ -675,10 +675,8 @@ when any of these holds:
 - the earliest publish time is later than the scan time;
 - the input is a PyPI PURL with a namespace, which names no PyPI project;
 - the input is a GitHub URL that uzomuzo could not resolve to an npm or PyPI
-  package.
-
-An npm package whose every version was unpublished keeps its publish times, so
-it gets `package_age` with `version_count: 0`.
+  package;
+- every npm version was unpublished, so no installable version is left.
 
 A tool that acts on `new_package` should treat a missing `package_age` as
 "not checked", not as "old". npm input without a version costs one extra
@@ -689,6 +687,57 @@ Every package is new for its first 45 days, legitimate or not, so treat
 finding. This field does not change a label, verdict, exit code, or `--fail-on`
 decision, and table, CSV and detailed output are unchanged. See
 [ADR-0042](adr/0042-package-age-marker.md).
+
+## Registry existence
+
+For npm and PyPI input, `--format json` includes `existence`, which says what
+the public registry answered when the scan asked it about the package:
+
+```json
+"existence": {"status": "not_found", "source": "pypi.org"}
+```
+
+`source` is `registry.npmjs.org` or `pypi.org`. `status` is one of:
+
+- `found`: the registry returned the package. For npm the response must name
+  the requested package, and not show that every version was unpublished.
+- `not_found`: the registry host the scan asked answered HTTP 404, or an npm
+  response shows that every version of the package was unpublished (npm also
+  answers 404 when installing such a package, and anyone can register the name
+  again).
+- `unknown`: the scan asked and got no clear answer:
+  - a failure other than 404, such as 403, 429, 5xx, a timeout, or a
+    response that is not valid JSON;
+  - a 404 from a host the request was redirected to;
+  - a 200 from a host the request was redirected to (a redirect that only
+    changes the port stays on the same host);
+  - a PyPI response that names another project;
+  - an npm response that names another package, or none (a body of `null` or
+    `{}`).
+
+When several requests answer for one package, `found` wins over `not_found`
+and `not_found` wins over `unknown`. The field describes the package, not the
+version: a missing version of an existing package is `found`.
+
+The field is absent when the scan sent no request for it:
+
+- the input is not an npm or PyPI package;
+- the input is a PyPI PURL with a namespace, which names no PyPI project;
+- the scan was cancelled before the request was sent;
+- the library caller did not set up the npm or PyPI client;
+- the input is a GitHub URL that uzomuzo could not resolve to an npm or PyPI
+  package.
+
+A private scoped package such as `pkg:npm/%40acme/internal-tool` answers 404
+on the public registry, so it shows `not_found` even when your own registry
+serves it.
+
+The field is written even when the entry has an `error`, such as "package not
+found in deps.dev", so a made-up name such as `pkg:pypi/reqeusts` can be told
+apart from a real package deps.dev has not indexed yet. A private registry may
+still serve a name the public registry does not have, so `existence` does not
+change a verdict, exit code, or `--fail-on` decision, and table, CSV and
+detailed output are unchanged. See [ADR-0043](adr/0043-registry-existence-fact.md).
 
 ## Verdict Mapping
 

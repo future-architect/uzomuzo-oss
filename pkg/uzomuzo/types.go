@@ -204,6 +204,31 @@ type PackageAge = domain.PackageAge
 // new (see ADR-0042).
 const NewPackageWindow = domain.NewPackageWindow
 
+// Existence records whether the public npm or PyPI registry has the package
+// (see ADR-0043). Nil means no lookup was sent: another ecosystem, a
+// namespaced PyPI PURL, an unwired client, a scan cancelled before the
+// request, or GitHub URL input that did not resolve to an npm or PyPI package.
+type Existence = domain.Existence
+
+// ExistenceStatus names what the registry answered.
+type ExistenceStatus = domain.ExistenceStatus
+
+// Existence statuses and sources.
+const (
+	// ExistenceFound means the registry returned the package.
+	ExistenceFound = domain.ExistenceFound
+	// ExistenceNotFound means the registry answered HTTP 404, or every
+	// version of the npm package was unpublished.
+	ExistenceNotFound = domain.ExistenceNotFound
+	// ExistenceUnknown means the lookup gave no clear answer, such as a
+	// failure other than 404 or a response from another host or package.
+	ExistenceUnknown = domain.ExistenceUnknown
+	// ExistenceSourceNpm is the npm public registry.
+	ExistenceSourceNpm = domain.ExistenceSourceNpm
+	// ExistenceSourcePyPI is the Python Package Index.
+	ExistenceSourcePyPI = domain.ExistenceSourcePyPI
+)
+
 // DependentsObservation records a measured dependents count and its scope (ADR-0033).
 type DependentsObservation = domain.DependentsObservation
 

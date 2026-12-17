@@ -2,7 +2,7 @@ package integration
 
 import (
 	"context"
-	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -10,6 +10,7 @@ import (
 	"github.com/future-architect/uzomuzo-oss/internal/common/links"
 	"github.com/future-architect/uzomuzo-oss/internal/common/purl"
 	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
+	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/npmjs"
 )
 
 // enrichReleaseHistory populates Analysis.ReleaseHistory for npm analyses with
@@ -18,7 +19,8 @@ import (
 // burst after a long silence (ADR-0026). It also carries the current maintainers
 // and the first appearance of each address for --maintainer-domain (ADR-0030).
 // The same packument gives Analysis.PackageHistory for the package-age marker
-// (ADR-0042), so npm PURLs without a selected version are always fetched.
+// (ADR-0042) and Analysis.Existence (ADR-0043), so npm PURLs without a
+// selected version are always fetched.
 // No-op when the npm client is unwired.
 //
 // Best-effort: a fetch failure leaves ReleaseHistory and PackageHistory nil,
@@ -35,7 +37,7 @@ func (s *IntegrationService) enrichReleaseHistory(ctx context.Context, analyses 
 	if len(analyses) == 0 || s.npmClient == nil {
 		return
 	}
-	jobs := map[packageJobKey]*packageJob[*domain.ReleaseHistory]{}
+	jobs := map[packageJobKey]*packageJob[npmLookup]{}
 	parser := purl.NewParser()
 	versionless := map[*domain.Analysis]bool{}
 	for _, a := range analyses {
@@ -55,12 +57,14 @@ func (s *IntegrationService) enrichReleaseHistory(ctx context.Context, analyses 
 		key := packageJobKey{ecosystem: "npm", name: full}
 		job, seen := jobs[key]
 		if !seen {
-			job = &packageJob[*domain.ReleaseHistory]{fetch: s.fetchNpmReleaseHistory}
+			job = &packageJob[npmLookup]{fetch: s.lookupNpmPackage}
 			jobs[key] = job
 		}
 		job.targets = append(job.targets, a)
 	}
-	runPackageJobs(ctx, "release_history", jobs, func(a *domain.Analysis, h *domain.ReleaseHistory) {
+	runPackageJobs(ctx, "release_history", jobs, func(a *domain.Analysis, l npmLookup) {
+		a.ObserveExistence(l.existence, domain.ExistenceSourceNpm)
+		h := l.history
 		if h == nil {
 			return
 		}
@@ -87,15 +91,52 @@ func (s *IntegrationService) enrichReleaseHistory(ctx context.Context, analyses 
 	})
 }
 
-// fetchNpmReleaseHistory asks registry.npmjs.org for the package's publish times.
-func (s *IntegrationService) fetchNpmReleaseHistory(ctx context.Context, fullName string) (*domain.ReleaseHistory, bool, error) {
+// npmLookup is one packument lookup: the release history (nil when the
+// registry did not return a packument) and what it says about existence.
+// See ADR-0043.
+type npmLookup struct {
+	history   *domain.ReleaseHistory
+	existence domain.ExistenceStatus
+}
+
+// lookupNpmPackage asks registry.npmjs.org for the packument and returns every
+// answer as a value, so the apply step records existence: runPackageJobs drops
+// not-found results silently and reports errors and never-started lookups
+// alike, while only an attempted lookup may record unknown.
+func (s *IntegrationService) lookupNpmPackage(ctx context.Context, fullName string) (npmLookup, bool, error) {
+	// Cancelled after dispatch but before the request: nothing was asked, so
+	// report "not found" to runPackageJobs, which drops it and records nothing.
+	if ctx.Err() != nil {
+		return npmLookup{}, false, nil
+	}
 	h, found, err := s.npmClient.GetPublishHistory(ctx, fullName)
-	if err != nil {
-		return nil, false, fmt.Errorf("release history: %w", err)
+	switch {
+	case err != nil:
+		slog.Debug("package_fact_fetch_failed", "what", "release_history", "name", fullName, "error", err)
+		return npmLookup{existence: domain.ExistenceUnknown}, true, nil
+	case !found || h == nil:
+		return npmLookup{existence: domain.ExistenceNotFound}, true, nil
 	}
-	if !found || h == nil {
-		return nil, false, nil
+	return npmLookup{history: releaseHistoryFrom(h), existence: npmPackumentExistence(h, fullName)}, true, nil
+}
+
+// npmPackumentExistence reads existence from a 200 packument. One that names
+// another package, or none (a body of null or {}), or came from another host
+// does not show that this name exists: unknown. One whose every version was
+// unpublished is not_found, because installing it answers 404 and the name can
+// be registered again (ADR-0043). The history is kept either way.
+func npmPackumentExistence(h *npmjs.PublishHistory, fullName string) domain.ExistenceStatus {
+	switch {
+	case h.FromOtherHost || !npmjs.SamePackage(h.Name, fullName):
+		return domain.ExistenceUnknown
+	case h.PackageUnpublished:
+		return domain.ExistenceNotFound
 	}
+	return domain.ExistenceFound
+}
+
+// releaseHistoryFrom converts an npm publish history to the domain record.
+func releaseHistoryFrom(h *npmjs.PublishHistory) *domain.ReleaseHistory {
 	maintainers := make([]domain.MaintainerAddress, 0, len(h.Maintainers))
 	publisherHistory := h.PublisherHistory
 	for _, p := range h.Maintainers {
@@ -117,5 +158,5 @@ func (s *IntegrationService) fetchNpmReleaseHistory(ctx context.Context, fullNam
 		Maintainers:      maintainers,
 		PublisherHistory: publisherHistory,
 		PublisherKinds:   h.PublisherKinds,
-	}, true, nil
+	}
 }
