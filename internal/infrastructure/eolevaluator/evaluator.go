@@ -508,6 +508,11 @@ func (e *Evaluator) applyPyPIYanked(ctx context.Context, a *domain.Analysis, sta
 	}
 	return e.applyRegistryYanked(ctx, a, status, "pypi", domain.RegistryPyPI, true,
 		func(ctx context.Context, name, version string) (bool, string, string, bool, error) {
+			// GetVersion can answer from its cache without a request, so a
+			// cancelled scan must stop here or it would record found.
+			if ctx.Err() != nil {
+				return false, "", "", false, nil
+			}
 			info, found, err := e.pypi.GetVersion(ctx, name, version)
 			if err != nil || !found || info == nil {
 				return false, "", "", found, err

@@ -129,6 +129,26 @@ func TestEvaluator_ExistenceCancelledContext(t *testing.T) {
 			t.Fatalf("Existence = %+v, want nil", a.Existence)
 		}
 	})
+	t.Run("pypi version cached by an earlier scan", func(t *testing.T) {
+		const p = "pkg:pypi/requests@2.31.0"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"info":{"name":"requests","version":"2.31.0","yanked":false},"urls":[]}`))
+		}))
+		defer srv.Close()
+		pc := pypi.NewClient()
+		pc.SetBaseURL(srv.URL)
+		if _, found, err := pc.GetVersion(context.Background(), "requests", "2.31.0"); err != nil || !found {
+			t.Fatalf("warm cache: found=%v err=%v", found, err)
+		}
+		ev := NewEvaluator(nil)
+		ev.SetMaxWorkers(1)
+		ev.SetPyPIClient(pc)
+		a := &domain.Analysis{OriginalPURL: p, Package: &domain.Package{PURL: p, Ecosystem: "pypi"}}
+		_, _ = ev.EvaluateBatch(ctx, map[string]*domain.Analysis{"k": a})
+		if a.Existence != nil {
+			t.Fatalf("Existence = %+v, want nil", a.Existence)
+		}
+	})
 }
 
 // TestEvaluator_PyPIOtherProjectName pins that a 200 naming another project is
