@@ -9,8 +9,10 @@ const (
 	// ExistenceNotFound means the registry answered that the package does not
 	// exist (HTTP 404).
 	ExistenceNotFound ExistenceStatus = "not_found"
-	// ExistenceUnknown means the lookup failed: any other status, a timeout, a
-	// response that could not be read, or a scan cancelled before the request.
+	// ExistenceUnknown means a lookup was sent and failed: any other status, a
+	// timeout, a response that could not be read, or a scan cancelled while the
+	// request was in flight. A scan cancelled before any request leaves the
+	// existence absent instead.
 	ExistenceUnknown ExistenceStatus = "unknown"
 )
 
