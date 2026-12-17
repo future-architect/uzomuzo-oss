@@ -40,7 +40,9 @@ _NPM_NAME = re.compile(r"^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$", r
 _PYPI_REQ = re.compile(r"^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(\[[^\]]*\])?\s*(.*)$")
 # Plain PEP 440 public versions; other spellings are treated as unresolved.
 _PYPI_EXACT = re.compile(r"^==\s*v?(\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?)$", re.IGNORECASE)
-_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# `===` compares the version text literally, so the written version is the registry's spelling.
+_PYPI_ARBITRARY = re.compile(r"^===\s*([^\s*,;]+)$")
+_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 _OPERATOR = re.compile(r"&&|\|\||;;|;&|\|&|&>>|&>|>>|>&|<&|[;&|()<>\n]")
 _REDIRECT = re.compile(r"^\d*(?:[<>]|>>|>&|<&|&>|&>>)")
 _URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
@@ -132,6 +134,8 @@ class Shell:
     cwd_known: bool = True
     env_known: bool = True  # False after a cd/export that may not have run
     oldpwd: str = ""  # where `cd -` goes; "" when unknown
+    exported: set[str] = field(default_factory=set)  # variable names child processes inherit
+    local_vars: dict[str, str] = field(default_factory=dict)  # assigned but not exported
 
 
 # ---------------------------------------------------------------- tokenizing
@@ -353,7 +357,7 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
         if _looks_like_install(command):
             result.notes.append("not checked: the command could not be read without a shell")
         return result
-    shell = Shell(cwd=cwd, env=dict(env), home=home, oldpwd=env.get("OLDPWD", ""))
+    shell = Shell(cwd=cwd, env=dict(env), home=home, oldpwd=env.get("OLDPWD", ""), exported=set(env))
     # A cd/export after `&&` ran for every later command joined by `&&`; once the
     # chain continues with anything else, it may not have run. A cd may also have
     # failed, so it stays pending after `;` too. After `||` it may not have run
@@ -369,7 +373,7 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
             if k + 1 < len(segments) and segments[k + 1][0] == ")":
                 _forget_context(shell)  # `f() { ...; }` defines a function that may cd or export when called
             stack.append((shell, pending))
-            shell = replace(shell, env=dict(shell.env))  # a subshell: nothing it changes reaches the outer shell
+            shell = _fork(shell)  # a subshell: nothing it changes reaches the outer shell
             pending = False
             continue
         if sep == ")":
@@ -393,7 +397,7 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
         isolated = sep in ("|", "|&") or _next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&"
         before = (shell.cwd, shell.cwd_known)
         try:
-            _extract_simple(sep, seg, replace(shell, env=dict(shell.env)) if isolated else shell, result)
+            _extract_simple(sep, seg, _fork(shell) if isolated else shell, result)
         except Exception as exc:  # one unreadable command must not hide the others
             result.notes.append(f"not checked: a command could not be read ({type(exc).__name__})")
         if result.config_changed:
@@ -413,6 +417,55 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
         elif is_cd or (changes and sep == "&&"):
             pending = True
     return result
+
+
+def _fork(shell: Shell) -> Shell:
+    """A copy of the shell for a subshell: its changes never reach the original."""
+    return replace(shell, env=dict(shell.env), exported=set(shell.exported), local_vars=dict(shell.local_vars))
+
+
+def _split_assign(word: str, current: dict[str, str]) -> tuple[str, str]:
+    """Read `NAME=value` or `NAME+=value`; `current` holds the values `+=` appends to."""
+    key, _, value = word.partition("=")
+    if key.endswith("+"):
+        key = key[:-1]
+        value = current.get(key, "") + value
+    return key, value
+
+
+def _set_var(shell: Shell, key: str, value: str) -> None:
+    """A bare assignment: only a variable that is already exported changes what child processes see."""
+    if key in shell.exported:
+        shell.env[key] = value
+    else:
+        shell.local_vars[key] = value
+
+
+def _valid_home(path: str) -> bool:
+    return path.startswith("/") and not any(c in path for c in "$`*?[{\n")
+
+
+def _home(shell: Shell, env: dict[str, str] | None = None, own: bool = False) -> str:
+    """The HOME a command sees ("" when it cannot be resolved).
+
+    `own` is the shell's own view (`cd`, `~`), which also sees an assignment that was not exported.
+    """
+    env = shell.env if env is None else env
+    if "HOME" in env:
+        value = env["HOME"]
+    elif own and "HOME" in shell.local_vars:
+        value = shell.local_vars["HOME"]
+    else:
+        value = shell.home
+    return value if _valid_home(value) else ""
+
+
+def _expand(path: str, home: str) -> str:
+    if path == "~":
+        return home
+    if path.startswith("~/"):
+        return os.path.join(home, path[2:])
+    return os.path.expanduser(path)
 
 
 def _forget_context(shell: Shell) -> None:
@@ -488,12 +541,15 @@ def _list_end(segments: list[tuple[str, list[str]]], k: int) -> str:
 
 def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) -> None:
     seg_env = dict(shell.env)
+    assigned: list[tuple[str, str]] = []
     while seg and _ENV_ASSIGN.match(seg[0]):
-        key, _, value = seg[0].partition("=")
+        key, value = _split_assign(seg[0], {**shell.local_vars, **seg_env})
         seg_env[key] = value
+        assigned.append((key, value))
         seg = seg[1:]
     if not seg:
-        shell.env = seg_env  # bare assignments persist in the shell
+        for key, value in assigned:  # bare assignments persist in the shell
+            _set_var(shell, key, value)
         return
     head = os.path.basename(seg[0])
     if _changes_config(head, seg[1:]):
@@ -505,7 +561,7 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
         _extract_simple(sep, seg[1:], shell, result)
         return
     if head == "cd":
-        _change_dir(shell, seg[1:])
+        _change_dir(shell, seg[1:], seg_env)
         return
     if head in ("pushd", "popd"):
         shell.cwd_known = False  # the directory stack is not modeled
@@ -516,16 +572,36 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
         if "-n" in options:
             shell.env_known = False  # un-exports a variable
         for item in seg[1:]:
-            if "=" in item and not item.startswith("-"):
-                key, _, value = item.partition("=")
-                shell.env[key] = value
+            if item.startswith("-"):
+                continue
+            if "=" in item:
+                key, value = _split_assign(item, {**shell.local_vars, **shell.env})
+            else:
+                key = item
+                value = shell.local_vars.get(key, shell.env.get(key, ""))
+                if key not in shell.local_vars and key not in shell.env:
+                    shell.exported.add(key)  # exported with no value yet: a later assignment is exported
+                    continue
+            shell.exported.add(key)
+            shell.local_vars.pop(key, None)
+            shell.env[key] = value
         return
     if head == "unset":
         for name in seg[1:]:
             shell.env.pop(name, None)
+            shell.local_vars.pop(name, None)
+            shell.exported.discard(name)
         return
-    if head in ("declare", "typeset", "readonly", "local") and any("=" in a for a in seg[1:]):
+    if head in ("declare", "typeset", "readonly", "local") and (
+            any("=" in a for a in seg[1:]) or any(a.startswith("-") and "x" in a for a in seg[1:])):
         shell.env_known = False  # a shell variable that may or may not be exported
+        return
+    if head == "set" and any(a == "allexport" or (a.startswith("-") and not a.startswith("--") and "a" in a)
+                             for a in seg[1:]):
+        shell.env_known = False  # every later assignment is exported
+        return
+    if head in ("read", "mapfile", "readarray", "getopts", "let") or (head == "printf" and "-v" in seg[1:]):
+        shell.env_known = False  # assigns a variable the hook cannot read
         return
     if head in ("eval", "source", "."):
         # The text they run can cd or export in this shell, and the hook does not read it.
@@ -560,7 +636,7 @@ def _manager_value_opts(head: str) -> set[str]:
     return {"npm": _NPM_VALUE_OPTS, "pip": _PIP_GLOBAL_VALUE_OPTS, "uv": _UV_VALUE_OPTS}.get(head, _PNPM_YARN_VALUE_OPTS)
 
 
-def _change_dir(shell: Shell, args: list[str]) -> None:
+def _change_dir(shell: Shell, args: list[str], env: dict[str, str]) -> None:
     target: str | None = None
     options_done = False
     for a in args:
@@ -572,14 +648,18 @@ def _change_dir(shell: Shell, args: list[str]) -> None:
             target = a
             break
     old = shell.cwd if shell.cwd_known else ""
+    home = _home(shell, env, own=True)
+    cdpath = env["CDPATH"] if "CDPATH" in env else shell.local_vars.get("CDPATH", "")
     if target in (None, "", "~"):
-        new = shell.home
+        new = home
     elif target == "-":
         new = shell.oldpwd
     elif target.startswith("~/"):
-        new = os.path.join(shell.home, target[2:])
+        new = os.path.join(home, target[2:]) if home else ""
     elif any(ch in target for ch in "$`*?[{") or target.startswith("~"):
         new = ""  # a variable, substitution, glob or `~user` the hook cannot expand
+    elif cdpath and not target.startswith(("/", "./", "../")) and target not in (".", ".."):
+        new = ""  # CDPATH may send a relative name to another directory
     else:
         new = os.path.normpath(os.path.join(shell.cwd, target))
     shell.oldpwd = old
@@ -835,7 +915,10 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell, manage
     npm_vars = [v for k, v in env.items() if k.lower().startswith("npm_config_")]
     if _unexpanded(*npm_vars, *cli.values()):
         return "registry configuration unknown (unexpanded shell variable)"
-    userconfig = cli.get("userconfig") or _env_get(env, "npm_config_userconfig") or os.path.join(shell.home, ".npmrc")
+    home = _home(shell)
+    if not home:
+        return "registry configuration unknown (HOME cannot be resolved)"
+    userconfig = cli.get("userconfig") or _env_get(env, "npm_config_userconfig") or os.path.join(home, ".npmrc")
     globalconfig = cli.get("globalconfig") or _env_get(env, "npm_config_globalconfig")
     for key, value in cli.items():
         # A scope registry for another scope on the command line: treated as private for every name.
@@ -857,7 +940,7 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell, manage
     elif manager == "yarn":
         prefix = prefix or cli.get("cwd", "")
     if prefix:
-        projects = [os.path.join(shell.cwd, os.path.expanduser(prefix))]
+        projects = [os.path.join(shell.cwd, _expand(prefix, home))]
     else:
         projects = [_nearest_dir_with(shell.cwd, ("package.json", "node_modules"))]
         d = os.path.dirname(projects[0])
@@ -929,10 +1012,26 @@ def parse_pip_spec(spec: str) -> Package | None:
         return None  # direct reference
     if not constraint:
         return Package("pypi", name, "", "none")
+    arbitrary = _PYPI_ARBITRARY.match(constraint)
+    if arbitrary:
+        return Package("pypi", name, constraint, "exact", arbitrary.group(1))
     exact = _PYPI_EXACT.match(constraint)
     if exact:
-        return Package("pypi", name, constraint, "exact", _pep440_numbers(exact.group(1).lower()))
+        version = _pep440_numbers(exact.group(1).lower())
+        if _spelling_is_unambiguous(version):
+            return Package("pypi", name, constraint, "exact", version)
     return Package("pypi", name, constraint, "range")
+
+
+def _spelling_is_unambiguous(version: str) -> bool:
+    """True when `==version` cannot install a release the registry spells differently.
+
+    PEP 440 pads zeros, so `==1.0` installs a release listed as `1.0.0`, and an advisory
+    for `1.0.0` would not match the scanned `1.0`. Only a pin with at least three
+    release numbers and a non-zero last one is taken as written.
+    """
+    release = re.match(r"\d+(?:\.\d+)*", version).group(0).split(".")
+    return len(release) >= 3 and int(release[-1]) != 0
 
 
 def _pep440_numbers(version: str) -> str:
@@ -977,10 +1076,13 @@ def _pip_override(options: dict[str, list[str]], shell: Shell, prog: str = "") -
     """pip: the command line replaces the index URL from the environment and pip.conf; extra indexes add up."""
     env = shell.env
     pip_vars = [v for k, v in env.items() if k.upper().startswith("PIP_")]
-    if _unexpanded(prog, *pip_vars, *[v for vals in options.values() for v in vals]):
+    if _unexpanded(prog, *pip_vars, _env_get(env, "XDG_CONFIG_HOME"), _env_get(env, "VIRTUAL_ENV"), *[v for vals in options.values() for v in vals]):
         return "package index configuration unknown (unexpanded shell variable)"
     if not shell.cwd_known or not shell.env_known:
         return "package index configuration unknown (an earlier cd or export may not have run)"
+    home = _home(shell)
+    if not home:
+        return "package index configuration unknown (HOME cannot be resolved)"
     if "--no-index" in options or _truthy(_env_get(env, "PIP_NO_INDEX")):
         return "--no-index (packages come from local files)"
     cli_index = options.get("-i", []) + options.get("--index-url", [])
@@ -991,15 +1093,15 @@ def _pip_override(options: dict[str, list[str]], shell: Shell, prog: str = "") -
         urls.extend(_env_get(env, key).split())
     config_file = _env_get(env, "PIP_CONFIG_FILE")
     paths = [config_file] if config_file and config_file != os.devnull else []
-    xdg = _env_get(env, "XDG_CONFIG_HOME") or os.path.join(shell.home, ".config")
+    xdg = _env_get(env, "XDG_CONFIG_HOME") or os.path.join(home, ".config")
     paths += ["/etc/pip.conf", "/etc/xdg/pip/pip.conf", os.path.join(xdg, "pip", "pip.conf"),
-              os.path.join(shell.home, ".pip", "pip.conf")]
+              os.path.join(home, ".pip", "pip.conf")]
     venv = _env_get(env, "VIRTUAL_ENV")
     if venv:
         paths.append(os.path.join(venv, "pip.conf"))
     if "/" in prog:
         # pip run by path (`/opt/venv/bin/pip`) reads the pip.conf of that virtual environment.
-        root = os.path.dirname(os.path.dirname(os.path.join(shell.cwd, os.path.expanduser(prog))))
+        root = os.path.dirname(os.path.dirname(os.path.join(shell.cwd, _expand(prog, home))))
         if os.path.exists(os.path.join(root, "pyvenv.cfg")):
             paths.append(os.path.join(root, "pip.conf"))
     for path in paths:
@@ -1019,10 +1121,13 @@ def _uv_index_url(value: str) -> str:
 def _uv_override(options: dict[str, list[str]], shell: Shell, uv_pip: bool = False) -> str:
     env = shell.env
     uv_vars = [v for k, v in env.items() if k.upper().startswith("UV_")]
-    if _unexpanded(*uv_vars, *[v for vals in options.values() for v in vals]):
+    if _unexpanded(_env_get(env, "XDG_CONFIG_HOME"), *uv_vars, *[v for vals in options.values() for v in vals]):
         return "package index configuration unknown (unexpanded shell variable)"
     if not shell.cwd_known or not shell.env_known:
         return "package index configuration unknown (an earlier cd or export may not have run)"
+    home = _home(shell)
+    if not home:
+        return "package index configuration unknown (HOME cannot be resolved)"
     if "--no-index" in options or _truthy(_env_get(env, "UV_NO_INDEX")):
         return "--no-index (packages come from local files)"
     urls: list[str] = []
@@ -1030,10 +1135,10 @@ def _uv_override(options: dict[str, list[str]], shell: Shell, uv_pip: bool = Fal
         urls.extend(_uv_index_url(v) for v in options.get(opt, []))
     for key in ("UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_DEFAULT_INDEX", "UV_INDEX", "UV_FIND_LINKS"):
         urls.extend(_uv_index_url(v) for v in _env_get(env, key).split())
-    xdg = _env_get(env, "XDG_CONFIG_HOME") or os.path.join(shell.home, ".config")
+    xdg = _env_get(env, "XDG_CONFIG_HOME") or os.path.join(home, ".config")
     # --directory moves uv before it reads anything; --project names the project inside it.
-    base = os.path.join(shell.cwd, os.path.expanduser((options.get("--directory") or [""])[-1]))
-    project = os.path.join(base, os.path.expanduser((options.get("--project") or [""])[-1]))
+    base = os.path.join(shell.cwd, _expand((options.get("--directory") or [""])[-1], home))
+    project = os.path.join(base, _expand((options.get("--project") or [""])[-1], home))
     project = _nearest_dir_with(os.path.normpath(project), ("pyproject.toml", "uv.toml"))
     config_file = (options.get("--config-file") or [""])[-1] or _env_get(env, "UV_CONFIG_FILE")
     sources = [(os.path.join(project, "pyproject.toml"), ("tool", "uv")),

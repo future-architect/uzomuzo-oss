@@ -77,10 +77,15 @@ looks at the environment and other requirements).
   that cover every version. Unless that already refused, the current release
   uzomuzo reports (`stable_version`, its latest stable version, which is
   usually but not always the registry's `latest`) is scanned as a candidate.
-- PyPI versions are compared as written after dropping a leading `v`
-  (`==v1.0` → `1.0`). Spellings that need full PEP 440 normalization
-  (`==1.0+local`, `==1.0.*`) are treated as a range. `==1.0` is scanned as
-  `1.0` even if the registry lists `1.0.0`.
+- PyPI `==` pins are compared as written after dropping a leading `v`
+  (`==v1.2.3` → `1.2.3`). pip pads zeros, so `==1.0` installs a release the
+  registry lists as `1.0.0`, and an advisory for `1.0.0` would not match the
+  scanned `1.0`. A pin is therefore scanned as an exact version only when it
+  has at least three release numbers and the last one is not zero
+  (`==1.2.3`, `==2.9.1`). `==1.0`, `==1.2`, `==2.9.0` and `==1.2.3.0` are
+  treated as an unresolved range. `===` compares the text literally and stays
+  exact. Spellings that need full PEP 440 normalization (`==1.0+local`,
+  `==1.0.*`) are also a range.
 - Ranges and other tags: the bare name is scanned for records that cover every
   version; otherwise the hook asks.
 
@@ -113,6 +118,25 @@ and is read as plain commands, except when piped or backgrounded. `cd -`
 goes to `$OLDPWD` (or to the previous directory the hook saw), and is unknown
 when neither is known; a `$`, glob, brace or `~user` anywhere in a `cd` target
 makes the directory unknown.
+
+Variables that change where the managers read configuration are modeled as
+the shell does. `HOME` is the effective value for `cd`, `~` and the user
+config paths of npm, pip and uv (`HOME=/x npm i`, `export HOME=/x; cd`); a
+`HOME` that is relative or holds `$` makes the registry unknown. A bare
+assignment (`VAR=x; npm i`) changes what the manager sees only when the
+variable is already exported; otherwise it stays a shell variable until
+`export VAR`. The handled variables are `HOME`, `XDG_CONFIG_HOME`,
+`VIRTUAL_ENV`, `npm_config_*` (including `NPM_CONFIG_USERCONFIG` and
+`NPM_CONFIG_GLOBALCONFIG`), `PIP_*` (including `PIP_CONFIG_FILE`,
+`PIP_INDEX_URL` and `PIP_EXTRA_INDEX_URL`) and `UV_*` (including
+`UV_CONFIG_FILE`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, `UV_INDEX` and
+`UV_EXTRA_INDEX_URL`), set by a prefix assignment, a bare assignment (`=` and
+`+=`), `export` or `unset`; a value holding `$` makes the registry unknown.
+`env VAR=x cmd` is not read. When `CDPATH` is set (inherited or assigned), a
+relative `cd` target that does not start with `./` or `../` makes the
+directory unknown, because the shell may pick another directory. `set -a`,
+`declare -x`, and `read`, `mapfile`, `readarray`, `getopts`, `let` or
+`printf -v` make the registry unknown.
 
 These forms make the directory and registry unknown for everything after them,
 so names are not sent (installs inside them are still read): `if`, `for`,

@@ -40,7 +40,7 @@ class ExtractTest(unittest.TestCase):
             ("pip3 install Flask_Login", [("pypi", "flask-login", "none", "")]),
             ("python3 -m pip install 'numpy>=2'", [("pypi", "numpy", "range", "")]),
             ("uv pip install httpx", [("pypi", "httpx", "none", "")]),
-            ("uv add 'pydantic==2.9.0'", [("pypi", "pydantic", "exact", "2.9.0")]),
+            ("uv add 'pydantic==2.9.1'", [("pypi", "pydantic", "exact", "2.9.1")]),
             ("npm test; pip install six", [("pypi", "six", "none", "")]),
             ("FOO=1 npm i ms", [("npm", "ms", "none", "")]),
             ("git status", []),
@@ -172,7 +172,7 @@ class ReviewRegressionTest(unittest.TestCase):
             ("npm i chalk@=5.6.1", [("npm", "chalk", "exact", "5.6.1")]),
             ("npm i internal-build.tgz", []),
             ("pip install vendor/internal", []),
-            ("pip install 'example==v1.0'", [("pypi", "example", "exact", "1.0")]),
+            ("pip install 'example==v1.0.1'", [("pypi", "example", "exact", "1.0.1")]),
             ("pip install 'x==1.0+local'", [("pypi", "x", "range", "")]),
         ]
         for command, want in cases:
@@ -276,8 +276,8 @@ class SecondReviewRegressionTest(unittest.TestCase):
             ("npm i github:org/repo#main chalk@5.6.1", [("npm", "chalk", "exact", "5.6.1")]),
             ("npm install 123 >/dev/null", [("npm", "123", "none", "")]),
             ("npm i git@1.0.0", [("npm", "git", "exact", "1.0.0")]),
-            ("pip install 'example==01.0'", [("pypi", "example", "exact", "1.0")]),
-            ("PIP_NO_INDEX=0 pip install example==1.0", [("pypi", "example", "exact", "1.0")]),
+            ("pip install 'example==01.0.1'", [("pypi", "example", "exact", "1.0.1")]),
+            ("PIP_NO_INDEX=0 pip install example==1.0.1", [("pypi", "example", "exact", "1.0.1")]),
         ]
         for command, want in cases:
             with self.subTest(command=command):
@@ -773,6 +773,178 @@ class SixthReviewRegressionTest(unittest.TestCase):
                 got, e = self.skipped(command)
                 self.assertEqual(got, [])
                 self.assertTrue(any("not read" in n for n in e.notes), e.notes)
+
+
+class SeventhReviewRegressionTest(unittest.TestCase):
+    """Findings from the seventh review: use the effective shell environment."""
+
+    PRIV = "https://private.example/simple"
+    NPM_PRIV = "https://npm.corp.example/"
+
+    def skipped(self, command, env=None, cwd="/nonexistent", home="/nonexistent"):
+        e = guard.extract(command, env or {}, cwd, home)
+        return [(p.name, bool(p.skip)) for p in e.packages], e
+
+    def write(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_bare_assignment_is_not_exported(self):
+        with tempfile.TemporaryDirectory() as d:
+            npmrc = os.path.join(d, "rc", "npmrc")
+            pipconf = os.path.join(d, "rc", "pip.conf")
+            uvtoml = os.path.join(d, "rc", "uv.toml")
+            self.write(npmrc, f"registry={self.NPM_PRIV}\n")
+            self.write(pipconf, f"[global]\nindex-url = {self.PRIV}\n")
+            self.write(uvtoml, f"index-url = '{self.PRIV}'\n")
+            self.write(os.path.join(d, "xdg", "pip", "pip.conf"), f"[global]\nindex-url = {self.PRIV}\n")
+            self.write(os.path.join(d, "venv", "pip.conf"), f"[global]\nindex-url = {self.PRIV}\n")
+            cases = [
+                ("npm_config_registry", self.NPM_PRIV, "npm i x"),
+                ("NPM_CONFIG_REGISTRY", self.NPM_PRIV, "npm i x"),
+                ("NPM_CONFIG_USERCONFIG", npmrc, "npm i x"),
+                ("npm_config_globalconfig", npmrc, "npm i x"),
+                ("PIP_INDEX_URL", self.PRIV, "pip install x"),
+                ("PIP_EXTRA_INDEX_URL", self.PRIV, "pip install x"),
+                ("PIP_CONFIG_FILE", pipconf, "pip install x"),
+                ("XDG_CONFIG_HOME", os.path.join(d, "xdg"), "pip install x"),
+                ("VIRTUAL_ENV", os.path.join(d, "venv"), "pip install x"),
+                ("UV_INDEX_URL", self.PRIV, "uv add x"),
+                ("UV_DEFAULT_INDEX", self.PRIV, "uv add x"),
+                ("UV_INDEX", self.PRIV, "uv add x"),
+                ("UV_EXTRA_INDEX_URL", self.PRIV, "uv add x"),
+                ("UV_CONFIG_FILE", uvtoml, "uv add x"),
+            ]
+            for var, value, install in cases:
+                for form, want in ((f"{var}={value}; {install}", False),
+                                   (f"{var}={value} {install}", True),
+                                   (f"export {var}={value} && {install}", True),
+                                   (f"{var}={value}; export {var}; {install}", True),
+                                   (f"{var}={value} && export {var} && {install}", True)):
+                    with self.subTest(command=form):
+                        got, _ = self.skipped(form, cwd=d, home=d)
+                        self.assertEqual(got, [("x", want)])
+
+    def test_exported_variable_changed_by_bare_assignment(self):
+        env = {"PIP_INDEX_URL": "https://pypi.org/simple"}
+        got, _ = self.skipped(f"PIP_INDEX_URL={self.PRIV}; pip install x", env)
+        self.assertEqual(got, [("x", True)])
+        got, _ = self.skipped("PIP_INDEX_URL=https://pypi.org/simple; pip install x", {"PIP_INDEX_URL": self.PRIV})
+        self.assertEqual(got, [("x", False)])
+
+    def test_bare_assignment_in_subshell_and_unset(self):
+        got, _ = self.skipped(f"(export PIP_INDEX_URL={self.PRIV}); pip install x")
+        self.assertEqual(got, [("x", False)])
+        got, _ = self.skipped(f"export PIP_INDEX_URL={self.PRIV}; unset PIP_INDEX_URL; PIP_INDEX_URL={self.PRIV}; pip install x")
+        self.assertEqual(got, [("x", False)])
+
+    def test_variables_the_hook_cannot_track_make_the_context_unknown(self):
+        for command in (f"set -a; PIP_INDEX_URL={self.PRIV}; pip install x",
+                        f"set -o allexport; PIP_INDEX_URL={self.PRIV}; pip install x",
+                        f"PIP_INDEX_URL={self.PRIV}; declare -x PIP_INDEX_URL; pip install x",
+                        "read PIP_INDEX_URL; pip install x"):
+            with self.subTest(command=command):
+                got, _ = self.skipped(command)
+                self.assertEqual(got, [("x", True)])
+
+    def test_append_assignment_is_read(self):
+        got, _ = self.skipped(f"PIP_INDEX_URL+={self.PRIV} pip install x")
+        self.assertEqual(got, [("x", True)])
+
+    def test_unexpanded_config_locations_are_unknown(self):
+        for command in ("export XDG_CONFIG_HOME='$CFG' && pip install x", "export VIRTUAL_ENV='$V' && pip install x",
+                        "export XDG_CONFIG_HOME='$CFG' && uv add x"):
+            with self.subTest(command=command):
+                got, _ = self.skipped(command)
+                self.assertEqual(got, [("x", True)])
+
+    def test_home_assignment_moves_user_config(self):
+        with tempfile.TemporaryDirectory() as start, tempfile.TemporaryDirectory() as corp:
+            self.write(os.path.join(corp, ".npmrc"), f"registry={self.NPM_PRIV}\n")
+            self.write(os.path.join(corp, ".config", "pip", "pip.conf"), f"[global]\nindex-url = {self.PRIV}\n")
+            self.write(os.path.join(corp, ".config", "uv", "uv.toml"), f"index-url = '{self.PRIV}'\n")
+            env = {"HOME": start}
+            for install in ("npm i internal", "pip install internal", "uv add internal"):
+                with self.subTest(install=install):
+                    self.assertEqual(self.skipped(install, env, start, start)[0], [("internal", False)])
+                    for command in (f"HOME={corp} {install}", f"export HOME={corp} && {install}",
+                                    f"HOME={corp}; {install}"):
+                        with self.subTest(command=command):
+                            self.assertEqual(self.skipped(command, env, start, start)[0], [("internal", True)])
+
+    def test_home_change_moves_cd_and_project(self):
+        with tempfile.TemporaryDirectory() as start, tempfile.TemporaryDirectory() as corp:
+            self.write(os.path.join(corp, "package.json"), "{}")
+            self.write(os.path.join(corp, ".npmrc"), f"registry={self.NPM_PRIV}\n")
+            env = {"HOME": start}
+            for command in (f"export HOME={corp}; cd && npm i internal", f"export HOME={corp} && cd ~ && npm i internal",
+                            f"export HOME={corp} && cd ~/ && npm i internal", f"HOME={corp} cd && npm i internal"):
+                with self.subTest(command=command):
+                    got, e = self.skipped(command, env, start, start)
+                    self.assertEqual(got, [("internal", True)])
+
+    def test_unresolvable_home_is_unknown(self):
+        for command in ("HOME='$H' npm i internal", "export HOME=relative/dir && pip install internal",
+                        "HOME='$H' uv add internal", "export HOME= && npm i internal", "export HOME='$H' && cd && npm i internal"):
+            with self.subTest(command=command):
+                self.assertEqual(self.skipped(command, {"HOME": "/nonexistent"})[0], [("internal", True)])
+
+    def test_unexported_home_changes_only_cd(self):
+        with tempfile.TemporaryDirectory() as start, tempfile.TemporaryDirectory() as corp:
+            self.write(os.path.join(corp, "package.json"), "{}")
+            self.write(os.path.join(corp, ".npmrc"), f"registry={self.NPM_PRIV}\n")
+            got, _ = self.skipped(f"HOME={corp}; cd && npm i internal", {}, start, start)
+            self.assertEqual(got, [("internal", True)])
+            got, _ = self.skipped(f"HOME={corp}; npm i internal", {}, start, start)
+            self.assertEqual(got, [("internal", False)])
+
+    def test_env_prefix_is_not_read(self):
+        got, e = self.skipped("env HOME=/opt/corp npm i internal")
+        self.assertEqual(got, [])
+        self.assertTrue(any("not read" in n for n in e.notes))
+
+    def test_cdpath_makes_relative_cd_unknown(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(os.path.join(d, "app", "package.json"), "{}")
+            cases = [
+                ("cd app && npm i internal", {"CDPATH": "/opt/projects"}, True),
+                ("CDPATH=/opt/projects; cd app && npm i internal", {}, True),
+                ("export CDPATH=/opt/projects && cd app && npm i internal", {}, True),
+                ("CDPATH=/opt/projects cd app && npm i internal", {}, True),
+                ("cd app/sub && npm i internal", {"CDPATH": ".:/opt"}, True),
+                ("cd ./app && npm i internal", {"CDPATH": "/opt/projects"}, False),
+                ("cd ../d && npm i internal", {"CDPATH": "/opt/projects"}, False),
+                (f"cd {d}/app && npm i internal", {"CDPATH": "/opt/projects"}, False),
+                ("cd app && npm i internal", {"CDPATH": ""}, False),
+                ("unset CDPATH; cd app && npm i internal", {"CDPATH": "/opt/projects"}, False),
+                ("cd app && npm i internal", {}, False),
+            ]
+            for command, env, want in cases:
+                with self.subTest(command=command, env=env):
+                    got, _ = self.skipped(command, env, d, d)
+                    self.assertEqual(got, [("internal", want)])
+
+    def test_pip_pins_with_ambiguous_spelling_are_not_exact(self):
+        cases = [
+            ("example==1.0", "range"), ("example==1.0.0", "range"), ("example==1.2", "range"),
+            ("example==2.31", "range"), ("example==1.2.3.0", "range"), ("example==1.2.0", "range"),
+            ("example==1.2.3", "exact"), ("example==1.0.3", "exact"), ("example==1.2.3.4", "exact"),
+            ("example==1.2.3rc1", "exact"), ("example==v1.2.3", "exact"), ("example===1.0", "exact"),
+        ]
+        for spec, kind in cases:
+            for command in (f"pip install '{spec}'", f"uv add '{spec}'"):
+                with self.subTest(command=command):
+                    got, _ = pkgs(command)
+                    self.assertEqual([k for _, _, k, _ in got], [kind])
+        self.assertEqual(pkgs("pip install 'example===1.0'")[0], [("pypi", "example", "exact", "1.0")])
+
+    def test_unresolved_pip_pin_asks(self):
+        pkg = guard.parse_pip_spec("example==1.0")
+        first = {"purl": "pkg:pypi/example", "stable_version": "2.0.1", "package_age": {"new_package": False}}
+        finding = guard.decide(pkg, first, None, "", "")
+        self.assertEqual(finding.decision, guard.ASK)
+        self.assertIn("not resolved", finding.reason)
 
 
 class MainTest(unittest.TestCase):
