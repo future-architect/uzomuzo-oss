@@ -19,7 +19,7 @@ import (
 // burst after a long silence (ADR-0026). It also carries the current maintainers
 // and the first appearance of each address for --maintainer-domain (ADR-0030).
 // The same packument gives Analysis.PackageHistory for the package-age marker
-// (ADR-0041) and Analysis.Existence (ADR-0042), so npm PURLs without a
+// (ADR-0042) and Analysis.Existence (ADR-0043), so npm PURLs without a
 // selected version are always fetched.
 // No-op when the npm client is unwired.
 //
@@ -93,7 +93,7 @@ func (s *IntegrationService) enrichReleaseHistory(ctx context.Context, analyses 
 
 // npmLookup is one packument lookup: the release history (nil when the
 // registry did not return a packument) and what it says about existence.
-// See ADR-0042.
+// See ADR-0043.
 type npmLookup struct {
 	history   *domain.ReleaseHistory
 	existence domain.ExistenceStatus

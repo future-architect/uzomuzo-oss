@@ -1,11 +1,11 @@
-# ADR-0042: Record whether the public registry has an npm or PyPI package
+# ADR-0043: Record whether the public registry has an npm or PyPI package
 
 Date: 2026-12-17
 Status: Accepted
 
 ## Context
 
-When an AI coding agent installs a package name it made up, such as `pkg:pypi/reqeusts`, a scan today reports `review` with the error "package not found in deps.dev". A real package that deps.dev has not indexed yet gets the same entry. A reader cannot tell a name nobody has published from one that is merely new, although the scan already asked the npm or PyPI registry about it: the npm packument is fetched for every npm PURL ([ADR-0041](0041-package-age-marker.md)), and the PyPI project response for every PyPI PURL ([ADR-0022](0022-all-releases-yanked-is-not-eol.md)).
+When an AI coding agent installs a package name it made up, such as `pkg:pypi/reqeusts`, a scan today reports `review` with the error "package not found in deps.dev". A real package that deps.dev has not indexed yet gets the same entry. A reader cannot tell a name nobody has published from one that is merely new, although the scan already asked the npm or PyPI registry about it: the npm packument is fetched for every npm PURL ([ADR-0042](0042-package-age-marker.md)), and the PyPI project response for every PyPI PURL ([ADR-0022](0022-all-releases-yanked-is-not-eol.md)).
 
 ## Decision
 

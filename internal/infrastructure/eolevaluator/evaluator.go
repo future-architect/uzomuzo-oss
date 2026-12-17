@@ -247,7 +247,7 @@ func (e *Evaluator) applyNpmPURLDeprecation(ctx context.Context, a *domain.Analy
 // checkNpmDeprecation is the shared core for npm deprecation detection.
 // It queries the npm registry for the given namespace/name/version and populates
 // status on confirmed EOL. logEvent identifies the caller in structured log output.
-// The packument it reads also records the registry existence on a (ADR-0042).
+// The packument it reads also records the registry existence on a (ADR-0043).
 func (e *Evaluator) checkNpmDeprecation(ctx context.Context, a *domain.Analysis, ns, name, ver, logEvent string, status *domain.EOLStatus) (done bool) {
 	// Guard against typed-nil interface (e.g., var c *npmjs.Client = nil passed to SetNpmClient).
 	if isNilInterface(e.npm) {
@@ -368,7 +368,7 @@ func (e *Evaluator) applyMavenRelocation(ctx context.Context, a *domain.Analysis
 // Short-circuits on confirmed EOL. This is a primary-source registry signal.
 // applyPyPIClassifier: terminal rule – only classifier-based explicit inactivity.
 // It also records the requested version's earliest upload time (ADR-0031), the
-// package history (ADR-0041) and the registry existence (ADR-0042) from the
+// package history (ADR-0042) and the registry existence (ADR-0043) from the
 // project response, before the classifier check.
 func (e *Evaluator) applyPyPIClassifier(ctx context.Context, a *domain.Analysis, status *domain.EOLStatus) (done bool) {
 	if status.State == domain.EOLEndOfLife || a == nil || a.Package == nil || a.Package.PURL == "" || e.pypi == nil {
@@ -387,7 +387,7 @@ func (e *Evaluator) applyPyPIClassifier(ctx context.Context, a *domain.Analysis,
 	info, found, err := e.pypi.GetProject(ctx, name)
 	// A namespaced pypi PURL names no PyPI project, and an empty name sends no
 	// request, so registry-state enrichment skips both; skip them here too.
-	// See ADR-0041 and ADR-0042.
+	// See ADR-0042 and ADR-0043.
 	observe := parsed.Namespace() == "" && strings.TrimSpace(name) != ""
 	if err != nil {
 		slog.Error("eol: pypi fetch failed", "name", name, "error", err)
@@ -514,7 +514,7 @@ func (e *Evaluator) applyPyPIYanked(ctx context.Context, a *domain.Analysis, sta
 			}
 			// A version PyPI serves shows its project exists, even when the
 			// project request failed or answered 404. A version 404 says
-			// nothing about the project, so it records nothing (ADR-0042).
+			// nothing about the project, so it records nothing (ADR-0043).
 			if unnamespacedPURL(a.OriginalPURL) && !info.FromOtherHost && pypi.SameProject(name, info.Name) {
 				a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourcePyPI)
 			}

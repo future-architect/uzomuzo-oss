@@ -12,7 +12,7 @@ import (
 
 // TestProcessBatchPURLsPackageAge pins that the package-age marker is
 // evaluated for versionless input and for an analysis deps.dev did not find
-// (ADR-0041).
+// (ADR-0042).
 func TestProcessBatchPURLsPackageAge(t *testing.T) {
 	t.Parallel()
 	const (

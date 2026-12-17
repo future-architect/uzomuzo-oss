@@ -9,7 +9,7 @@ import (
 )
 
 // TestNotFoundFromRedirectedHostIsAnError pins that a 404 only counts as
-// "not found" when the registry host itself answered (ADR-0042).
+// "not found" when the registry host itself answered (ADR-0043).
 func TestNotFoundFromRedirectedHostIsAnError(t *testing.T) {
 	t.Parallel()
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +66,7 @@ func TestPackumentName(t *testing.T) {
 }
 
 // TestFromOtherHostOn200 pins that a 200 delivered by a host the request was
-// redirected to is flagged, and a same-host 200 is not (ADR-0042).
+// redirected to is flagged, and a same-host 200 is not (ADR-0043).
 func TestFromOtherHostOn200(t *testing.T) {
 	t.Parallel()
 	body := `{"name":"demo","time":{},"versions":{}}`

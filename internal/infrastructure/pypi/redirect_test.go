@@ -9,7 +9,7 @@ import (
 )
 
 // TestGetProjectNotFoundFromRedirectedHostIsAnError pins that a 404 only
-// counts as "not found" when the PyPI host itself answered (ADR-0042).
+// counts as "not found" when the PyPI host itself answered (ADR-0043).
 func TestGetProjectNotFoundFromRedirectedHostIsAnError(t *testing.T) {
 	t.Parallel()
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -31,7 +31,7 @@ func TestGetProjectNotFoundFromRedirectedHostIsAnError(t *testing.T) {
 
 // TestFromOtherHostOn200 pins that a 200 delivered by a host the request was
 // redirected to is flagged, a same-host 200 is not, and a cache hit keeps the
-// flag (ADR-0042).
+// flag (ADR-0043).
 func TestFromOtherHostOn200(t *testing.T) {
 	t.Parallel()
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -12,7 +12,7 @@ import (
 
 // TestExistenceOnErrorEntryJSONOnly pins that an error entry (deps.dev did not
 // find the package) still carries existence in JSON, and that table and CSV
-// output ignore it (ADR-0042).
+// output ignore it (ADR-0043).
 func TestExistenceOnErrorEntryJSONOnly(t *testing.T) {
 	entry := audit.AuditEntry{PURL: "pkg:pypi/reqeusts", Verdict: audit.VerdictReview, ErrorMsg: "package not found in deps.dev: pkg:pypi/reqeusts",
 		Analysis: &analysis.Analysis{Existence: &analysis.Existence{Status: analysis.ExistenceNotFound, Source: analysis.ExistenceSourcePyPI}}}

@@ -80,7 +80,7 @@ func TestEnrichReleaseHistory(t *testing.T) {
 	if paths["/@scope%2Fpkg"] != 1 {
 		t.Errorf("scoped package not fetched under its full name: %v", paths)
 	}
-	// The versionless PURL is fetched for its package history (ADR-0041); the
+	// The versionless PURL is fetched for its package history (ADR-0042); the
 	// missing one is asked and not found.
 	if paths["/unversioned"] != 1 || len(paths) != 4 {
 		t.Errorf("unexpected requests: %v", paths)
@@ -88,7 +88,7 @@ func TestEnrichReleaseHistory(t *testing.T) {
 }
 
 // TestEnrichReleaseHistory_Versionless pins that versionless npm PURLs are
-// always fetched and get a package history (ADR-0041), while ReleaseHistory is
+// always fetched and get a package history (ADR-0042), while ReleaseHistory is
 // set for them only when the batch requests it.
 func TestEnrichReleaseHistory_Versionless(t *testing.T) {
 	t.Parallel()
@@ -227,7 +227,7 @@ func TestAnalyzeFromPURLs_PopulatesReleaseHistory(t *testing.T) {
 		t.Fatalf("expected an analysis without release history for %s", versionless)
 	}
 	// The versionless input still gets its package age through the production
-	// path (ADR-0041): first publish 2020-01-01, one installable version.
+	// path (ADR-0042): first publish 2020-01-01, one installable version.
 	wantHistory := domain.PackageHistory{Registry: domain.RegistryNpm, FirstPublished: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), VersionCount: 1}
 	for _, k := range []string{p, versionless} {
 		if ph := analyses[k].PackageHistory; ph == nil || *ph != wantHistory {

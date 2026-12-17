@@ -11,7 +11,7 @@ import (
 
 // TestProcessBatchPURLsKeepsExistence pins that the assessment pipeline keeps
 // the registry existence fact on a deps.dev miss, both when the error stays
-// and when a registry EOL result clears it (ADR-0042).
+// and when a registry EOL result clears it (ADR-0043).
 func TestProcessBatchPURLsKeepsExistence(t *testing.T) {
 	t.Parallel()
 	const (

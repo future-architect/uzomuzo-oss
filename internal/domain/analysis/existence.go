@@ -25,7 +25,7 @@ const (
 // Existence records whether a public registry has the package, whatever
 // version was asked for. It is recorded apart from Analysis.Error and does not
 // change the verdict. A nil pointer means no lookup was attempted (an
-// ecosystem other than npm or PyPI, or an unwired client). See ADR-0042.
+// ecosystem other than npm or PyPI, or an unwired client). See ADR-0043.
 type Existence struct {
 	// Status is ExistenceFound, ExistenceNotFound or ExistenceUnknown.
 	Status ExistenceStatus

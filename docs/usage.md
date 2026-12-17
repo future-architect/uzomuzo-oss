@@ -654,7 +654,7 @@ Every package is new for its first 45 days, legitimate or not, so treat
 `new_package: true` as a reason to check who published the package, not as a
 finding. This field does not change a label, verdict, exit code, or `--fail-on`
 decision, and table, CSV and detailed output are unchanged. See
-[ADR-0041](adr/0041-package-age-marker.md).
+[ADR-0042](adr/0042-package-age-marker.md).
 
 ## Registry existence
 
@@ -678,7 +678,7 @@ found in deps.dev", so a made-up name such as `pkg:pypi/reqeusts` can be told
 apart from a real package deps.dev has not indexed yet. A private registry may
 still serve a name the public registry does not have, so `existence` does not
 change a verdict, exit code, or `--fail-on` decision, and table, CSV and
-detailed output are unchanged. See [ADR-0042](adr/0042-registry-existence-fact.md).
+detailed output are unchanged. See [ADR-0043](adr/0043-registry-existence-fact.md).
 
 ## Verdict Mapping
 

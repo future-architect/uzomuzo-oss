@@ -1,4 +1,4 @@
-# ADR-0041: Record how long ago a package was first published
+# ADR-0042: Record how long ago a package was first published
 
 Date: 2026-12-17
 Status: Accepted

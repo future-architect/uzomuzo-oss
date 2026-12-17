@@ -47,7 +47,7 @@ func TestEvaluator_PyPI_InactiveClassifier(t *testing.T) {
 	if want := time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC); !analysis.PyPIPublishedAt.Equal(want) {
 		t.Fatalf("project response publish time = %v, want %v", analysis.PyPIPublishedAt, want)
 	}
-	// The same response gives the package history (ADR-0041).
+	// The same response gives the package history (ADR-0042).
 	wantHistory := domain.PackageHistory{Registry: domain.RegistryPyPI, FirstPublished: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC), VersionCount: 1}
 	if h := analysis.PackageHistory; h == nil || *h != wantHistory {
 		t.Fatalf("PackageHistory = %+v, want %+v", h, wantHistory)
@@ -132,7 +132,7 @@ func TestEvaluator_PyPI_NamespacedPURLHasNoPackageHistory(t *testing.T) {
 }
 
 // TestEvaluator_PyPI_Existence pins that the classifier's project request
-// records the registry answer too (ADR-0042): 200 found, 404 not_found.
+// records the registry answer too (ADR-0043): 200 found, 404 not_found.
 func TestEvaluator_PyPI_Existence(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

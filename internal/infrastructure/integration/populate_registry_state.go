@@ -27,7 +27,7 @@ import (
 // Unlike enrichPyPISummary this does not require a populated Repository: the
 // fact is asserted by the registry and is independent of the source repository.
 // For the same reason the PyPI response also gives Analysis.PackageHistory for
-// the package-age marker (ADR-0041) and Analysis.Existence (ADR-0042), with no
+// the package-age marker (ADR-0042) and Analysis.Existence (ADR-0043), with no
 // extra request.
 //
 // DDD Layer: Infrastructure (best-effort parallel enrichment).

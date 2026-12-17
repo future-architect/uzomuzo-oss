@@ -16,7 +16,7 @@ import (
 )
 
 // TestEnrichReleaseHistory_Existence pins how an npm packument response maps
-// to Analysis.Existence: only a 404 is not_found (ADR-0042).
+// to Analysis.Existence: only a 404 is not_found (ADR-0043).
 func TestEnrichReleaseHistory_Existence(t *testing.T) {
 	t.Parallel()
 	const packument = `{"name":"demo","time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{}}}`
@@ -57,7 +57,7 @@ func TestEnrichReleaseHistory_Existence(t *testing.T) {
 }
 
 // TestEnrichReleaseHistory_ExistenceCancelled pins that a scan cancelled
-// before any request records no existence: nothing was asked (ADR-0042).
+// before any request records no existence: nothing was asked (ADR-0043).
 func TestEnrichReleaseHistory_ExistenceCancelled(t *testing.T) {
 	t.Parallel()
 	nc := npmjs.NewClient()
@@ -132,7 +132,7 @@ func redirectingServer(t *testing.T, target string) *httptest.Server {
 }
 
 // TestExistence_RedirectedNotFound pins that a 404 from a host the registry
-// redirected to is unknown, not not_found, for npm and PyPI (ADR-0042).
+// redirected to is unknown, not not_found, for npm and PyPI (ADR-0043).
 func TestExistence_RedirectedNotFound(t *testing.T) {
 	t.Parallel()
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -244,7 +244,7 @@ func TestEnrichRegistryState_Existence(t *testing.T) {
 // TestAnalyzeFromPURLs_ExistenceOnDepsDevMiss drives the production path: a
 // name deps.dev does not know and npm answers 404 for keeps its error and
 // gets not_found, while a PyPI name is found and other ecosystems get no
-// existence (ADR-0042).
+// existence (ADR-0043).
 func TestAnalyzeFromPURLs_ExistenceOnDepsDevMiss(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -285,7 +285,7 @@ func TestAnalyzeFromPURLs_ExistenceOnDepsDevMiss(t *testing.T) {
 
 // TestEnrichPyPI_ExistenceCancelledAndOtherName pins that the PyPI lookups
 // record nothing for a cancelled context and unknown for a response that
-// names another project (ADR-0042).
+// names another project (ADR-0043).
 func TestEnrichPyPI_ExistenceCancelledAndOtherName(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -336,7 +336,7 @@ func TestEnrichPyPI_ExistenceCancelledAndOtherName(t *testing.T) {
 
 // TestExistence_RedirectedOKIsUnknown pins that a 200 delivered by another host
 // is unknown, not found, for the npm packument and the PyPI summary and
-// registry-state lookups, and that it cannot override a not_found (ADR-0042).
+// registry-state lookups, and that it cannot override a not_found (ADR-0043).
 func TestExistence_RedirectedOKIsUnknown(t *testing.T) {
 	t.Parallel()
 	npmBody := `{"name":"demo","time":{"1.0.0":"2020-01-01T00:00:00Z"},"versions":{"1.0.0":{}}}`

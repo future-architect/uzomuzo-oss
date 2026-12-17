@@ -671,7 +671,7 @@ func decodePerson(raw json.RawMessage) Person {
 
 // redirectedHost reports the host of the final request when a redirect took
 // the request away from the host it was sent to. A 404 from another host does
-// not show that this registry lacks the package (ADR-0042).
+// not show that this registry lacks the package (ADR-0043).
 func redirectedHost(req *http.Request, resp *http.Response) (string, bool) {
 	if resp == nil || resp.Request == nil || resp.Request.URL == nil || req == nil || req.URL == nil {
 		return "", false

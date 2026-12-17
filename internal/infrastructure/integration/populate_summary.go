@@ -14,7 +14,7 @@ import (
 // enrichPyPISummary overrides Repository.Summary with a non-empty PyPI info.summary
 // for analyses whose ecosystem is pypi, and records the requested version's earliest
 // upload time (Analysis.ObservePyPIPublishedAt, ADR-0031) and the registry
-// existence (Analysis.ObserveExistence, ADR-0042) from the same response.
+// existence (Analysis.ObserveExistence, ADR-0043) from the same response.
 // No-op when the PyPI client is unwired or no PyPI analyses are present. Best-effort:
 // per-package fetch failures are logged at debug level and leave the existing
 // Summary untouched.
@@ -46,7 +46,7 @@ func (s *IntegrationService) enrichPyPISummary(ctx context.Context, analyses map
 	// avoids redundant cache writes.
 	jobs := make(map[string][]*domain.Analysis)
 	// observeExistence marks analyses whose response describes their PyPI
-	// project: a namespaced pypi PURL names none (ADR-0042). Read-only once
+	// project: a namespaced pypi PURL names none (ADR-0043). Read-only once
 	// the goroutines start.
 	observeExistence := make(map[*domain.Analysis]bool)
 	for _, a := range analyses {

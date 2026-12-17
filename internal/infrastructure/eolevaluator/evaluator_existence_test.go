@@ -14,7 +14,7 @@ import (
 )
 
 // TestEvaluator_NpmDeprecationRecordsExistence pins that the deprecation
-// check's packument request records existence (ADR-0042), including the
+// check's packument request records existence (ADR-0043), including the
 // conflicting sequence where an earlier lookup saw a 404.
 func TestEvaluator_NpmDeprecationRecordsExistence(t *testing.T) {
 	const p = "pkg:npm/demo@1.0.0"
@@ -50,7 +50,7 @@ func TestEvaluator_NpmDeprecationRecordsExistence(t *testing.T) {
 
 // TestEvaluator_PyPIVersionLevelExistence pins both directions: a version
 // PyPI serves promotes a project-level 404 to found, and a version-level 404
-// never records not_found (ADR-0042).
+// never records not_found (ADR-0043).
 func TestEvaluator_PyPIVersionLevelExistence(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -101,7 +101,7 @@ func TestEvaluator_PyPIVersionLevelExistence(t *testing.T) {
 }
 
 // TestEvaluator_ExistenceCancelledContext pins that a context cancelled before
-// any request records nothing: no lookup was sent (ADR-0042).
+// any request records nothing: no lookup was sent (ADR-0043).
 func TestEvaluator_ExistenceCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -187,7 +187,7 @@ func redirectedRegistry(t *testing.T, body string) *httptest.Server {
 
 // TestEvaluator_RedirectedOKIsUnknown pins that a 200 delivered by another host
 // is unknown existence, never found, and cannot override a genuine not_found
-// (ADR-0042). A same-host 200 still yields found.
+// (ADR-0043). A same-host 200 still yields found.
 func TestEvaluator_RedirectedOKIsUnknown(t *testing.T) {
 	const npmBody = `{"name":"demo","time":{},"versions":{"1.0.0":{}}}`
 	const pypiBody = `{"info":{"name":"demo","version":"1.0.0","classifiers":[]},"urls":[],"releases":{}}`
