@@ -25,7 +25,7 @@ import (
 // Unlike enrichPyPISummary this does not require a populated Repository: the
 // fact is asserted by the registry and is independent of the source repository.
 // For the same reason the PyPI response also gives Analysis.PackageHistory for
-// the package-age marker (ADR-0041), with no extra request.
+// the package-age marker (ADR-0042), with no extra request.
 //
 // DDD Layer: Infrastructure (best-effort parallel enrichment).
 func (s *IntegrationService) enrichRegistryState(ctx context.Context, analyses map[string]*domain.Analysis) {

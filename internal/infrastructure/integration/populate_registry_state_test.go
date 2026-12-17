@@ -171,7 +171,7 @@ func TestEnrichRegistryState_NoRepositoryRequired(t *testing.T) {
 
 // TestEnrichRegistryState_PyPIPackageHistory pins that the PyPI response gives
 // the package history for versioned and versionless input, without a
-// Repository (ADR-0041): the earliest upload across releases, and one version
+// Repository (ADR-0042): the earliest upload across releases, and one version
 // per release that has a file.
 func TestEnrichRegistryState_PyPIPackageHistory(t *testing.T) {
 	t.Parallel()

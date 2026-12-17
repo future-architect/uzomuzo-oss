@@ -646,15 +646,31 @@ versions included) or the earliest file upload of any release (PyPI, which can
 be later than the true first publish when files were deleted). `days` counts
 whole days to the scan time. `version_count` is the number of installable npm
 versions or PyPI releases with at least one file. `source_repo` is the same
-repository as `repo_url`, or an empty string. `new_package` is true for the
-first 45 days after `first_published`. The field is absent when the registry
-lookup fails, the package is not found, or the time is in the future.
+repository as `repo_url`, or an empty string. `new_package` is true when
+`first_published` is no more than 45 × 24 hours before the scan time, so a
+package 45 days and a few hours old shows `days: 45` with `new_package: false`.
+
+The field is absent, and a consumer cannot tell a new package from an old one,
+when any of these holds:
+
+- the registry request failed (rate limiting, a server error, a timeout, a
+  response that is not valid JSON, or a response over the size limit);
+- the registry answered 404 (the package is not found);
+- no publish time in the response could be read;
+- the package has no versions (npm) or no release with a file (PyPI);
+- the earliest publish time is later than the scan time;
+- the input is a PyPI PURL with a namespace, which names no PyPI project;
+- the input is a GitHub URL rather than a package PURL.
+
+A tool that acts on `new_package` should treat a missing `package_age` as
+"not checked", not as "old". npm input without a version costs one extra
+registry request per package name to read the publish times.
 
 Every package is new for its first 45 days, legitimate or not, so treat
 `new_package: true` as a reason to check who published the package, not as a
 finding. This field does not change a label, verdict, exit code, or `--fail-on`
 decision, and table, CSV and detailed output are unchanged. See
-[ADR-0041](adr/0041-package-age-marker.md).
+[ADR-0042](adr/0042-package-age-marker.md).
 
 ## Verdict Mapping
 

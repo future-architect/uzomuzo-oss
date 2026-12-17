@@ -18,7 +18,7 @@ import (
 // burst after a long silence (ADR-0026). It also carries the current maintainers
 // and the first appearance of each address for --maintainer-domain (ADR-0030).
 // The same packument gives Analysis.PackageHistory for the package-age marker
-// (ADR-0041), so npm PURLs without a selected version are always fetched.
+// (ADR-0042), so npm PURLs without a selected version are always fetched.
 // No-op when the npm client is unwired.
 //
 // Best-effort: a fetch failure leaves ReleaseHistory and PackageHistory nil,

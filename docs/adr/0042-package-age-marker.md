@@ -1,4 +1,4 @@
-# ADR-0041: Record how long ago a package was first published
+# ADR-0042: Record how long ago a package was first published
 
 Date: 2026-12-17
 Status: Accepted
@@ -21,9 +21,9 @@ For npm and PyPI input, with or without a version, a scan records a `package_age
 - `days` is the whole days from `first_published` to the scan clock shared with ADR-0028 and ADR-0031.
 - `version_count` is the number of installable npm versions, or the number of PyPI releases with at least one file.
 - `source_repo` is the repository uzomuzo resolved for the package (the same value as `repo_url`); empty when none.
-- `new_package` is true when the first publish is no more than 45 days before the scan clock. The window is a constant, not a setting.
+- `new_package` is true when the first publish is no more than 45 × 24 hours before the scan clock, compared before `days` is truncated. The window is a constant, not a setting.
 
-The data comes from responses the scan already fetches: the npm packument used by ADR-0026, which is now also fetched for npm input without a version, and the PyPI project response used for the registry withdrawal fact of [ADR-0022](0022-all-releases-yanked-is-not-eol.md) and for the inactive-classifier check; when both record a history, the earlier first publish time is kept. No other request is added. When the registry lookup fails or the package is not found, or the first publish time is in the future, `package_age` is absent. It is also evaluated when deps.dev does not know the package, since the registry, not deps.dev, supplies the publish times.
+The data comes from responses the scan already fetches: the npm packument used by ADR-0026, which is now also fetched for npm input without a version, and the PyPI project response used for the registry withdrawal fact of [ADR-0022](0022-all-releases-yanked-is-not-eol.md) and for the inactive-classifier check; when both record a history, the earlier first publish time is kept. No other request is added. `package_age` is absent when the registry request fails (rate limiting, a server error, a timeout, invalid JSON, or a response over the size limit), when the registry answers 404, when no publish time can be read, when the package has no versions (npm) or no release with a file (PyPI), when the first publish time is later than the scan clock, for a namespaced PyPI PURL, and for GitHub URL input. A consumer must therefore read an absent `package_age` as "not checked", not as "not new". It is also evaluated when deps.dev does not know the package, since the registry, not deps.dev, supplies the publish times.
 
 The marker uses age alone. On 2026-12-17 we compared 36 npm packages recently added to OSV malicious-package records and still published with 14 legitimate npm packages first published in the previous 45 days:
 

@@ -3,12 +3,12 @@ package analysis
 import "time"
 
 // NewPackageWindow is how long after its first publish a package is marked as
-// new. See ADR-0041.
+// new. See ADR-0042.
 const NewPackageWindow = 45 * 24 * time.Hour
 
 // PackageHistory is a registry's package-level publish record, independent of
 // the analysed version. Build it with NpmPackageHistory or PyPIPackageHistory
-// and record it with Analysis.ObservePackageHistory. See ADR-0041.
+// and record it with Analysis.ObservePackageHistory. See ADR-0042.
 type PackageHistory struct {
 	// Registry names the source: RegistryNpm or RegistryPyPI.
 	Registry string
@@ -20,7 +20,7 @@ type PackageHistory struct {
 
 // PackageAge records how long ago a package was first published, whatever
 // version was analysed. A nil pointer means no package history was observed
-// or its first publish time is in the future. See ADR-0041.
+// or its first publish time is in the future. See ADR-0042.
 type PackageAge struct {
 	// FirstPublished is PackageHistory.FirstPublished.
 	FirstPublished time.Time

@@ -193,16 +193,16 @@ type ReleaseAgeStatus = domain.ReleaseAgeStatus
 type ReleaseAgeSource = domain.ReleaseAgeSource
 
 // PackageHistory is a registry's package-level publish record (npm and PyPI
-// only; see ADR-0041). Nil means the lookup did not run, failed, or found no
+// only; see ADR-0042). Nil means the lookup did not run, failed, or found no
 // package.
 type PackageHistory = domain.PackageHistory
 
 // PackageAge records when a package was first published and whether it is
-// still within NewPackageWindow (see ADR-0041).
+// still within NewPackageWindow (see ADR-0042).
 type PackageAge = domain.PackageAge
 
 // NewPackageWindow is how long after its first publish a package is marked as
-// new (see ADR-0041).
+// new (see ADR-0042).
 const NewPackageWindow = domain.NewPackageWindow
 
 // DependentsObservation records a measured dependents count and its scope (ADR-0033).
