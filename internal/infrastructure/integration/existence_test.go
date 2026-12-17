@@ -282,3 +282,54 @@ func TestAnalyzeFromPURLs_ExistenceOnDepsDevMiss(t *testing.T) {
 		t.Errorf("%s: Existence = %+v, want nil", maven, a.Existence)
 	}
 }
+
+// TestEnrichPyPI_ExistenceCancelledAndOtherName pins that the PyPI lookups
+// record nothing for a cancelled context and unknown for a response that
+// names another project (ADR-0042).
+func TestEnrichPyPI_ExistenceCancelledAndOtherName(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"info":{"name":"urllib3","yanked":false},"releases":{}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	t.Run("registry state other name", func(t *testing.T) {
+		t.Parallel()
+		s := newRegistryStateService(t, srv.URL)
+		p := analysisFor("pkg:pypi/requests", "pypi")
+		s.enrichRegistryState(context.Background(), map[string]*domain.Analysis{"p": p})
+		want := domain.Existence{Status: domain.ExistenceUnknown, Source: domain.ExistenceSourcePyPI}
+		if p.Existence == nil || *p.Existence != want {
+			t.Errorf("Existence = %+v, want %+v", p.Existence, want)
+		}
+	})
+	t.Run("summary other name", func(t *testing.T) {
+		t.Parallel()
+		pc := pypi.NewClient()
+		pc.SetBaseURL(srv.URL)
+		pc.SetCacheTTL(0)
+		s := &IntegrationService{pypiClient: pc}
+		a := analysisFor("pkg:pypi/requests", "pypi")
+		a.Repository = &domain.Repository{}
+		s.enrichPyPISummary(context.Background(), map[string]*domain.Analysis{"a": a})
+		want := domain.Existence{Status: domain.ExistenceUnknown, Source: domain.ExistenceSourcePyPI}
+		if a.Existence == nil || *a.Existence != want {
+			t.Errorf("Existence = %+v, want %+v", a.Existence, want)
+		}
+	})
+	t.Run("summary cancelled", func(t *testing.T) {
+		t.Parallel()
+		pc := pypi.NewClient()
+		pc.SetBaseURL(srv.URL)
+		pc.SetCacheTTL(0)
+		s := &IntegrationService{pypiClient: pc}
+		a := analysisFor("pkg:pypi/requests", "pypi")
+		a.Repository = &domain.Repository{}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		s.enrichPyPISummary(ctx, map[string]*domain.Analysis{"a": a})
+		if a.Existence != nil {
+			t.Errorf("Existence = %+v, want nil", a.Existence)
+		}
+	})
+}

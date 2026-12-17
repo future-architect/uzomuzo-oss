@@ -8,6 +8,7 @@ import (
 
 	"github.com/future-architect/uzomuzo-oss/internal/common/purl"
 	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
+	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/pypi"
 )
 
 // enrichPyPISummary overrides Repository.Summary with a non-empty PyPI info.summary
@@ -75,6 +76,10 @@ func (s *IntegrationService) enrichPyPISummary(ctx context.Context, analyses map
 		wg.Add(1)
 		go func(name string, targets []*domain.Analysis) {
 			defer wg.Done()
+			// A cancelled context sends no request, so nothing is recorded.
+			if ctx.Err() != nil {
+				return
+			}
 			info, found, err := s.pypiClient.GetProject(ctx, name)
 			existence := domain.ExistenceFound
 			switch {
@@ -82,6 +87,8 @@ func (s *IntegrationService) enrichPyPISummary(ctx context.Context, analyses map
 				existence = domain.ExistenceUnknown
 			case !found || info == nil:
 				existence = domain.ExistenceNotFound
+			case !pypi.SameProject(name, info.Name):
+				existence = domain.ExistenceUnknown
 			}
 			for _, a := range targets {
 				if observeExistence[a] {

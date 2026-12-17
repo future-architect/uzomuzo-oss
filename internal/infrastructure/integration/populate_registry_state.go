@@ -8,6 +8,7 @@ import (
 
 	"github.com/future-architect/uzomuzo-oss/internal/common/purl"
 	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
+	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/pypi"
 )
 
 // enrichRegistryState populates Analysis.RegistryState for pypi and cargo
@@ -96,8 +97,12 @@ func (s *IntegrationService) fetchPyPIRegistryState(ctx context.Context, name st
 	if !found || info == nil {
 		return &registryFacts{existence: domain.ExistenceNotFound}, true, nil
 	}
+	existence := domain.ExistenceFound
+	if !pypi.SameProject(name, info.Name) {
+		existence = domain.ExistenceUnknown
+	}
 	return &registryFacts{
-		existence: domain.ExistenceFound,
+		existence: existence,
 		state: &domain.RegistryState{
 			AllReleasesYanked: info.Yanked,
 			Registry:          domain.RegistryPyPI,

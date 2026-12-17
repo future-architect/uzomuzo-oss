@@ -99,3 +99,72 @@ func TestEvaluator_PyPIVersionLevelExistence(t *testing.T) {
 		})
 	}
 }
+
+// TestEvaluator_ExistenceCancelledContext pins that a context cancelled before
+// any request records nothing: no lookup was sent (ADR-0042).
+func TestEvaluator_ExistenceCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	t.Run("npm", func(t *testing.T) {
+		const p = "pkg:npm/demo@1.0.0"
+		ev := NewEvaluator(nil)
+		ev.SetMaxWorkers(1)
+		ev.SetNpmClient(&fakeNpmClient{err: errors.New("context canceled")})
+		a := &domain.Analysis{OriginalPURL: p, EffectivePURL: p, Package: &domain.Package{PURL: p, Ecosystem: "npm", Version: "1.0.0"}}
+		_, _ = ev.EvaluateBatch(ctx, map[string]*domain.Analysis{"k": a})
+		if a.Existence != nil {
+			t.Fatalf("Existence = %+v, want nil", a.Existence)
+		}
+	})
+	t.Run("pypi", func(t *testing.T) {
+		const p = "pkg:pypi/requests@2.31.0"
+		pc := pypi.NewClient()
+		pc.SetBaseURL("http://127.0.0.1:1")
+		ev := NewEvaluator(nil)
+		ev.SetMaxWorkers(1)
+		ev.SetPyPIClient(pc)
+		a := &domain.Analysis{OriginalPURL: p, Package: &domain.Package{PURL: p, Ecosystem: "pypi"}}
+		_, _ = ev.EvaluateBatch(ctx, map[string]*domain.Analysis{"k": a})
+		if a.Existence != nil {
+			t.Fatalf("Existence = %+v, want nil", a.Existence)
+		}
+	})
+}
+
+// TestEvaluator_PyPIOtherProjectName pins that a 200 naming another project is
+// unknown, never found, and cannot override an earlier not_found.
+func TestEvaluator_PyPIOtherProjectName(t *testing.T) {
+	const p = "pkg:pypi/requests@2.31.0"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Count(strings.Trim(r.URL.Path, "/"), "/") == 2 {
+			_, _ = w.Write([]byte(`{"info":{"name":"urllib3","classifiers":[]},"releases":{}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"info":{"name":"urllib3","version":"2.31.0","yanked":false},"urls":[]}`))
+	}))
+	defer srv.Close()
+	for _, tc := range []struct {
+		name  string
+		prior *domain.Existence
+		want  domain.ExistenceStatus
+	}{
+		{"no prior", nil, domain.ExistenceUnknown},
+		{"prior not_found kept", &domain.Existence{Status: domain.ExistenceNotFound, Source: domain.ExistenceSourcePyPI}, domain.ExistenceNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := pypi.NewClient()
+			pc.SetBaseURL(srv.URL)
+			pc.SetCacheTTL(0)
+			ev := NewEvaluator(nil)
+			ev.SetMaxWorkers(1)
+			ev.SetPyPIClient(pc)
+			a := &domain.Analysis{OriginalPURL: p, Package: &domain.Package{PURL: p, Ecosystem: "pypi"}, Existence: tc.prior}
+			if _, err := ev.EvaluateBatch(context.Background(), map[string]*domain.Analysis{"k": a}); err != nil {
+				t.Fatal(err)
+			}
+			if a.Existence == nil || a.Existence.Status != tc.want {
+				t.Fatalf("Existence = %+v, want %s", a.Existence, tc.want)
+			}
+		})
+	}
+}

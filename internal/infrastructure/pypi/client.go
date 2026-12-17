@@ -20,6 +20,7 @@ import (
 
 	"github.com/future-architect/uzomuzo-oss/internal/common"
 	"github.com/future-architect/uzomuzo-oss/internal/common/ttlcache"
+	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/httpclient"
 )
 
@@ -90,6 +91,14 @@ func (c *Client) resolvedBaseURL() string {
 		return c.baseURL
 	}
 	return "https://pypi.org"
+}
+
+// SameProject reports whether a response's project name is the project that
+// was requested. Names compare under PEP 503 normalization (case-insensitive;
+// runs of "-", "_" and "." are equal); an empty returned name never matches.
+func SameProject(requested, returned string) bool {
+	returned = strings.TrimSpace(returned)
+	return returned != "" && domain.NormalizePyPIName(strings.TrimSpace(requested)) == domain.NormalizePyPIName(returned)
 }
 
 // ProjectInfo is the minimal subset of PyPI project metadata we need.

@@ -253,6 +253,10 @@ func (e *Evaluator) checkNpmDeprecation(ctx context.Context, a *domain.Analysis,
 	if isNilInterface(e.npm) {
 		return false
 	}
+	// A cancelled context sends no request, so there is nothing to record.
+	if ctx.Err() != nil {
+		return false
+	}
 	info, found, err := e.npm.GetDeprecation(ctx, ns, name, ver)
 	observeNpmExistence(a, links.JoinNpmName(strings.TrimSpace(ns), strings.TrimSpace(name)), info, found, err)
 	if err != nil || !found || info == nil {
@@ -376,6 +380,10 @@ func (e *Evaluator) applyPyPIClassifier(ctx context.Context, a *domain.Analysis,
 		return false
 	}
 	name := strings.ToLower(parsed.Name())
+	// A cancelled context sends no request, so nothing is recorded or fetched.
+	if ctx.Err() != nil {
+		return false
+	}
 	info, found, err := e.pypi.GetProject(ctx, name)
 	// A namespaced pypi PURL names no PyPI project, and an empty name sends no
 	// request, so registry-state enrichment skips both; skip them here too.
@@ -396,7 +404,12 @@ func (e *Evaluator) applyPyPIClassifier(ctx context.Context, a *domain.Analysis,
 	}
 	a.ObservePyPIPublishedAt(info.ReleasePublishedAt[a.Package.Version])
 	if observe {
-		a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourcePyPI)
+		// A response for another project does not show that this one exists.
+		if pypi.SameProject(name, info.Name) {
+			a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourcePyPI)
+		} else {
+			a.ObserveExistence(domain.ExistenceUnknown, domain.ExistenceSourcePyPI)
+		}
 		a.ObservePackageHistory(domain.PyPIPackageHistory(info.ReleasePublishedAt))
 	}
 	if hasPyPIInactiveClassifier(info.Classifiers) { // explicit EOL
@@ -502,7 +515,7 @@ func (e *Evaluator) applyPyPIYanked(ctx context.Context, a *domain.Analysis, sta
 			// A version PyPI serves shows its project exists, even when the
 			// project request failed or answered 404. A version 404 says
 			// nothing about the project, so it records nothing (ADR-0042).
-			if unnamespacedPURL(a.OriginalPURL) {
+			if unnamespacedPURL(a.OriginalPURL) && pypi.SameProject(name, info.Name) {
 				a.ObserveExistence(domain.ExistenceFound, domain.ExistenceSourcePyPI)
 			}
 			a.ObservePyPIPublishedAt(info.PublishedAt)
