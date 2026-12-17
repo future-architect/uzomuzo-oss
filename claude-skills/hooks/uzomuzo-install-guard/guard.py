@@ -205,7 +205,7 @@ def tokenize(command: str) -> list[tuple[str, list[str]]] | None:
     """
     text = strip_comments(command.replace("\\\r\n", "").replace("\\\n", ""))
     try:
-        lexer = shlex.shlex(_protect_quoted(text), posix=True, punctuation_chars=_PUNCT)
+        lexer = shlex.shlex(_mark_fd_numbers(_protect_quoted(text)), posix=True, punctuation_chars=_PUNCT)
         lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
         lexer.commenters = ""
@@ -226,6 +226,8 @@ def tokenize(command: str) -> list[tuple[str, list[str]]] | None:
             skip_next = False
             continue
         if tok and set(tok) <= set("\n"):
+            if not segments[-1][1] and segments[-1][0] in ("|", "&&", "||", "|&"):
+                continue  # a newline after a connector continues the same command list
             segments.append((";", []))
             continue
         if tok == "(":
@@ -244,13 +246,14 @@ def tokenize(command: str) -> list[tuple[str, list[str]]] | None:
         if tok and set(tok) <= set("<>&|;()\n"):
             # A redirection operator: drop it, its target, and an fd number written right before it.
             words = segments[-1][1]
-            if words and words[-1].isdigit() and re.search(r"(?:^|\s)" + re.escape(words[-1]) + r"[<>]", text):
+            if words and words[-1].startswith(_FD_MARK):
                 words.pop()
             skip_next = True
             continue
         segments[-1][1].append(tok.translate(_UNPROTECT))
     # Parenthesis markers and a trailing `&` carry meaning without words.
-    return [(sep, words) for sep, words in segments if words or sep in ("(", ")", "&")]
+    return [(sep, [w.replace(_FD_MARK, "") for w in words]) for sep, words in segments
+            if words or sep in ("(", ")", "&")]
 
 
 _PUNCT = ";&|<>()\n"
@@ -259,6 +262,17 @@ _PUNCT = ";&|<>()\n"
 # characters before lexing and swapped back inside words.
 _PROTECT = {c: chr(0xE000 + i) for i, c in enumerate(_PUNCT)}
 _UNPROTECT = str.maketrans({v: k for k, v in _PROTECT.items()})
+
+
+# A number written directly before `<` or `>` is a file descriptor (`2>file`). It is
+# tagged while the text still has its positions, so a later word that happens to
+# spell the same number is not mistaken for it.
+_FD_MARK = "\uE0FF"
+_FD_NUMBER = re.compile(r"(?<![^\s;&|()])(\d+)(?=[<>])")
+
+
+def _mark_fd_numbers(protected: str) -> str:
+    return _FD_NUMBER.sub(lambda m: _FD_MARK + m.group(1), protected)
 
 
 def _protect_quoted(text: str) -> str:
@@ -1075,14 +1089,26 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell, manage
             if os.path.dirname(d) == d:
                 break
             d = os.path.dirname(d)
+    if manager == "npm" and _npm_global(cli, env):
+        projects = [""]  # npm ignores the project .npmrc for a global install
     for project in projects:
-        entries = _read_npmrc(os.path.join(project, ".npmrc"))
+        entries = _read_npmrc(os.path.join(project, ".npmrc")) if project else {}
         if entries is None:
             return "npm configuration unreadable"
         registry = _npm_registry(configs + [entries] + tail, scope)
         if registry and _host(registry) not in PUBLIC_NPM_HOSTS:
             return f"registry override ({_host(registry) or 'unparsable URL'})"
     return ""
+
+
+def _npm_global(cli: dict[str, str], env: dict[str, str]) -> bool:
+    """True when npm installs into the global prefix (-g, --global, --location=global, or their env forms)."""
+    for key in ("g", "global"):
+        if key in cli:
+            return cli[key] == "" or _truthy(cli[key])
+    if cli.get("location", "").lower() == "global":
+        return True
+    return _truthy(_env_get(env, "npm_config_global")) or _env_get(env, "npm_config_location").lower() == "global"
 
 
 def _npm_registry(configs: list[dict[str, str]], scope: str) -> str:
@@ -1214,23 +1240,30 @@ def _pip_override(options: dict[str, list[str]], shell: Shell, prog: str = "") -
     home = _home(shell)
     if not home:
         return "package index configuration unknown (HOME cannot be resolved)"
-    if "--no-index" in options or _truthy(_env_get(env, "PIP_NO_INDEX")):
+    isolated = "--isolated" in options  # ignores environment variables and the user's configuration
+    if "--no-index" in options or (not isolated and _truthy(_env_get(env, "PIP_NO_INDEX"))):
         return "--no-index (packages come from local files)"
     cli_index = options.get("-i", []) + options.get("--index-url", [])
+    env_index = "" if isolated else _env_get(env, "PIP_INDEX_URL").strip()
     urls: list[str] = list(cli_index)
     for opt in ("--extra-index-url", "-f", "--find-links"):
         urls.extend(options.get(opt, []))
-    for key in ("PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS") + (() if cli_index else ("PIP_INDEX_URL",)):
-        urls.extend(_env_get(env, key).split())
+    if not isolated:
+        for key in ("PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS") + (() if cli_index else ("PIP_INDEX_URL",)):
+            urls.extend(_env_get(env, key).split())
     config_file = _resolve(_env_get(env, "PIP_CONFIG_FILE"), shell, home)
     xdg = _resolve(_env_get(env, "XDG_CONFIG_HOME"), shell, home)
     venv = _resolve(_env_get(env, "VIRTUAL_ENV"), shell, home)
     prog_path = _resolve(prog, shell, home) if "/" in prog else ""
     if None in (config_file, xdg, venv, prog_path):
         return "package index configuration unknown (a config path cannot be expanded)"
-    paths = [config_file] if config_file and config_file != os.devnull else []
-    paths += ["/etc/pip.conf", "/etc/xdg/pip/pip.conf", os.path.join(xdg or os.path.join(home, ".config"), "pip", "pip.conf"),
-              os.path.join(home, ".pip", "pip.conf")]
+    if config_file == os.devnull:
+        return _first_non_public(urls)  # pip reads no configuration file at all
+    paths = [config_file] if config_file else []
+    paths += ["/etc/pip.conf", "/etc/xdg/pip/pip.conf"]
+    if not isolated:
+        paths += [os.path.join(xdg or os.path.join(home, ".config"), "pip", "pip.conf"),
+                  os.path.join(home, ".pip", "pip.conf")]
     if venv:
         paths.append(os.path.join(venv, "pip.conf"))
     if prog_path:
@@ -1239,7 +1272,7 @@ def _pip_override(options: dict[str, list[str]], shell: Shell, prog: str = "") -
         if os.path.exists(os.path.join(root, "pyvenv.cfg")):
             paths.append(os.path.join(root, "pip.conf"))
     for path in paths:
-        found, unreadable = _pip_conf_values(path, skip_index_url=bool(cli_index))
+        found, unreadable = _pip_conf_values(path, skip_index_url=bool(cli_index or env_index))
         if unreadable:
             return "pip configuration unreadable"
         urls.extend(found)
@@ -1269,6 +1302,9 @@ def _uv_override(options: dict[str, list[str]], shell: Shell, uv_pip: bool = Fal
         urls.extend(_uv_index_url(v) for v in options.get(opt, []))
     for key in ("UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_DEFAULT_INDEX", "UV_INDEX", "UV_FIND_LINKS"):
         urls.extend(_uv_index_url(v) for v in _env_get(env, key).split())
+    # A default index from the command line or environment replaces the one in a config file.
+    replaced = any(options.get(o) for o in ("-i", "--index-url", "--default-index")) or any(
+        _env_get(env, k).strip() for k in ("UV_INDEX_URL", "UV_DEFAULT_INDEX"))
     xdg = _resolve(_env_get(env, "XDG_CONFIG_HOME"), shell, home)
     # --directory moves uv before it reads anything; --project names the project inside it.
     base = _resolve((options.get("--directory") or [""])[-1], shell, home)
@@ -1290,7 +1326,7 @@ def _uv_override(options: dict[str, list[str]], shell: Shell, uv_pip: bool = Fal
     for path, section in sources:
         if not path or not os.path.exists(path):
             continue
-        found, unreadable = _uv_toml_urls(path, section)
+        found, unreadable = _uv_toml_urls(path, section, skip_default_index=replaced)
         if unreadable:
             return "uv configuration unreadable"
         urls.extend(found)
@@ -1309,7 +1345,7 @@ def _nearest_dir_with(start: str, names: tuple[str, ...]) -> str:
         d = parent
 
 
-def _uv_toml_urls(path: str, section: tuple[str, ...]) -> tuple[list[str], bool]:
+def _uv_toml_urls(path: str, section: tuple[str, ...], skip_default_index: bool = False) -> tuple[list[str], bool]:
     if tomllib is None:
         return [], True
     try:
@@ -1323,10 +1359,14 @@ def _uv_toml_urls(path: str, section: tuple[str, ...]) -> tuple[list[str], bool]
         return [], False
     urls: list[str] = []
     for key in ("index-url", "extra-index-url", "find-links"):
+        if key == "index-url" and skip_default_index:
+            continue
         value = doc.get(key)
         urls.extend(value if isinstance(value, list) else [value] if isinstance(value, str) else [])
     for entry in doc.get("index", []) if isinstance(doc.get("index"), list) else []:
         if isinstance(entry, dict) and isinstance(entry.get("url"), str):
+            if skip_default_index and entry.get("default") is True:
+                continue
             urls.append(entry["url"])
     if doc.get("no-index"):
         urls.append("no-index")

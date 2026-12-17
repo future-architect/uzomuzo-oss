@@ -1412,5 +1412,120 @@ class RandomInputTest(unittest.TestCase):
         self.assertGreater(self.scans, 1000)  # most iterations reached the scanner
 
 
+class ConnectorAndConfigPrecedenceTest(unittest.TestCase):
+    """Copilot round 6: connectors survive newlines, fd numbers are read in place, config files follow tool precedence."""
+
+    PRIV = "https://private.example/simple"
+    NPM_PRIV = "https://npm.corp.example/"
+    PUB = "https://pypi.org/simple"
+
+    def skipped(self, command, env=None, cwd="/nonexistent", home="/nonexistent"):
+        e = guard.extract(command, env or {}, cwd, home)
+        return [(p.name, bool(p.skip)) for p in e.packages]
+
+    def write(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_newline_after_pipe_keeps_the_export_pipeline_local(self):
+        env = {"npm_config_registry": self.NPM_PRIV}
+        pub = "export npm_config_registry=https://registry.npmjs.org"
+        for command in (f"{pub} |\ncat; npm i internal", f"{pub} | \\\ncat; npm i internal",
+                        f"{pub} |&\n\ncat; npm i internal"):
+            with self.subTest(command=command):
+                self.assertEqual(self.skipped(command, env), [("internal", True)])
+
+    def test_newline_after_and_or_keeps_the_conditional(self):
+        env = {"PIP_INDEX_URL": self.PRIV}
+        for connector in ("&&", "||"):
+            command = f"false {connector}\nexport PIP_INDEX_URL={self.PUB}\npip install internal"
+            with self.subTest(command=command):
+                self.assertEqual(self.skipped(command, env), [("internal", True)])
+        with tempfile.TemporaryDirectory() as d:
+            self.write(os.path.join(d, "proj", "package.json"), "{}")
+            self.write(os.path.join(d, "proj", ".npmrc"), f"registry={self.NPM_PRIV}\n")
+            self.assertEqual(self.skipped("cd proj &&\nnpm i internal", cwd=d, home=d), [("internal", True)])
+
+    def test_fd_number_is_removed_only_where_it_is_a_redirection(self):
+        got, _ = pkgs("echo hi 123>/dev/null; npm install 123 >/dev/null")
+        self.assertEqual(got, [("npm", "123", "none", "")])
+        got, _ = pkgs("npm install 123 2>&1 456")
+        self.assertEqual([p[1] for p in got], ["123", "456"])
+        got, _ = pkgs("npm install 1>/dev/null chalk 7<x")
+        self.assertEqual([p[1] for p in got], ["chalk"])
+
+    def test_global_npm_install_ignores_the_project_npmrc(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(os.path.join(d, "proj", "package.json"), "{}")
+            self.write(os.path.join(d, "proj", ".npmrc"), f"registry={self.NPM_PRIV}\n")
+            proj = os.path.join(d, "proj")
+            self.assertEqual(self.skipped("npm install lodahs", cwd=proj, home=d), [("lodahs", True)])
+            for command, env in (("npm install -g lodahs", {}), ("npm i --global lodahs", {}),
+                                 ("npm i --location=global lodahs", {}), ("npm i -gD lodahs", {}),
+                                 ("npm i lodahs", {"npm_config_global": "true"}),
+                                 ("npm i lodahs", {"npm_config_location": "global"})):
+                with self.subTest(command=command, env=env):
+                    self.assertEqual(self.skipped(command, env, cwd=proj, home=d), [("lodahs", False)])
+            # Other layers still apply to a global install.
+            self.assertEqual(self.skipped(f"npm i -g lodahs --registry {self.NPM_PRIV}", cwd=proj, home=d), [("lodahs", True)])
+            self.assertEqual(self.skipped("npm i -g lodahs", {"npm_config_registry": self.NPM_PRIV}, cwd=proj, home=d), [("lodahs", True)])
+            self.write(os.path.join(d, ".npmrc"), f"registry={self.NPM_PRIV}\n")
+            self.assertEqual(self.skipped("npm i -g lodahs", cwd=proj, home=d), [("lodahs", True)])
+            # A global flag switched off keeps the project file; pnpm is left as before.
+            self.assertEqual(self.skipped("npm i --global=false lodahs", cwd=proj, home=d), [("lodahs", True)])
+            os.remove(os.path.join(d, ".npmrc"))
+            self.assertEqual(self.skipped("npm i --global=false lodahs", cwd=proj, home=d), [("lodahs", True)])
+            self.assertEqual(self.skipped("pnpm add -g lodahs", cwd=proj, home=d), [("lodahs", True)])
+
+    def test_pip_config_file_devnull_disables_every_config_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(os.path.join(d, ".config", "pip", "pip.conf"), f"[global]\nindex-url = {self.PRIV}\n")
+            self.write(os.path.join(d, ".pip", "pip.conf"), f"[global]\nextra-index-url = {self.PRIV}\n")
+            self.assertEqual(self.skipped("pip install x", home=d), [("x", True)])
+            env = {"PIP_CONFIG_FILE": os.devnull}
+            self.assertEqual(self.skipped("pip install x", env, home=d), [("x", False)])
+            env = {"PIP_CONFIG_FILE": os.devnull, "PIP_INDEX_URL": self.PRIV}
+            self.assertEqual(self.skipped("pip install x", env, home=d), [("x", True)])
+            self.assertEqual(self.skipped(f"pip install x -i {self.PRIV}", {"PIP_CONFIG_FILE": os.devnull}, home=d), [("x", True)])
+
+    def test_pip_isolated_ignores_environment_and_user_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(os.path.join(d, ".config", "pip", "pip.conf"), f"[global]\nindex-url = {self.PRIV}\n")
+            env = {"PIP_INDEX_URL": self.PRIV, "PIP_EXTRA_INDEX_URL": self.PRIV}
+            self.assertEqual(self.skipped("pip install x", env, home=d), [("x", True)])
+            self.assertEqual(self.skipped("pip --isolated install x", env, home=d), [("x", False)])
+            self.assertEqual(self.skipped("pip install --isolated x", env, home=d), [("x", False)])
+            self.assertEqual(self.skipped(f"pip install --isolated -i {self.PRIV} x", env, home=d), [("x", True)])
+
+    def test_pip_environment_index_replaces_the_config_file_index(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(os.path.join(d, ".config", "pip", "pip.conf"), f"[global]\nindex-url = {self.PRIV}\n")
+            self.assertEqual(self.skipped("pip install x", home=d), [("x", True)])
+            self.assertEqual(self.skipped("pip install x", {"PIP_INDEX_URL": self.PUB}, home=d), [("x", False)])
+            self.assertEqual(self.skipped(f"pip install -i {self.PUB} x", home=d), [("x", False)])
+            self.write(os.path.join(d, ".config", "pip", "pip.conf"),
+                       f"[global]\nindex-url = {self.PRIV}\nextra-index-url = {self.PRIV}\n")
+            self.assertEqual(self.skipped("pip install x", {"PIP_INDEX_URL": self.PUB}, home=d), [("x", True)])
+
+    @unittest.skipIf(guard.tomllib is None, "uv config needs tomllib (Python 3.11+)")
+    def test_uv_command_line_and_environment_replace_the_config_default_index(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(os.path.join(d, "uv.toml"), f"index-url = '{self.PRIV}'\n")
+            self.assertEqual(self.skipped("uv add x", cwd=d, home=d), [("x", True)])
+            for command, env in ((f"uv add x --index-url {self.PUB}", {}), (f"uv add x --default-index {self.PUB}", {}),
+                                 (f"uv pip install -i {self.PUB} x", {}), ("uv add x", {"UV_INDEX_URL": self.PUB}),
+                                 ("uv add x", {"UV_DEFAULT_INDEX": self.PUB})):
+                with self.subTest(command=command, env=env):
+                    self.assertEqual(self.skipped(command, env, cwd=d, home=d), [("x", False)])
+            self.write(os.path.join(d, "uv.toml"),
+                       f"[[index]]\nurl = '{self.PRIV}'\ndefault = true\n")
+            self.assertEqual(self.skipped("uv add x", cwd=d, home=d), [("x", True)])
+            self.assertEqual(self.skipped("uv add x", {"UV_DEFAULT_INDEX": self.PUB}, cwd=d, home=d), [("x", False)])
+            self.write(os.path.join(d, "uv.toml"),
+                       f"index-url = '{self.PRIV}'\nextra-index-url = ['{self.PRIV}']\n")
+            self.assertEqual(self.skipped("uv add x", {"UV_INDEX_URL": self.PUB}, cwd=d, home=d), [("x", True)])
+
+
 if __name__ == "__main__":
     unittest.main()

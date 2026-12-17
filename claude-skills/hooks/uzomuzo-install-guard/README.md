@@ -121,7 +121,8 @@ or `cd` that may not have run (after `||`, or after `&&` when the chain then
 continues with `;`, `|` or `||`) makes the registry unknown for the commands
 after it, and so does `npm config`, `pnpm config`, `yarn config` or
 `pip config`. A `cd` may fail, so it stays pending until `&&` shows it
-succeeded: a later command after `;`, a newline, `||` or `&` gets an unknown
+succeeded (a newline right after `&&`, `||` or `|` continues the list, as in
+the shell): a later command after `;`, a newline, `||` or `&` gets an unknown
 directory (except `cd .`, which cannot fail). Commands in a pipeline
 (`cd x | cat`), in a `( ... )` subshell, or in a list that ends with `&` run in
 a copy of the shell: their `cd`, `export` and `unset` do not change the state
@@ -206,21 +207,31 @@ it does not send the name either.
   `node_modules` (the working directory when none has); because npm uses a
   workspace root above that directory instead, the `.npmrc` of every higher
   directory with `package.json` is checked too, and a non-public registry in
-  any of them skips the name.
+  any of them skips the name. A global `npm` install (`-g`, `--global`,
+  `--location=global`, `npm_config_global`, `npm_config_location=global`)
+  does not read the project `.npmrc`; the command line, environment, user and
+  global settings still apply. `pnpm -g` and `yarn global add` are left as
+  they were (the project `.npmrc` is still read).
 - pip: `-i`/`--index-url`, `--extra-index-url`, `-f`/`--find-links`,
   `--no-index`, `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, `PIP_FIND_LINKS`,
   `PIP_NO_INDEX`, `PIP_CONFIG_FILE`, `pip.conf` in `/etc`, `/etc/xdg/pip`,
   the user's config directories, `$VIRTUAL_ENV`, and the virtual environment
   that pip is run from when it is run by path (`/opt/venv/bin/pip install`,
   `venv/bin/python -m pip install`; the directory two levels up, if it has
-  `pyvenv.cfg`).
+  `pyvenv.cfg`). An index given on the command line or in `PIP_INDEX_URL`
+  replaces the `index-url` of a config file (extra indexes and find-links
+  still add up). `PIP_CONFIG_FILE=/dev/null` turns off every config file, and
+  `--isolated` ignores `PIP_*` variables and the user's config files.
 - uv: its own options and `UV_*` variables, `--config-file`/`UV_CONFIG_FILE`,
   `[tool.uv]` in `pyproject.toml` and `uv.toml` in the nearest directory that
   has either file, searched upwards from the working directory (or from
   `--directory`, then `--project`), and the user `uv.toml`. For `uv pip
   install`, the `[pip]` section (`[tool.uv.pip]` in `pyproject.toml`) of each
   of those files is read too, including `--config-file`; `uv add` does not read
-  it. uv does not read pip's settings, and pip does not read uv's.
+  it. uv does not read pip's settings, and pip does not read uv's. An index
+  from `--index-url`/`-i`/`--default-index` or `UV_INDEX_URL`/`UV_DEFAULT_INDEX`
+  replaces the default index of a config file (`index-url`, or an `[[index]]`
+  with `default = true`); extra indexes in a config file still count.
 
 Not read, so a private name can still be sent to uzomuzo in these cases: the
 npm global config file at its default place (only `--globalconfig` and
