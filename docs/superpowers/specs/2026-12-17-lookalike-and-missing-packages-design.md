@@ -27,6 +27,32 @@ only when the caller asks for it with a new `--fail-on` token. A scan that
 passes today still passes, and a consumer that reads `verdict` sees the same
 value as before.
 
+## Problem
+
+An AI coding agent can run `npm install <name>` or `pip install <name>` before anyone reads the command. The name may be one the agent made up. Research on code-generating models ([Spracklen et al., USENIX Security 2025](https://www.usenix.org/conference/usenixsecurity25/presentation/spracklen)) found that models recommend packages that do not exist, and that the same made-up names come back across runs. That is what makes "slopsquatting" possible:
+
+1. The agent suggests a name that is not on the public registry. When the package has to come from that registry, the install fails, so nothing happens yet, but the name may stay in code, a manifest or a README.
+2. Someone registers that name and publishes code under it. Now the install succeeds.
+3. Days later, a malicious-package record may be published for it. Until then, nothing marks it.
+
+A real case of step 2: models repeatedly suggested `pip install huggingface-cli` (not the real install name for that tool). A researcher registered an empty package under that name, and it was downloaded more than 30,000 times in about three months ([Lasso Security](https://www.lasso.security/blog/ai-package-hallucinations)).
+
+uzomuzo scans package identifiers and returns a recommendation (`ok`, `review` when it could not decide, `replace`); a malicious-package record overrides the recommendation with `replace`. It also marks a *release* published in the last seven days (`release_age`, [ADR-0031](https://github.com/future-architect/uzomuzo-oss/blob/main/docs/adr/0031-young-release-marker.md)), and `--fail-on` can turn findings into a failing exit code. But it says nothing about how new the *package* is, and nothing runs it at the moment an agent installs something. Observed today (2026-12-17):
+
+| Scanned (a package URL, "PURL") | verdict | What is missing |
+|---|---|---|
+| `pkg:npm/lodahs` | `replace` (`MAL-2025-25502`, every version) | Correct, but nothing checks the install command itself. Without a fail policy the scan exits 0. |
+| `pkg:npm/chalk@5.6.1` | `replace` (`MAL-2025-46969`, this version) | Correct for the pinned version. A version-specific record is not applied to `pkg:npm/chalk` without a version ([ADR-0027](https://github.com/future-architect/uzomuzo-oss/blob/main/docs/adr/0027-osv-malicious-advisories.md)); that scan returned `ok` today. An install-time check has to look at versions. |
+| a package first published 3 days ago, no record yet | depends on other facts | Nothing says the package is new. Step 2 above is invisible. |
+| `pkg:pypi/reqeusts` (PyPI returns 404) | `review` | The same answer as "deps.dev (the package metadata service uzomuzo reads) has not indexed it yet". Step 1 above is not reported as such. |
+
+A record cannot stop an install before it exists: `chalk@5.6.1` was published on 2025-09-08 at 13:13 UTC and `MAL-2025-46969` at 17:11 UTC. chalk itself is from 2013, so a package-age rule would not have helped there; it helps when the package itself is new, which is the slopsquatting case above.
+
+### How users are affected
+
+- A person using Claude Code (an AI coding agent that can run shell commands, with "hooks" that run before each command) has no check between the agent's install command and the package manager. The [`scan-before-add`](https://github.com/future-architect/uzomuzo-oss/blob/main/claude-skills/scan-before-add/SKILL.md) skill runs only when the agent chooses to follow it.
+- A scan does not say that a package was first published a few days ago, or that a name is absent from the public registry, so neither a person nor an agent can act on it.
+
 ## What uzomuzo does today (measured on `main`, 2026-12-17, no `GITHUB_TOKEN`)
 
 | PURL scanned | verdict | lifecycle | what decided it |
