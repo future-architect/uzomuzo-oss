@@ -7,7 +7,12 @@ about a current release with a malicious record, and about packages first
 published in the last 45 days, and otherwise leaves the decision to Claude
 Code's normal permission rules.
 
-It needs `python3` (standard library only) and `uzomuzo` on `PATH`.
+It needs Python 3.11 or later (standard library only; 3.11 adds `tomllib`,
+which the hook uses to read uv's TOML settings) and `uzomuzo` on `PATH`; see
+[Installation](../../../README.md#installation) in the uzomuzo README.
+Older versions are not tested; without `tomllib` the hook cannot read
+`pyproject.toml` or `uv.toml`, so a `uv` install in a directory with either
+file would not be checked.
 
 ## Install
 
@@ -51,10 +56,11 @@ Rows are checked from the top; the first that applies to a package decides it.
 | a malicious record covers every version (`lodahs`), whatever the command says about versions | `deny` |
 | malicious record for the exact version in the command (`chalk@5.6.1`) | `deny` |
 | `existence.status: not_found` (uzomuzo v0.14.0 or later) | no decision; Claude is told the name is not on the public registry and not to guess a similar name |
-| the first scan failed, either scan returned an `error`, or `malicious_check` is `unknown` in either scan | no decision; Claude is told what was not checked |
+| the first scan failed (no entry for the package) | no decision; Claude is told what was not checked |
+| `package_age.new_package`: first published no more than 45 × 24 hours ago (uzomuzo v0.14.0 or later) | `ask`; if a check in the next row was also incomplete, Claude is told that too |
+| either scan returned an `error`, or `malicious_check` is `unknown` in either scan | no decision; Claude is told what was not checked |
 | no version in the command, and the current release (scanned as a candidate) has a version-specific malicious record | `ask` |
 | version range, or a tag other than `latest` (`chalk@^5`, `numpy>=2`) | `ask` |
-| `package_age.new_package`: first published no more than 45 × 24 hours ago (uzomuzo v0.14.0 or later) | `ask` |
 | no `package_age` in either scan (the registry lookup failed, no publish time was readable, or uzomuzo is older than v0.14.0) | no decision; Claude is told the first publish date could not be checked |
 | nothing found | no decision |
 
@@ -77,16 +83,18 @@ looks at the environment and other requirements).
   that cover every version. Unless that already refused, the current release
   uzomuzo reports (`stable_version`, its latest stable version, which is
   usually but not always the registry's `latest`) is scanned as a candidate.
-- PyPI `==` pins are compared as written after dropping a leading `v`
-  (`==v1.2.3` → `1.2.3`). pip pads zeros, so `==1.0` installs a release the
-  registry lists as `1.0.0`, and an advisory for `1.0.0` would not match the
-  scanned `1.0`. A pin is therefore scanned as an exact version only when it
-  has at least three release numbers (`==1.2.3`, `==2.31.0`); `==1.0` and
-  `==1.2` are treated as an unresolved range. A three-number pin that ends in
-  zero can still install a release the registry lists with fewer numbers
-  (`==1.2.0` installs `1.2`), and an advisory for that spelling is then missed. `===` compares the text literally and stays
-  exact. Spellings that need full PEP 440 normalization (`==1.0+local`,
-  `==1.0.*`) are also a range.
+- PyPI `==` pins are exact versions, read after dropping a leading `v` and
+  leading zeros in each number (`==v1.2.3` → `1.2.3`). pip pads zeros, so
+  `==1.2.0` installs a release the registry lists as `1.2`, and `==5.1`
+  installs one listed as `5.1.0`; a malicious record names the registry's
+  spelling. Every zero-padded spelling is scanned: trailing `.0` numbers are
+  dropped to the shortest form, and that form padded with zeros up to three
+  numbers is scanned too, along with the pin as written
+  (`==1.0` scans `1.0`, `1`, `1.0.0`; `==2.31.0` scans `2.31.0`, `2.31`;
+  `==1.2.3rc1` scans only itself). A malicious record on any of them refuses.
+  Facts other than malicious records come from the pin as written. `===`
+  compares the text literally and scans only that text. Spellings that need
+  full PEP 440 normalization (`==1.0+local`, `==1.0.*`) are a range.
 - Ranges and other tags: the bare name is scanned for records that cover every
   version; otherwise the hook asks.
 
@@ -96,10 +104,15 @@ UTC.
 
 ## Commands it reads
 
-`npm install|i|add`, `pnpm add`, `yarn add`, `npx` (the package to run, or
-`--package`), `pip install`, `pip3 install`, `python -m pip install`,
+`npm install|i|add`, `pnpm add|install|i`, `yarn add`, `yarn global add`,
+`npx` (the package to run, or `--package`), `pip install`, `pip3 install`,
+`pip3.12 install`, `python -m pip install` (also `python3.12 -m pip`),
 `uv pip install`, `uv add`, with global options before the subcommand
 (`npm -g install`, `pip -q install`, `npm --fetch-retries 2 install`).
+`timeout`, `nice`, `nohup` and `time` in front of a command are read through
+(`timeout 60 npm i x`, `nice -n 10 pip install x`); a wrapper option the hook
+does not know leaves a note instead, and a wrapped `cd`, `export` or other
+shell-state command makes the directory and registry unknown.
 Commands joined with `&&`, `||`, `;` or `|` are read one by one; quoted
 punctuation (`echo '>'`) stays part of a word; line continuations, comments and
 redirections are removed; leading `VAR=value` assignments apply to that
@@ -133,7 +146,8 @@ variable is already exported; otherwise it stays a shell variable until
 `UV_CONFIG_FILE`, `UV_INDEX_URL`, `UV_DEFAULT_INDEX`, `UV_INDEX` and
 `UV_EXTRA_INDEX_URL`), set by a prefix assignment, a bare assignment (`=` and
 `+=`), `export` or `unset`; a value holding `$` makes the registry unknown.
-`env VAR=x cmd` is not read. When `CDPATH` is set (inherited or assigned), a
+`env VAR=x cmd` is not read. A `cd` or `export` with leading assignments
+(`FOO=1 cd dir`) is treated like a plain one. When `CDPATH` is set (inherited or assigned), a
 relative `cd` target that does not start with `./` or `../` makes the
 directory unknown, because the shell may pick another directory. `set -a`,
 `declare -x`, and `read`, `mapfile`, `readarray`, `getopts`, `let` or
@@ -149,8 +163,11 @@ Not read (the hook adds a note instead): requirements files (`-r`), editable
 installs (`-e`), paths, tarballs, URLs and git specs (for example a package
 installed from a CDN URL), GitHub shorthand (`user/repo`, also after an
 alias: `x@user/repo`), `npm install`
-without names (installs from `package.json`), commands under `sudo`, `env`,
-`xargs`, `exec` or a nested shell (`sh -c`, `bash -c`, `env -C dir`), commands that use `$(...)` or backticks, and the text of heredoc bodies
+and `pnpm install` without names (they install from `package.json`), commands
+under `sudo`, `doas`, `env`, `xargs`, `exec`, `corepack` or a nested shell
+(`sh -c`, `bash -c`, `env -C dir`), `npm exec`, `pnpm dlx`, `yarn dlx`, other
+installers (`bun add`, `bunx`, `pipx install`, `pipx run`, `poetry add`,
+`pdm add`, `uvx`, `uv tool install`, `uv tool run`), commands that use `$(...)` or backticks, and the text of heredoc bodies
 (`cat <<'EOF'`; a body fed to a shell, or one the shell expands, that looks like
 an install adds a note). A heredoc that cannot be read leaves a note and no
 decisions. A dist-tag other than `latest` (`--tag legacy`, `npm_config_tag`)
@@ -218,12 +235,17 @@ not read, to `$UZOMUZO_INSTALL_GUARD_LOG`, or
 `$XDG_CACHE_HOME/uzomuzo/install-guard.jsonl` (default
 `~/.cache/uzomuzo/install-guard.jsonl`). Each line has the time, session id,
 working directory, the command (first 500 characters, with credentials in
-URLs masked, and the whole value of any assignment or option whose name
-contains `auth`, `password`, `token`, `secret` or `otp` masked, quoted or
-escaped values with spaces included), name, requested version, the
+URLs masked; the whole value of any assignment or option whose name
+contains `auth`, `password`, `token`, `secret`, `otp`, `apikey` or `api-key`
+masked; the value of any `NAME=value` whose name contains `key`, `token`,
+`secret`, `password`, `pass`, `auth` or `credential`, in any case, masked;
+and the word after `Bearer` or `Basic` masked; quoted or escaped values with
+spaces included; the command is cut to 500 characters before masking, and
+a URL cut before its `@` is masked after `://`), name, requested version, the
 PURLs scanned, the facts read (`malicious`, `malicious_check`, `existence`,
 `package_age`, `stable_version`, `error`), the decision and the reason. The
 file is made readable only by you (mode 0600, also when it already existed); it may contain private package names.
+A failure to write the log never changes the decision.
 The masking matches words, not options, so the word after a package whose
 name contains one of those words is masked too (`pip install pyotp qrcode` is
 logged as `pip install pyotp ***`); the per-package rows still have the names.
@@ -238,5 +260,5 @@ logged as `pip install pyotp ***`); the per-package rows still have the names.
 ## Tests
 
 ```bash
-python3 -m unittest discover -s claude-skills/hooks/uzomuzo-install-guard
+python3 -W error::ResourceWarning -m unittest discover -s claude-skills/hooks/uzomuzo-install-guard
 ```

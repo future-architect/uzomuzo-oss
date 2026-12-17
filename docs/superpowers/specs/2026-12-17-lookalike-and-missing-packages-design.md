@@ -1,10 +1,9 @@
 # Look-alike names, missing packages, an install-time hook, and purpose-based discovery — design
 
 Date: 2026-12-17
-Status: Draft, revision 3. Revision 1 was reviewed independently by Claude Fable
-and Codex (gpt-6.3-astra); see "Review record". Revision 3 fixes the first
-milestone (see "First milestone") and records the maintainer's decisions (see
-"Decisions").
+Status: Accepted, revision 3. Revision 3 fixes the first milestone (see
+"First milestone") and records the maintainer's decisions (see "Decisions");
+"Changes between revisions" lists what changed after review.
 
 ## Summary
 
@@ -67,7 +66,7 @@ A record cannot stop an install before it exists: `chalk@5.6.1` was published on
 
 How to read this:
 
-- The example in the original question, `lodahs`, already scans as `replace` —
+- The look-alike name used as the example in this design, `lodahs`, already scans as `replace` —
   not because of its name, but because OSV.dev has a malicious-package record for
   every version (ADR-0027). Nothing stops the install itself today: a plain scan
   exits 0, and only a caller that runs it and reads the result can act. The new
@@ -168,9 +167,8 @@ Zero code. `scan`, SBOM and CI users still get `review` for a missing name and
 `ok` for a missing version, and the install-time check still does not compare
 the installed version with malicious-package records.
 
-Approach 1 was chosen by the maintainer. Both reviewers reached the same conclusion
-independently, on the condition that the hook only refuses on malicious records
-and asks a person in the other cases (part 3).
+Approach 1 was chosen by the maintainer, on the condition that the hook only
+refuses on malicious records and asks a person in the other cases (part 3).
 
 ### Discovery: chosen by the maintainer — `/oss-select` stage, not a binary command
 
@@ -375,10 +373,13 @@ a hook that exits 0 is not shown to Claude.
 | `malicious` object for the version that would be installed | `deny`, with the advisory ID |
 | `existence` `version_not_found`, `holding` (later milestone) | `ask` |
 | `existence` `not_found` | no decision; `additionalContext` tells the agent the name is not on the public registry and not to guess a similar name or write it into a manifest (first milestone; see Q3) |
-| `package_age.new_package` (2a) or `name_resemblance` (2b, later) | `ask` |
+| `package_age.new_package` (2a) or `name_resemblance` (2b, later) | `ask`, also when a check in the next row was incomplete (the context then says what was missed) |
+| a scan entry has an `error`, or `malicious_check` is `unknown` | no decision unless the row above applies; `additionalContext` says what was not checked |
 | no version in the command, and a malicious record matches only some versions (see below) | `ask` |
-| a non-default registry is configured for this name (see below) | no decision; `additionalContext` says "not checked: private registry" |
-| `uzomuzo` fails, times out, is older than the version the hook needs, returns no entry for a requested name, or returns unparsable JSON | no decision; `additionalContext` gives the reason |
+| a version range or a dist-tag other than `latest` | `ask` |
+| no `package_age` in the scan (registry lookup failed, no readable publish time, or an older `uzomuzo`) | no decision of its own; `additionalContext` says the first publish date could not be checked |
+| a non-default registry is configured for this name (see below) | no decision; `additionalContext` says the name was not checked and names the registry host |
+| `uzomuzo` fails, times out, returns no entry for a requested name, or returns unparsable JSON | no decision; `additionalContext` gives the reason |
 | form not read by the hook | no decision; `additionalContext` says it was not checked |
 | everything `found`, no marker, no malicious record | no decision |
 
@@ -406,8 +407,13 @@ constraints, existing local packages for `npx`, pip constraints) is not part of
 the first milestone. The hook uses only what it can know:
 
 - Exact version in the command (`lodash@4.17.21`, `requests==2.32.3`): scan
-  that version, spelled as the registry spells it (PyPI: `==1.0` installs
-  `1.0.0`, and malicious records list `1.0.0`). A malicious record → `deny`.
+  that version. PyPI pads zeros, so `==1.2.0` installs a release listed as
+  `1.2` and `==5.1` one listed as `5.1.0`, and malicious records use the
+  registry's spelling. Every `==` pin is therefore scanned under each
+  zero-padded spelling: trailing `.0` numbers are dropped to the shortest form,
+  that form is padded with zeros up to three numbers, and the pin as written is
+  kept (`==1.0` scans `1.0`, `1`, `1.0.0`). `===` is literal and scans only its
+  text. A malicious record on any spelling → `deny`.
 - No version, or `latest`: scan the bare name. A record that covers every
   version (`scope: package`, as for `lodahs`) → `deny`. Then scan the
   registry's current latest version as a candidate; a record on that version
@@ -427,11 +433,12 @@ gap for new names.
 ### Decision log (required)
 
 Every hook run appends one JSON line per extracted package to a log file:
-time, session id, the command (truncated), ecosystem, name, requested and
-scanned versions, the facts read (`malicious` advisory and scope, `existence`,
-`package_age`), the decision, the reason, and any lookup failure. The location
-is set in the hook's settings snippet, with a default under the user's cache
-directory. The log lets a person audit what the hook did, and lets an
+time, session id, the command (truncated, credentials masked), ecosystem, name,
+requested and scanned versions, the facts read (`malicious` advisory and scope,
+`existence`, `package_age`), the decision, the reason, and any lookup failure.
+The location is `$UZOMUZO_INSTALL_GUARD_LOG`, by default
+`$XDG_CACHE_HOME/uzomuzo/install-guard.jsonl` (`~/.cache/uzomuzo/install-guard.jsonl`).
+A failure to write the log never changes the decision. The log lets a person audit what the hook did, and lets an
 experiment count decisions without parsing transcripts. Package names may be
 private; the log stays on the local machine.
 
@@ -446,8 +453,9 @@ extras stripped, `uv add`, `uv pip install`. Later: `bun add`, `bunx`,
 tokenized without evaluating the shell.
 
 Not read: `-r requirements.txt`, lock-file installs (`npm ci`), URLs and
-tarballs (a trial run on 2026-12-17 had an agent install a spreadsheet library
-from a CDN tarball URL), local paths, `sudo`/`env` wrappers, subshells. An agent
+tarballs (an agent can install a library from a CDN tarball URL), local paths,
+`sudo`/`doas`/`env` wrappers, nested shells (`sh -c`) and command
+substitution. The hook page lists every form read and not read. An agent
 can also add a dependency by editing `package.json` or `requirements.txt`
 directly; an install-command hook does not see that, so the hook page says so
 and points to `scan-before-add` and CI scans for manifests. Each per-manager form has a fixture
@@ -623,28 +631,27 @@ Names of commands, files and JSON keys (the ones above are proposals); the
 hook's language; ranking sources and N within the stated constraints; how holding packages are detected
 in ecosystems other than npm.
 
-## Review record
+## Changes between revisions
 
-Revision 1 was read independently by Claude Fable (high effort) and Codex
-gpt-6.3-astra (read-only), neither told the author's conclusion. Both supported
-Approach 1 and both rejected revision 1's hook. Changes in revision 2:
+Revision 1's hook was rejected in review; Approach 1 was kept. Changes in
+revision 2:
 
-| Finding (both unless noted) | Change |
+| Finding | Change |
 |---|---|
 | Versionless installs passed a malicious latest version (`chalk`) | hook scans the version that would be installed; shared version rule |
 | Missing exact versions are `ok` today and the trigger in revision 1 never fired | part 1 checks exact versions independently; ranges and tags excluded |
 | Registry fallback and error clearing already exist | `existence` recorded apart from `Analysis.Error`, responses reused |
 | Hook refused private packages | private-registry detection; `ask` instead of refusal |
-| Go 404s cannot separate private from missing; Maven 404 is not absence (Fable) | Go and Maven `unknown` in the first version |
+| Go 404s cannot separate private from missing; Maven 404 is not absence | Go and Maven `unknown` in the first version |
 | stderr from an exit-0 hook is invisible; timeouts and failures undefined | structured output, explicit decision table, timeouts |
-| New names with no resemblance passed (Fable) | part 2a, new-and-unused for any name |
+| New names with no resemblance passed | part 2a, new-and-unused for any name |
 | Package age and adoption sources missing | per-ecosystem table; selective fetching |
 | Measurement could not justify blocking | new false-positive and recall sets |
-| `npx` treated as a wrapper (Fable) | `npx`, `bunx`, `pnpm dlx`, `uvx`, `pipx run` read; aliases resolved |
+| `npx` treated as a wrapper | `npx`, `bunx`, `pnpm dlx`, `uvx`, `pipx run` read; aliases resolved |
 | Holding packages without OSV records (`crossenv`) | `holding` status |
 | Name comparison undefined for scopes and short names | example table |
 | mekiki description errors | table corrected at commit `4f361a9` |
 | SARIF, `--fail-on` implication, output formats undefined | stated per part |
-| Verification of revision 2 (Codex): explicit `allow` skips the permission prompt; ranges resolved to `latest`; PyPI version spelling; headless `ask`; RubyGems ordering | no `allow` ever; ranges → `ask`; registry spelling; failures and private names return no decision; earliest `created_at` |
-| Go has an official search API (Codex); housekeeping wider than S4 | discover table and housekeeping list corrected |
-| Revision 3 (maintainer's choice after a second review round): a missing name makes the install fail anyway, so the first milestone targets new names and malicious records | first milestone M1–M3; 2a uses age only; versionless installs not resolved beyond "latest as a candidate"; decision log required |
+| Revision 2 check: explicit `allow` skips the permission prompt; ranges resolved to `latest`; PyPI version spelling; headless `ask`; RubyGems ordering | no `allow` ever; ranges → `ask`; registry spelling; failures and private names return no decision; earliest `created_at` |
+| Go has an official search API; housekeeping wider than S4 | discover table and housekeeping list corrected |
+| Revision 3 (maintainer's choice): a missing name makes the install fail anyway, so the first milestone targets new names and malicious records | first milestone M1–M3; 2a uses age only; versionless installs not resolved beyond "latest as a candidate"; decision log required |
