@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/future-architect/uzomuzo-oss/internal/domain/config"
 
@@ -168,6 +169,38 @@ func TestEnrichRegistryState_NoRepositoryRequired(t *testing.T) {
 	}
 }
 
+// TestEnrichRegistryState_PyPIPackageHistory pins that the PyPI response gives
+// the package history for versioned and versionless input, without a
+// Repository (ADR-0042): the earliest upload across releases, and one version
+// per release that has a file.
+func TestEnrichRegistryState_PyPIPackageHistory(t *testing.T) {
+	t.Parallel()
+	const body = `{"info":{"name":"demo","yanked":false},"releases":{
+	  "0.1.0":[{"upload_time_iso_8601":"2026-12-10T08:00:00Z"},{"upload_time_iso_8601":"2026-12-09T08:00:00.5Z"}],
+	  "0.2.0":[{"upload_time_iso_8601":"2026-12-12T08:00:00Z"}],
+	  "0.3.0":[]}}`
+	var calls atomic.Int32
+	srv := httptest.NewServer(registryHandler(body, "", &calls))
+	defer srv.Close()
+
+	s := newRegistryStateService(t, srv.URL)
+	analyses := map[string]*domain.Analysis{
+		"a": analysisFor("pkg:pypi/demo", "pypi"),
+		"b": analysisFor("pkg:pypi/demo@0.2.0", "pypi"),
+	}
+	s.enrichRegistryState(context.Background(), analyses)
+
+	want := domain.PackageHistory{Registry: domain.RegistryPyPI, FirstPublished: time.Date(2026, 12, 9, 8, 0, 0, 5e8, time.UTC), VersionCount: 2}
+	for k, a := range analyses {
+		if a.PackageHistory == nil || *a.PackageHistory != want {
+			t.Errorf("%s: PackageHistory = %+v, want %+v", k, a.PackageHistory, want)
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("http calls: got %d, want 1", got)
+	}
+}
+
 // TestEnrichRegistryState_DeduplicatesByName pins that duplicate PURLs for one
 // package collapse into a single request while every analysis is updated.
 //
@@ -214,6 +247,11 @@ func TestEnrichRegistryState_FetchFailureLeavesStateNil(t *testing.T) {
 
 	if a.RegistryState != nil {
 		t.Fatalf("expected nil RegistryState after a failed fetch, got %+v", a.RegistryState)
+	}
+	p := analysisFor("pkg:pypi/demo", "pypi")
+	s.enrichRegistryState(context.Background(), map[string]*domain.Analysis{"k": p})
+	if p.RegistryState != nil || p.PackageHistory != nil {
+		t.Fatalf("expected nil RegistryState and PackageHistory after a failed PyPI fetch, got %+v, %+v", p.RegistryState, p.PackageHistory)
 	}
 }
 

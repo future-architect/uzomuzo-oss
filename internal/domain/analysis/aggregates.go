@@ -103,6 +103,12 @@ type Analysis struct {
 	PyPIPublishedAt time.Time
 	// ReleaseAge records a recent or unknown publish time. See ADR-0031.
 	ReleaseAge *ReleaseAge
+	// PackageHistory is the registry's package-level publish record for npm or
+	// PyPI, set through ObservePackageHistory. Nil when the registry was not
+	// asked, the request failed, or the package was not found. See ADR-0042.
+	PackageHistory *PackageHistory
+	// PackageAge records when the package was first published. See ADR-0042.
+	PackageAge *PackageAge
 
 	// Release information
 	ReleaseInfo *ReleaseInfo

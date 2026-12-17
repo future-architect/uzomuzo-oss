@@ -47,6 +47,11 @@ func TestEvaluator_PyPI_InactiveClassifier(t *testing.T) {
 	if want := time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC); !analysis.PyPIPublishedAt.Equal(want) {
 		t.Fatalf("project response publish time = %v, want %v", analysis.PyPIPublishedAt, want)
 	}
+	// The same response gives the package history (ADR-0042).
+	wantHistory := domain.PackageHistory{Registry: domain.RegistryPyPI, FirstPublished: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC), VersionCount: 1}
+	if h := analysis.PackageHistory; h == nil || *h != wantHistory {
+		t.Fatalf("PackageHistory = %+v, want %+v", h, wantHistory)
+	}
 	if got := requests.Load(); got != 1 {
 		t.Fatalf("registry requests = %d, want only the existing project request", got)
 	}
@@ -97,5 +102,31 @@ func TestEvaluator_PyPI_VersionResponseRecordsEarliestUpload(t *testing.T) {
 	}
 	if want := time.Date(2026, 10, 21, 3, 0, 0, 0, time.UTC); !analysis.PyPIPublishedAt.Equal(want) {
 		t.Fatalf("version response publish time = %v, want %v", analysis.PyPIPublishedAt, want)
+	}
+}
+
+// TestEvaluator_PyPI_NamespacedPURLHasNoPackageHistory pins the same name
+// check as registry-state enrichment: a namespaced pypi PURL names no PyPI
+// project, so its response is not recorded as the package history.
+func TestEvaluator_PyPI_NamespacedPURLHasNoPackageHistory(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"info":{"name":"demo","classifiers":[]},"releases":{"1.0.0":[{"upload_time_iso_8601":"2026-10-21T00:00:00Z"}]}}`))
+	}))
+	defer srv.Close()
+	pc := pypi.NewClient()
+	pc.SetBaseURL(srv.URL)
+	pc.SetCacheTTL(0)
+	ev := NewEvaluator(nil)
+	ev.SetMaxWorkers(1)
+	ev.SetPyPIClient(pc)
+
+	const p = "pkg:pypi/ns/demo@1.0.0"
+	a := &domain.Analysis{OriginalPURL: p, Package: &domain.Package{PURL: p, Ecosystem: "pypi", Version: "1.0.0"}}
+	if _, err := ev.EvaluateBatch(context.Background(), map[string]*domain.Analysis{"k": a}); err != nil {
+		t.Fatal(err)
+	}
+	if a.PackageHistory != nil {
+		t.Fatalf("PackageHistory = %+v, want nil for a namespaced PURL", a.PackageHistory)
 	}
 }

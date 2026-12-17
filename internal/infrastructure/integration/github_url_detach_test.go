@@ -31,6 +31,8 @@ func TestDetachPackageIdentity(t *testing.T) {
 		ReleaseHistory:  &domain.ReleaseHistory{Registry: domain.RegistryNpm},
 		PyPIPublishedAt: time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC),
 		ReleaseAge:      &domain.ReleaseAge{Status: domain.ReleaseAgeYoung},
+		PackageHistory:  &domain.PackageHistory{Registry: domain.RegistryPyPI, FirstPublished: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), VersionCount: 1},
+		PackageAge:      &domain.PackageAge{FirstPublished: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), Days: 16, VersionCount: 1, NewPackage: true},
 		RepoState:       &domain.RepoState{},
 		RepoURL:         githubURL,
 	}
@@ -60,6 +62,9 @@ func TestDetachPackageIdentity(t *testing.T) {
 	}
 	if !a.PyPIPublishedAt.IsZero() || a.ReleaseAge != nil {
 		t.Errorf("release age facts retained after identity detach: %v, %+v", a.PyPIPublishedAt, a.ReleaseAge)
+	}
+	if a.PackageHistory != nil || a.PackageAge != nil {
+		t.Errorf("package age facts retained after identity detach: %+v, %+v", a.PackageHistory, a.PackageAge)
 	}
 	if a.OriginalPURL != githubURL || a.EffectivePURL != githubURL {
 		t.Errorf("PURLs = %q / %q, want both %q", a.OriginalPURL, a.EffectivePURL, githubURL)

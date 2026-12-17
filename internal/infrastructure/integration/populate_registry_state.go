@@ -24,13 +24,15 @@ import (
 //
 // Unlike enrichPyPISummary this does not require a populated Repository: the
 // fact is asserted by the registry and is independent of the source repository.
+// For the same reason the PyPI response also gives Analysis.PackageHistory for
+// the package-age marker (ADR-0042), with no extra request.
 //
 // DDD Layer: Infrastructure (best-effort parallel enrichment).
 func (s *IntegrationService) enrichRegistryState(ctx context.Context, analyses map[string]*domain.Analysis) {
 	if len(analyses) == 0 {
 		return
 	}
-	jobs := collectPackageJobs(analyses, func(parsed *purl.ParsedPURL) (packageJobKey, packageFetch[*domain.RegistryState]) {
+	jobs := collectPackageJobs(analyses, func(parsed *purl.ParsedPURL) (packageJobKey, packageFetch[*registryFacts]) {
 		name := strings.TrimSpace(parsed.PackageName())
 		if parsed.Namespace() != "" || name == "" {
 			return packageJobKey{}, nil
@@ -51,41 +53,53 @@ func (s *IntegrationService) enrichRegistryState(ctx context.Context, analyses m
 		}
 		return packageJobKey{}, nil
 	})
-	runPackageJobs(ctx, "registry_state", jobs, func(a *domain.Analysis, state *domain.RegistryState) {
-		if state == nil {
+	runPackageJobs(ctx, "registry_state", jobs, func(a *domain.Analysis, facts *registryFacts) {
+		if facts == nil || facts.state == nil {
 			return
 		}
-		cp := *state
+		cp := *facts.state
 		a.RegistryState = &cp
+		a.ObservePackageHistory(facts.history)
 	})
 }
 
+// registryFacts is what one registry lookup yields for enrichRegistryState.
+type registryFacts struct {
+	state *domain.RegistryState
+	// history is the package-level publish record; nil for crates.io.
+	history *domain.PackageHistory
+}
+
 // fetchPyPIRegistryState reports whether PyPI has yanked every release.
-func (s *IntegrationService) fetchPyPIRegistryState(ctx context.Context, name string) (*domain.RegistryState, bool, error) {
+// It also returns the package's publish record from the same response.
+func (s *IntegrationService) fetchPyPIRegistryState(ctx context.Context, name string) (*registryFacts, bool, error) {
 	info, found, err := s.pypiClient.GetProject(ctx, name)
 	if err != nil || !found || info == nil {
 		return nil, found, err
 	}
-	return &domain.RegistryState{
-		AllReleasesYanked: info.Yanked,
-		Registry:          domain.RegistryPyPI,
-		Reason:            sanitizeRegistryReason(info.YankedReason),
-		Reference:         "https://pypi.org/project/" + url.PathEscape(name) + "/",
+	return &registryFacts{
+		state: &domain.RegistryState{
+			AllReleasesYanked: info.Yanked,
+			Registry:          domain.RegistryPyPI,
+			Reason:            sanitizeRegistryReason(info.YankedReason),
+			Reference:         "https://pypi.org/project/" + url.PathEscape(name) + "/",
+		},
+		history: domain.PyPIPackageHistory(info.ReleasePublishedAt),
 	}, true, nil
 }
 
 // fetchCratesRegistryState reports whether crates.io has yanked every version.
 // crates.io yanks carry no reason text, so Reason stays empty.
-func (s *IntegrationService) fetchCratesRegistryState(ctx context.Context, name string) (*domain.RegistryState, bool, error) {
+func (s *IntegrationService) fetchCratesRegistryState(ctx context.Context, name string) (*registryFacts, bool, error) {
 	info, found, err := s.cratesClient.GetCrate(ctx, name)
 	if err != nil || !found || info == nil {
 		return nil, found, err
 	}
-	return &domain.RegistryState{
+	return &registryFacts{state: &domain.RegistryState{
 		AllReleasesYanked: info.Yanked,
 		Registry:          domain.RegistryCrates,
 		Reference:         "https://crates.io/crates/" + url.PathEscape(name),
-	}, true, nil
+	}}, true, nil
 }
 
 // sanitizeRegistryReason makes a package maintainer's free-text yank reason safe

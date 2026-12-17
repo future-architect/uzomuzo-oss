@@ -477,5 +477,7 @@ func detachPackageIdentity(analysis *domain.Analysis, githubURL string) {
 	analysis.ReleaseHistory = nil
 	analysis.PyPIPublishedAt = time.Time{}
 	analysis.ReleaseAge = nil
+	analysis.PackageHistory = nil
+	analysis.PackageAge = nil
 	analysis.EnsureCanonical()
 }
