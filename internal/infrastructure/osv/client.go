@@ -2,9 +2,9 @@
 // analysis pipeline asks it: which advisories exist for a package, in a shape
 // the domain can classify.
 //
-// The client decodes and sanitises; it decides nothing. Which curator is
-// trusted, which marker counts and whether an advisory covers the whole package
-// are business rules and live in analysis.ClassifyUnmaintained. See ADR-0025.
+// The client decodes and sanitises records. The domain decides which markers
+// cover the package or its selected release in analysis.ClassifyUnmaintainedForRelease.
+// See ADR-0025 and ADR-0041.
 //
 // DDD Layer: Infrastructure
 // Responsibility: External HTTP calls to https://api.osv.dev/v1/query,
@@ -555,48 +555,51 @@ type wireVuln struct {
 	Affected   []wireAffected  `json:"affected"`
 }
 
-// scoreCVSS4 reads the published vector without changing threat metrics. Each
+// scoreCVSS4 distinguishes missing severity from a present but unusable vector. Each
 // severity entry is read with strictFields, so a duplicate or variant-spelled
 // "type" or "score" key supplies no score. A null severity element, or a
 // non-V4 element whose score is not a string, also makes the v4 score unknown:
 // this deliberately fails toward "unknown" rather than skipping the entry and
 // scoring the remaining V4 vector. See ADR-0037.
-func scoreCVSS4(raw json.RawMessage) (float64, bool) {
+func scoreCVSS4(raw json.RawMessage) (scoreValue float64, known, empty bool) {
 	var entries []json.RawMessage
-	if len(raw) == 0 || json.Unmarshal(raw, &entries) != nil {
-		return 0, false
+	if len(raw) != 0 && json.Unmarshal(raw, &entries) != nil {
+		return 0, false, false
+	}
+	if len(entries) == 0 {
+		return 0, false, true
 	}
 	var vector string
 	for _, entry := range entries {
 		fields, err := strictFields(entry, "type", "score")
 		if err != nil {
-			return 0, false
+			return 0, false, false
 		}
 		typ, okType := optionalString(fields["type"])
 		score, okScore := optionalString(fields["score"])
 		if !okType || !okScore {
-			return 0, false
+			return 0, false, false
 		}
 		if typ != "CVSS_V4" {
 			continue
 		}
 		if vector != "" || score == "" {
-			return 0, false
+			return 0, false, false
 		}
 		vector = score
 	}
 	if vector == "" {
-		return 0, false
+		return 0, false, false
 	}
 	parsed, err := gocvss40.ParseVector(vector)
 	if err != nil {
-		return 0, false
+		return 0, false, false
 	}
 	score := parsed.Score()
 	if math.IsNaN(score) || math.IsInf(score, 0) || score < 0 || score > 10 {
-		return 0, false
+		return 0, false, false
 	}
-	return score, true
+	return score, true, false
 }
 
 // optionalString decodes an absent or null value as empty, as a struct field would.
@@ -918,11 +921,9 @@ func sanitizeSummary(raw string) string {
 	return domain.SanitizeExternalSummary(raw)
 }
 
-// GetVuln fetches one advisory record by ID from /v1/vulns/{id}: its ID,
-// publication date, withdrawal, reviewed severity, and v4 score (other fields are left
-// empty). found is false when OSV.dev has no record for the ID (404); that
-// answer is cached for the client's cache TTL, a transport or decode error is
-// not.
+// GetVuln fetches publication, withdrawal, severity and maintenance evidence
+// for one advisory ID. A 404 is cached as found=false. Errors are not cached.
+// Treat returned slices as read-only because the cache shares them.
 func (c *Client) GetVuln(ctx context.Context, id string) (domain.AdvisoryRecord, bool, error) {
 	id = strings.TrimSpace(id)
 	if !isPlainAdvisoryID(id) {
@@ -972,15 +973,7 @@ func (c *Client) GetVuln(ctx context.Context, id string) (domain.AdvisoryRecord,
 	if !ok || !strings.EqualFold(rec.ID, id) {
 		return domain.AdvisoryRecord{}, false, fmt.Errorf("osv vuln: answer for %q did not name it", id)
 	}
-	if !rec.Withdrawn {
-		// A duplicate or variant-spelled key, at the top level or inside a
-		// severity entry, must not select a low score. See ADR-0037.
-		if _, err := strictFields(raw, "severity"); err == nil {
-			rec.CVSS4Score, rec.CVSS4Known = scoreCVSS4(v.Severity)
-		}
-	}
-	// Keep only what callers read; affected ranges can be large.
-	rec = domain.AdvisoryRecord{ID: rec.ID, Published: rec.Published, Withdrawn: rec.Withdrawn, Severity: rec.Severity, CVSS4Score: rec.CVSS4Score, CVSS4Known: rec.CVSS4Known}
+	rec = projectByID(raw, rec, v.Severity)
 	c.storeVuln(gen, id, vulnAnswer{rec: rec, found: true})
 	return rec, true, nil
 }
@@ -993,4 +986,89 @@ func (c *Client) storeVuln(gen uint64, id string, ans vulnAnswer) {
 		return
 	}
 	c.vulnCache.Set(id, ans)
+}
+
+// projectByID keeps optional evidence independent of withdrawal and age checks.
+// See ADR-0036 and ADR-0037.
+func projectByID(raw []byte, rec domain.AdvisoryRecord, severity json.RawMessage) domain.AdvisoryRecord {
+	out := domain.AdvisoryRecord{ID: rec.ID, Published: rec.Published, Withdrawn: rec.Withdrawn, Severity: rec.Severity}
+	if rec.Withdrawn {
+		return out
+	}
+	var empty bool
+	if _, err := strictFields(raw, "severity"); err == nil {
+		out.CVSS4Score, out.CVSS4Known, empty = scoreCVSS4(severity)
+	}
+	valid, unscored := checkNoticeFields(raw)
+	if !valid {
+		return out
+	}
+	out.NoSeverityEntries = empty && unscored
+	out.Aliases = rec.Aliases
+	out.Affected = rec.Affected
+	for i := range out.Affected {
+		out.Affected[i].Versions = nil
+		out.Affected[i].Ranges = nil
+	}
+	return out
+}
+
+// checkNoticeFields checks every raw affected entry, including unnamed ones
+// omitted by toRecord. See ADR-0041.
+func checkNoticeFields(raw []byte) (valid, unscored bool) {
+	fields, err := strictFields(raw, "aliases", "affected")
+	if err != nil {
+		return false, false
+	}
+	var aliases []string
+	if v := fields["aliases"]; v != nil {
+		if json.Unmarshal(v, &aliases) != nil {
+			return false, false
+		}
+		for _, id := range aliases {
+			if !isPlainAdvisoryID(id) {
+				return false, false
+			}
+		}
+	}
+	var affected []json.RawMessage
+	if v := fields["affected"]; v != nil && (json.Unmarshal(v, &affected) != nil || affected == nil) {
+		return false, false
+	}
+	unscored = true
+	for _, entry := range affected {
+		af, err := strictFields(entry, "package", "database_specific", "severity")
+		if err != nil {
+			return false, false
+		}
+		pkg, err := strictFields(af["package"], "ecosystem", "name")
+		if err != nil {
+			return false, false
+		}
+		for _, key := range []string{"ecosystem", "name"} {
+			if value, ok := optionalString(pkg[key]); !ok || strings.TrimSpace(value) == "" {
+				return false, false
+			}
+		}
+		if v := af["severity"]; v != nil {
+			var scores []json.RawMessage
+			if json.Unmarshal(v, &scores) != nil || len(scores) > 0 {
+				unscored = false
+			}
+		}
+		if db := af["database_specific"]; db != nil {
+			values, err := strictFields(db, "informational", "cvss")
+			if err != nil {
+				return false, false
+			}
+			// toRecord trims package-query strings. Require an exact by-ID classification.
+			if info, ok := optionalString(values["informational"]); !ok || strings.TrimSpace(info) != info {
+				return false, false
+			}
+			if cvss := values["cvss"]; cvss != nil && string(cvss) != "null" {
+				unscored = false
+			}
+		}
+	}
+	return true, unscored
 }

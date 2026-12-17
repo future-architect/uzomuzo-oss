@@ -54,14 +54,14 @@ func TestScanCVSS4Output(t *testing.T) {
 				t.Fatal(err)
 			}
 			header, row := records[0], records[1]
-			if header[len(header)-2] != "max_cvss4_score" || header[len(header)-1] != "max_transitive_cvss4_score" {
-				t.Fatalf("CSV tail=%v", header[len(header)-2:])
+			if header[len(header)-3] != "max_cvss4_score" || header[len(header)-2] != "max_transitive_cvss4_score" || header[len(header)-1] != "maintenance_notice_count" {
+				t.Fatalf("CSV tail=%v", header[len(header)-3:])
 			}
-			if row[len(row)-2] != tc.v4 {
-				t.Fatalf("CSV v4=%q want %q", row[len(row)-2], tc.v4)
+			if row[len(row)-3] != tc.v4 {
+				t.Fatalf("CSV v4=%q want %q", row[len(row)-3], tc.v4)
 			}
-			if row[len(row)-1] != "" {
-				t.Fatalf("direct-only CSV transitive v4=%q", row[len(row)-1])
+			if row[len(row)-2] != "" {
+				t.Fatalf("direct-only CSV transitive v4=%q", row[len(row)-2])
 			}
 		})
 	}
@@ -85,7 +85,7 @@ func TestScanCVSS4MixedVersionMaxima(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := records[1]; got[len(got)-2] != "7.7" || got[len(got)-1] != "7.7" {
+	if got := records[1]; got[len(got)-3] != "7.7" || got[len(got)-2] != "7.7" {
 		t.Fatalf("CSV maxima=%v", got)
 	}
 }

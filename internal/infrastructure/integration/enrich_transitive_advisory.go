@@ -23,7 +23,7 @@ import (
 // on the same VersionDetail, the transitive entry is skipped (DIRECT takes precedence).
 //
 // A missing deps.dev detail removes an advisory only when OSV confirms its
-// withdrawal. See ADR-0036.
+// withdrawal. Returns active v4 candidates for the notice check. See ADR-0036.
 // DDD Layer: Infrastructure (best-effort enrichment)
 func (s *IntegrationService) enrichTransitiveAdvisories(
 	ctx context.Context,
@@ -31,9 +31,9 @@ func (s *IntegrationService) enrichTransitiveAdvisories(
 	analyses map[string]*domain.Analysis,
 	depsGraphResults map[string]*depsdev.DependenciesResponse,
 	confirmedDirect map[string]struct{},
-) {
+) map[string]domain.AdvisoryRecord {
 	if len(depsGraphResults) == 0 {
-		return
+		return nil
 	}
 
 	// Mark existing direct advisories with explicit Relation before adding transitive ones.
@@ -111,7 +111,7 @@ func (s *IntegrationService) enrichTransitiveAdvisories(
 	}
 
 	if len(allAdvisoryIDs) == 0 {
-		return
+		return nil
 	}
 
 	// Fetch severity details for all transitive advisory IDs.
@@ -152,7 +152,7 @@ func (s *IntegrationService) enrichTransitiveAdvisories(
 				slog.Debug("withdrawn_advisory_removed", "id", entries[i].ID, "relation", domain.AdvisoryRelationTransitive)
 				continue
 			}
-			if detail, ok := details[entries[i].ID]; ok {
+			if detail := details[entries[i].ID]; detail != nil {
 				entries[i].Title = detail.Title
 				entries[i].CVSS3Score = detail.CVSS3Score
 				if detail.CVSS3Score == 0 {
@@ -180,6 +180,7 @@ func (s *IntegrationService) enrichTransitiveAdvisories(
 			}
 		}
 	}
+	return noticeRecords(details, osvFacts)
 }
 
 // osvFactWorkers bounds concurrent /v1/vulns/{id} lookups.

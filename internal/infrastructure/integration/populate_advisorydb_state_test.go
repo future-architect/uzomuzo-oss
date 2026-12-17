@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -322,5 +323,54 @@ func TestAnalyzeFromPURLs_PopulatesAdvisoryDBState(t *testing.T) {
 	}
 	if !a.AdvisoryDBUnmaintained() {
 		t.Fatalf("expected the fact through the production path, got %+v", a.AdvisoryDBState)
+	}
+}
+
+// TestEnrichAdvisoryDBState_SelectedReleasePerTarget checks that one crate
+// response produces independent maintenance decisions for different releases.
+func TestEnrichAdvisoryDBState_SelectedReleasePerTarget(t *testing.T) {
+	t.Parallel()
+	rec := &osvRecorder{}
+	handler := rec.handler(func(name string) string {
+		return strings.Replace(unmaintainedPage(name), `{"introduced":"0.0.0-0"}`, `{"introduced":"0"},{"fixed":"0.2.15"}`, 1)
+	})
+	client := osv.NewClient()
+	client.SetCacheTTL(0)
+	client.SetHTTPClient(&http.Client{Transport: withdrawnRoundTrip(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w.Result(), nil
+	})})
+	analyses := map[string]*domain.Analysis{
+		"stable": analysisFor("pkg:cargo/atty@0.2.15", "cargo"),
+		"max":    analysisFor("pkg:cargo/atty", "cargo"),
+		"fixed":  analysisFor("pkg:cargo/atty@0.2.14", "cargo"),
+	}
+	analyses["stable"].ReleaseInfo = &domain.ReleaseInfo{StableVersion: &domain.VersionDetail{Version: "0.2.14"}}
+	analyses["max"].ReleaseInfo = &domain.ReleaseInfo{MaxSemverVersion: &domain.VersionDetail{Version: "0.2.13"}}
+	analyses["fixed"].ReleaseInfo = &domain.ReleaseInfo{StableVersion: &domain.VersionDetail{Version: "0.2.15"}}
+
+	svc := &IntegrationService{osvClient: client}
+	svc.enrichAdvisoryDBState(t.Context(), analyses)
+	if got := rec.requested(); !slices.Equal(got, []string{"crates.io/atty"}) {
+		t.Fatalf("package queries = %v, want one for crates.io/atty", got)
+	}
+	for key, want := range map[string]bool{"stable": true, "max": true, "fixed": false} {
+		state := analyses[key].AdvisoryDBState
+		if state == nil || state.Unmaintained != want {
+			t.Fatalf("%s: got %+v, want a successful lookup with Unmaintained=%v", key, state, want)
+		}
+		if analyses[key].EOL.State != "" {
+			t.Errorf("%s: maintenance mark changed EOL state", key)
+		}
+	}
+	stable, maxState := analyses["stable"].AdvisoryDBState, analyses["max"].AdvisoryDBState
+	if len(stable.MarkerIDs) != 1 || len(maxState.MarkerIDs) != 1 {
+		t.Fatalf("want one marker each, got %v and %v", stable.MarkerIDs, maxState.MarkerIDs)
+	}
+	stable.MarkerIDs[0] = "changed"
+	if maxState.MarkerIDs[0] != "RUSTSEC-2024-0375" {
+		t.Errorf("independent MaxSemver markers = %v", maxState.MarkerIDs)
 	}
 }

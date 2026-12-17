@@ -1,7 +1,7 @@
 # ADR-0032: A dependency advisory makes a dormant package EOL-Effective only after the dormancy period
 
 Date: 2026-10-29
-Status: Accepted
+Status: Accepted — [ADR-0041](0041-rustsec-maintenance-notices.md) excludes qualifying RustSec maintenance notices from dependency advisory counts.
 
 ## Context
 
