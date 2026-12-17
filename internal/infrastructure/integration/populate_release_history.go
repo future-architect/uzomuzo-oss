@@ -104,6 +104,11 @@ type npmLookup struct {
 // not-found results silently and reports errors and never-started lookups
 // alike, while only an attempted lookup may record unknown.
 func (s *IntegrationService) lookupNpmPackage(ctx context.Context, fullName string) (npmLookup, bool, error) {
+	// Cancelled after dispatch but before the request: nothing was asked, so
+	// report "not found" to runPackageJobs, which drops it and records nothing.
+	if ctx.Err() != nil {
+		return npmLookup{}, false, nil
+	}
 	h, found, err := s.npmClient.GetPublishHistory(ctx, fullName)
 	switch {
 	case err != nil:

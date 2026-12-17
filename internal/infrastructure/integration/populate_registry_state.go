@@ -85,6 +85,11 @@ type registryFacts struct {
 // fetchPyPIRegistryState reports whether PyPI has yanked every release.
 // It also returns the package's publish record from the same response.
 func (s *IntegrationService) fetchPyPIRegistryState(ctx context.Context, name string) (*registryFacts, bool, error) {
+	// Cancelled after dispatch but before the request: nothing was asked, so
+	// report "not found" to runPackageJobs, which drops it and records nothing.
+	if ctx.Err() != nil {
+		return nil, false, nil
+	}
 	info, found, err := s.pypiClient.GetProject(ctx, name)
 	// Every answer is returned as a value so the apply step records existence:
 	// runPackageJobs drops not-found results silently and reports errors and

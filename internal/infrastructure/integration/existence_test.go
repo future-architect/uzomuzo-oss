@@ -392,3 +392,32 @@ func TestExistence_RedirectedOKIsUnknown(t *testing.T) {
 		}
 	})
 }
+
+// TestLookupEntry_CancelledSendsNothing pins that a lookup whose context was
+// cancelled after dispatch, but before its request, sends no request and
+// returns a result runPackageJobs drops, so existence stays absent (ADR-0043).
+func TestLookupEntry_CancelledSendsNothing(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	nc := npmjs.NewClient()
+	nc.SetBaseURL(srv.URL)
+	pc := pypi.NewClient()
+	pc.SetBaseURL(srv.URL)
+	s := &IntegrationService{npmClient: nc, pypiClient: pc}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if l, found, err := s.lookupNpmPackage(ctx, "demo"); found || err != nil || l.existence != "" {
+		t.Errorf("npm: found=%v err=%v existence=%q, want false, nil, empty", found, err, l.existence)
+	}
+	if f, found, err := s.fetchPyPIRegistryState(ctx, "demo"); found || err != nil || f != nil {
+		t.Errorf("pypi: found=%v err=%v facts=%+v, want false, nil, nil", found, err, f)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("requests sent = %d, want 0", n)
+	}
+}
