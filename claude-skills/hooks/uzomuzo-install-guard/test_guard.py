@@ -323,6 +323,47 @@ class SecondReviewRegressionTest(unittest.TestCase):
         self.assertEqual(f.decision, guard.NONE)
 
 
+class ThirdReviewRegressionTest(unittest.TestCase):
+    """Inputs from the third review."""
+
+    def test_private_names_are_not_scanned(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "sub"))
+            with open(os.path.join(d, "sub", ".npmrc"), "w", encoding="utf-8") as fh:
+                fh.write("registry=https://npm.corp.example/\n")
+            with open(os.path.join(d, "pip.conf"), "w", encoding="utf-8") as fh:
+                fh.write("[global]\nindex_url=https://private.example/simple\n")
+            with open(os.path.join(d, "pyproject.toml"), "w", encoding="utf-8") as fh:
+                fh.write("[tool.uv.pip]\nindex-url = 'https://private.example/simple'\n")
+            cases = [
+                ("PIP_CONFIG_FILE=$PWD/private.conf pip install internal", {}),
+                ("pip install -qi https://private.example/simple internal", {}),
+                ("uv pip install internal", {}),
+                ("false && export PIP_INDEX_URL=https://pypi.org/simple || pip install internal", {"PIP_INDEX_URL": "https://private.example/simple"}),
+                ("npm --prefix sub i internal", {}),
+                ("pip install internal", {"PIP_CONFIG_FILE": os.path.join(d, "pip.conf")}),
+                ("npm config set registry https://npm.corp.example/ && npm i internal", {}),
+            ]
+            for command, env in cases:
+                with self.subTest(command=command):
+                    e = guard.extract(command, env, d, d)
+                    self.assertEqual(skipped_names(e), ["internal"])
+
+    def test_forms(self):
+        cases = [
+            ("echo ok &&\nnpm i chalk@5.6.1", [("npm", "chalk", "exact", "5.6.1")]),
+            ("npm i chalk@5.6.1+build", [("npm", "chalk", "exact", "5.6.1")]),
+            ("npm i chalk@5.6.1 # example: `npm i`", [("npm", "chalk", "exact", "5.6.1")]),
+            ("pip -qU install x", [("pypi", "x", "none", "")]),
+        ]
+        for command, want in cases:
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[0], want)
+
+    def test_tokens_are_masked(self):
+        self.assertNotIn("FAKE", guard._redact("npm config set //registry.npmjs.org/:_authToken FAKE && npm i x"))
+
+
 FAKE_UZOMUZO = textwrap.dedent(
     """\
     #!/usr/bin/env python3

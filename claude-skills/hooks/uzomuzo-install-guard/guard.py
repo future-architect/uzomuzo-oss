@@ -35,15 +35,16 @@ PUBLIC_PYPI_HOSTS = {"pypi.org", "pypi.python.org", "files.pythonhosted.org"}
 SCAN_TIMEOUT_SECONDS = 50
 COMMAND_LOG_LIMIT = 500
 
-_NPM_EXACT = re.compile(r"^=?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$")
+_NPM_EXACT = re.compile(r"^=?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?$")
 _NPM_NAME = re.compile(r"^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$", re.IGNORECASE)
 _PYPI_REQ = re.compile(r"^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(\[[^\]]*\])?\s*(.*)$")
 # Plain PEP 440 public versions; other spellings are treated as unresolved.
 _PYPI_EXACT = re.compile(r"^==\s*v?(\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?)$", re.IGNORECASE)
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_OPERATOR = re.compile(r"&&|\|\||;;|;&|\|&|&>>|&>|>>|>&|<&|[;&|()<>\n]")
 _REDIRECT = re.compile(r"^\d*(?:[<>]|>>|>&|<&|&>|&>>)")
 _URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
-_SECRET_ARG = re.compile(r"(?i)((?:_auth(?:token)?|_password|password|token)\s*[=:]\s*)\S+")
+_SECRET_ARG = re.compile(r"(?i)(\S*(?:_auth|authtoken|password|token)\S*?(?:\s*[=:]\s*|\s+))[^\s=:]\S*")
 
 # Per-manager options that take a separate value. Anything else starting with
 # "-" is a flag. Separate tables because the same letter means different
@@ -165,7 +166,14 @@ def tokenize(command: str) -> list[tuple[str, list[str]]] | None:
         return None
     segments: list[tuple[str, list[str]]] = [("", [])]
     skip_next = False
+    expanded: list[str] = []
     for tok in raw:
+        if tok and set(tok) <= set(";&|<>()\n"):
+            # shlex groups a run of punctuation ("&&\n", ";\n"); split it into operators.
+            expanded.extend(_OPERATOR.findall(tok))
+        else:
+            expanded.append(tok)
+    for tok in expanded:
         if skip_next:
             skip_next = False
             continue
@@ -189,7 +197,8 @@ def tokenize(command: str) -> list[tuple[str, list[str]]] | None:
 def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extraction:
     """Extract packages from every install command in a shell command line."""
     result = Extraction()
-    if "$(" in command or "`" in command or "<(" in command:
+    visible = strip_comments(command)
+    if "$(" in visible or "`" in visible or "<(" in visible:
         if _looks_like_install(command):
             result.notes.append("not checked: the install command uses shell substitution")
         return result
@@ -201,7 +210,7 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
     shell = Shell(cwd=cwd, env=dict(env), home=home)
     conditional_change = False
     for sep, seg in segments:
-        if sep in (";", "&", "|") and conditional_change:
+        if sep in (";", "&", "|", "||") and conditional_change:
             # A cd/export inside an && / || chain may not have run.
             shell.cwd_known = False
             shell.env_known = False
@@ -227,6 +236,10 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
         shell.env = seg_env  # bare assignments persist in the shell
         return
     head = os.path.basename(seg[0])
+    if head in ("npm", "pnpm", "yarn", "pip", "pip3", "uv") and any(w in ("config", "set") for w in seg[1:3]):
+        # A configuration change in the same command line: later installs may use another registry.
+        shell.env_known = False
+        return
     if head == "cd":
         _change_dir(shell, seg[1:])
         return
@@ -317,10 +330,23 @@ def split_options(args: list[str], value_opts: set[str], stop_at_positional: boo
             positional.extend(args[i + 1:])
             break
         if a.startswith("-") and a != "-":
-            if not a.startswith("--") and len(a) > 2 and a[:2] in _SHORT_ATTACHED and a[:2] in value_opts:
-                options.setdefault(a[:2], []).append(a[2:].removeprefix("="))
-                i += 1
-                continue
+            if not a.startswith("--") and len(a) > 2:
+                # Combined short flags (`-qi URL`, `-qiURL`): the first letter that takes a value ends the group.
+                taken = False
+                for j in range(1, len(a)):
+                    opt = "-" + a[j]
+                    if opt in value_opts:
+                        value = a[j + 1:].removeprefix("=")
+                        if not value and i + 1 < len(args):
+                            value = args[i + 1]
+                            i += 1
+                        options.setdefault(opt, []).append(value)
+                        taken = True
+                        break
+                    options.setdefault(opt, []).append("")
+                if taken or "=" not in a:
+                    i += 1
+                    continue
             key, eq, val = a.partition("=")
             if abbreviations and key.startswith("--") and key not in value_opts:
                 matches = [o for o in value_opts if o.startswith(key)]
@@ -435,9 +461,13 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell) -> str
     configs.append({k[len("npm_config_"):]: v for k, v in env.items() if k.lower().startswith("npm_config_")})
     if not shell.cwd_known or not shell.env_known:
         return "registry configuration unknown (an earlier cd or export may not have run)"
+    npm_vars = [v for k, v in env.items() if k.lower().startswith("npm_config_")]
+    if _unexpanded(*npm_vars, *cli.values()):
+        return "registry configuration unknown (unexpanded shell variable)"
     userconfig = cli.get("userconfig") or _env_get(env, "npm_config_userconfig") or os.path.join(shell.home, ".npmrc")
     globalconfig = cli.get("globalconfig") or _env_get(env, "npm_config_globalconfig")
-    for path in (".npmrc", userconfig, globalconfig):
+    prefix = cli.get("prefix") or cli.get("C") or ""
+    for path in (".npmrc", os.path.join(prefix, ".npmrc") if prefix else "", userconfig, globalconfig):
         if not path:
             continue
         entries = _read_npmrc(os.path.join(shell.cwd, path))
@@ -521,13 +551,16 @@ def _pip_conf_values(path: str, skip_index_url: bool = False) -> tuple[list[str]
         return [], True
     urls: list[str] = []
     for section in parser.sections():
-        for key in ("index-url", "extra-index-url", "find-links"):
-            if key == "index-url" and skip_index_url:
+        for option in parser.options(section):
+            key = option.replace("_", "-")
+            if key not in ("index-url", "extra-index-url", "find-links", "no-index"):
                 continue
-            if parser.has_option(section, key):
-                urls.extend(parser.get(section, key).split())
-        if parser.has_option(section, "no-index") and _truthy(parser.get(section, "no-index")):
-            urls.append("no-index")
+            value = parser.get(section, option)
+            if key == "no-index":
+                if _truthy(value):
+                    urls.append("no-index")
+            elif not (key == "index-url" and skip_index_url):
+                urls.extend(value.split())
     return urls, False
 
 
@@ -535,9 +568,17 @@ def _truthy(value: str) -> bool:
     return value.strip().lower() not in ("", "0", "false", "no", "off")
 
 
+def _unexpanded(*values: str) -> bool:
+    """True when a setting still holds a shell variable the hook cannot expand."""
+    return any("$" in v for v in values if v)
+
+
 def _pip_override(options: dict[str, list[str]], shell: Shell) -> str:
     """pip: the command line replaces the index URL from the environment and pip.conf; extra indexes add up."""
     env = shell.env
+    pip_vars = [v for k, v in env.items() if k.upper().startswith("PIP_")]
+    if _unexpanded(*pip_vars, *[v for vals in options.values() for v in vals]):
+        return "package index configuration unknown (unexpanded shell variable)"
     if not shell.cwd_known or not shell.env_known:
         return "package index configuration unknown (an earlier cd or export may not have run)"
     if "--no-index" in options or _truthy(_env_get(env, "PIP_NO_INDEX")):
@@ -572,6 +613,9 @@ def _uv_index_url(value: str) -> str:
 
 def _uv_override(options: dict[str, list[str]], shell: Shell) -> str:
     env = shell.env
+    uv_vars = [v for k, v in env.items() if k.upper().startswith("UV_")]
+    if _unexpanded(*uv_vars, *[v for vals in options.values() for v in vals]):
+        return "package index configuration unknown (unexpanded shell variable)"
     if not shell.cwd_known or not shell.env_known:
         return "package index configuration unknown (an earlier cd or export may not have run)"
     if "--no-index" in options or _truthy(_env_get(env, "UV_NO_INDEX")):
@@ -584,6 +628,8 @@ def _uv_override(options: dict[str, list[str]], shell: Shell) -> str:
     xdg = _env_get(env, "XDG_CONFIG_HOME") or os.path.join(shell.home, ".config")
     config_file = (options.get("--config-file") or [""])[-1] or _env_get(env, "UV_CONFIG_FILE")
     for path, section in ((os.path.join(shell.cwd, "pyproject.toml"), ("tool", "uv")),
+                          (os.path.join(shell.cwd, "pyproject.toml"), ("tool", "uv", "pip")),
+                          (os.path.join(shell.cwd, "uv.toml"), ("pip",)),
                           (os.path.join(shell.cwd, "uv.toml"), ()),
                           (os.path.join(xdg, "uv", "uv.toml"), ()),
                           (os.path.join(shell.cwd, config_file) if config_file else "", ())):
