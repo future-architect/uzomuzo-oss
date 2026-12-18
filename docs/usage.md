@@ -703,8 +703,8 @@ the public registry answered when the scan asked it about the package:
   the requested package, and not show that every version was unpublished.
 - `not_found`: the registry host the scan asked answered HTTP 404, or an npm
   response shows that every version of the package was unpublished (npm also
-  answers 404 when installing such a package, and anyone can register the name
-  again).
+  answers 404 when installing such a package; npm blocks republishing under
+  that name for 24 hours, and a published `name@version` can never be reused).
 - `unknown`: the scan asked and got no clear answer:
   - a failure other than 404, such as 403, 429, 5xx, a timeout, or a
     response that is not valid JSON;
