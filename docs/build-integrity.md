@@ -51,7 +51,7 @@ A minimum of **3 evaluated signals** is required for grading. Below this thresho
 ```
 STATUS     PURL                           LIFECYCLE       BUILD
 ✅ ok       pkg:golang/go.uber.org/zap     Active          Hardened 8.1
-⚠️ caution  pkg:npm/lodash                 Legacy-Safe     Moderate 4.2
+✅ ok       pkg:npm/lodash                 Legacy-Safe     Moderate 6.1
 🔴 replace  pkg:pypi/old-lib               EOL-Confirmed   —
 ✅ ok       pkg:npm/some-private-pkg       Active          —
 ```
@@ -64,7 +64,7 @@ The detail view shows individual signal scores in a compact 2-column layout. Cri
 
 ```
 ├─ Build Integrity ─────────────────────────────────────────
-│ ⚠️ Moderate 4.2/10 (4/6)
+│ ⚠️ Moderate 6.1/10 (4/6)
 │ Dangerous Workflow  10  Branch Protection    —
 │ Code Review          9  Token Permissions    —
 │ Binary Artifacts     0  Pinned Deps          3
@@ -78,10 +78,10 @@ Build Integrity is hidden for EOL packages (verdict `replace`) since build pipel
 ```json
 {
   "purl": "pkg:npm/lodash@4.17.21",
-  "verdict": "caution",
+  "verdict": "ok",
   "lifecycle": "Legacy-Safe",
   "build_integrity": "Moderate",
-  "build_integrity_score": 4.2
+  "build_integrity_score": 6.1
 }
 ```
 

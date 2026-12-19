@@ -105,10 +105,11 @@ Put both binaries in a directory on your `PATH` (`go install` uses `go env GOBIN
 
 ## Common uses
 
-**Your project's dependencies.** In a Go module, run `uzomuzo scan` with no arguments; it reads `go.mod`. For other languages, generate a CycloneDX JSON SBOM with Trivy or Syft and pipe it in:
+**Your project's dependencies.** In a Go module, run `uzomuzo scan` with no arguments and nothing piped in; it reads `go.mod`. Piped input takes priority, so in scripts and CI use `uzomuzo scan --file go.mod`. For other languages, generate a CycloneDX JSON SBOM with Trivy or Syft and pipe it in:
 
 ```bash
 uzomuzo scan                                          # reads go.mod in the current directory
+uzomuzo scan --file go.mod                            # the same, for scripts and CI
 trivy fs . --format cyclonedx | uzomuzo scan --sbom -  # reads the SBOM from standard input
 ```
 
@@ -148,7 +149,7 @@ Each package gets one of seven lifecycle labels. The table shows the usual signa
 | **Legacy-Safe** | No recent activity, but little sign of vulnerability risk: frozen and stable | `ok` |
 | **Stalled** | Maintenance is declining, but nothing declares the end | `caution` |
 | **EOL-Scheduled** | An end-of-life date is announced but not reached | `caution` |
-| **EOL-Effective** | Not officially ended, but unpatched HIGH/CRITICAL advisories and no maintenance | `replace` |
+| **EOL-Effective** | Not officially ended, but unpatched advisories rated HIGH/CRITICAL or unrated, and no maintenance | `replace` |
 | **EOL-Confirmed** | The registry explicitly retires the package or the version (deprecated, yanked, abandoned, relocated) | `replace` |
 | **Review Needed** | Not enough data to decide, or a release pattern a person should check | `review` |
 
@@ -158,7 +159,7 @@ The exact rules for each label, the extra notices (recently published versions, 
 
 ## Dependency Diet
 
-`uzomuzo diet` answers a different question: **which dependency should I remove first, and how hard will it be?** It ranks every direct dependency by how many other packages disappear with it, how many places in your source code use it, and health signals such as its lifecycle label. The SBOM must include the dependency graph (CycloneDX `dependencies`); see [Prerequisites](docs/diet.md#prerequisites) for each language.
+`uzomuzo diet` answers a different question: **which dependency should I remove first, and how hard will it be?** It ranks every direct dependency (except local npm workspace packages) by how many other packages disappear with it, how many places in your source code use it, and health signals such as its lifecycle label. The SBOM must include the dependency graph (CycloneDX `dependencies`); see [Prerequisites](docs/diet.md#prerequisites) for each language.
 
 > **Experimental.** Diet only reports; it never edits or removes anything. It can report a dependency that is in use as `unused` or `trivial`, so check before removing one ([Accuracy](docs/diet.md#accuracy)). It needs the separate `uzomuzo-diet` binary (see [Installation](#installation)).
 

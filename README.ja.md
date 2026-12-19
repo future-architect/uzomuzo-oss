@@ -34,8 +34,10 @@ go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo@latest
 **2. GitHub のトークンを設定する** (この例では無くても動きますが、あると結果が正確になります):
 
 ```bash
-export GITHUB_TOKEN=$(gh auth token)   # GitHub CLI でログイン済みの場合。公開リポジトリだけなら、権限 (scope) の無いトークンでも足ります
+export GITHUB_TOKEN=$(gh auth token)   # with the GitHub CLI logged in; for public repositories, a token without scopes also works
 ```
+
+GitHub CLI でログイン済みなら、この 1 行で設定できます。公開リポジトリだけを調べるなら、権限 (scope) の無いトークンでも足ります。
 
 **3. パッケージを 2 つ調べる:**
 
@@ -82,8 +84,10 @@ uzomuzo は脆弱性スキャナーの代わりではありません。`ok` は�
 
 ```bash
 go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo@latest
-go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo-diet@latest   # 任意。cgo と C コンパイラが要ります
+go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo-diet@latest   # optional; needs cgo and a C compiler
 ```
+
+2 行目の `uzomuzo-diet` は任意です。入れるには cgo と C コンパイラが要ります。
 
 **ソースからビルドする:**
 
@@ -91,8 +95,10 @@ go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo-diet@latest   # �
 git clone https://github.com/future-architect/uzomuzo-oss.git
 cd uzomuzo-oss
 go build -o uzomuzo ./cmd/uzomuzo
-CGO_ENABLED=1 go build -o uzomuzo-diet ./cmd/uzomuzo-diet  # C コンパイラが要ります
+CGO_ENABLED=1 go build -o uzomuzo-diet ./cmd/uzomuzo-diet  # requires a C compiler
 ```
+
+`uzomuzo-diet` のビルドには C コンパイラが要ります。
 
 できた 2 つのバイナリは、`PATH` の通ったディレクトリに置いてください (`go install` は `go env GOBIN` に、それが空なら `$(go env GOPATH)/bin` に置きます)。`uzomuzo diet` は `PATH` から `uzomuzo-diet` を探して動かします。
 
@@ -100,12 +106,15 @@ CGO_ENABLED=1 go build -o uzomuzo-diet ./cmd/uzomuzo-diet  # C コンパイラ�
 
 ## よくある使い方
 
-**自分のプロジェクトの依存パッケージを調べる。** Go モジュールのディレクトリで引数なしの `uzomuzo scan` を実行すると、そこの `go.mod` を読みます。ほかの言語では、Trivy や Syft で CycloneDX 形式 (JSON) の SBOM を作り、パイプで渡します。
+**自分のプロジェクトの依存パッケージを調べる。** Go モジュールのディレクトリで、引数もパイプの入力も付けずに `uzomuzo scan` を実行すると、そこの `go.mod` を読みます。パイプの入力があるとそちらを先に読むので、スクリプトや CI では `uzomuzo scan --file go.mod` と書いてください。ほかの言語では、Trivy や Syft で CycloneDX 形式 (JSON) の SBOM を作り、パイプで渡します。
 
 ```bash
-uzomuzo scan                                          # 今いるディレクトリの go.mod を読む
-trivy fs . --format cyclonedx | uzomuzo scan --sbom -  # 標準入力から SBOM を読む
+uzomuzo scan                                          # reads go.mod in the current directory
+uzomuzo scan --file go.mod                            # the same, for scripts and CI
+trivy fs . --format cyclonedx | uzomuzo scan --sbom -  # reads the SBOM from standard input
 ```
+
+1 行目と 2 行目は今いるディレクトリの `go.mod` を読み、3 行目は標準入力から SBOM を読みます。
 
 SBOM や `go.mod` に直接依存かどうかが書かれていれば、既定では直接依存だけを調べます。間接依存の問題は、それを引き込んでいる直接依存を更新して直すからです。間接依存は調べないので、`--fail-on` の判定にも入りません。間接依存も調べるには `--show-transitive` を付けます。
 
@@ -143,7 +152,7 @@ uzomuzo scan --file .github/workflows/ci.yml
 | **Legacy-Safe** | 最近の動きは無いが、脆弱性の危険はほとんど見当たらない。止まったまま安定している | `ok` |
 | **Stalled** | 保守の動きが減ってきているが、終了の宣言は無い | `caution` |
 | **EOL-Scheduled** | 保守終了の予定日が公表されているが、その日はまだ来ていない | `caution` |
-| **EOL-Effective** | 公式には終わっていないが、深刻度が HIGH・CRITICAL の脆弱性が直されず、保守もされていない | `replace` |
+| **EOL-Effective** | 公式には終わっていないが、深刻度が HIGH・CRITICAL か不明の脆弱性が直されず、保守もされていない | `replace` |
 | **EOL-Confirmed** | レジストリが、パッケージかそのバージョンの終了をはっきり示している (非推奨、取り下げ、放棄、移転) | `replace` |
 | **Review Needed** | 判断に必要なデータが足りない。または、リリースのされ方に人が確かめるべき点がある | `review` |
 
@@ -155,7 +164,7 @@ uzomuzo scan --file .github/workflows/ci.yml
 
 ## Dependency Diet
 
-`uzomuzo diet` は別の問いに答えます。**どの依存パッケージから外すべきか。外すのはどれくらい大変か。** 直接依存を 1 つずつ見て、次の 3 つをもとに順位を付けます。
+`uzomuzo diet` は別の問いに答えます。**どの依存パッケージから外すべきか。外すのはどれくらい大変か。** 直接依存 (npm の workspace 内のパッケージを除く) を 1 つずつ見て、次の 3 つをもとに順位を付けます。
 - 外したときに一緒に消えるパッケージの数
 - 自分のソースコードでそのパッケージを使っている箇所の数
 - 判定 (LIFECYCLE) などの健全性の指標

@@ -1,6 +1,6 @@
 # Sample Output
 
-Example output for each lifecycle state. Every block marked `begin:output` is
+Example output for selected lifecycle states. Every block marked `begin:output` is
 regenerated from a real run of `uzomuzo` (see
 [Documentation Output Examples](development.md#documentation-output-examples-update-doc-examples)),
 so star counts, dates and even a package's label can change between refreshes.
@@ -9,7 +9,7 @@ The headings describe the output as of the last refresh.
 For what each STATUS and LIFECYCLE value means, see
 [Lifecycle Classification](../README.md#lifecycle-classification).
 
-## Detailed format, one package per lifecycle state
+## Detailed format, selected lifecycle states
 
 ### Active — `express`
 
@@ -196,8 +196,9 @@ STATUS     PURL                                          LIFECYCLE           BUI
 <!-- end:output:jwt-go-detailed -->
 
 Archived, relocated to `golang-jwt/jwt`, and carrying unpatched HIGH
-advisories, so you might expect EOL-Confirmed. Go has no registry-level
-deprecation signal, so uzomuzo does not declare end-of-life on the archive flag
+advisories, so you might expect EOL-Confirmed. No deprecation signal was found
+for this module (uzomuzo also checks the deps.dev deprecation flag for Go
+modules), and uzomuzo does not declare end-of-life on the archive flag
 alone ([ADR-0020](adr/0020-archived-registry-liveness.md)): the label stays
 **Stalled**, the table appends `· archived`, and the status is `replace`.
 **Migrate to `golang-jwt/jwt`.**
@@ -243,8 +244,8 @@ STATUS     PURL                 LIFECYCLE      BUILD
 ```
 <!-- end:output:dicer-detailed-states -->
 
-No deprecation and no archived repository, yet `dicer` has an unpatched ReDoS
-advisory (CVSS 7.5, HIGH) and no human commits for over two years. An SCA tool
+No deprecation and no archived repository, yet `dicer` has an unpatched denial-of-service
+advisory (a crash in its header parser) (CVSS 7.5, HIGH) and no human commits for over two years. An SCA tool
 reports one CVE and moves on; uzomuzo treats the combination of an unpatched
 HIGH/CRITICAL advisory and absent maintenance as **effectively end-of-life**.
 
@@ -394,43 +395,67 @@ in.
 
 ## GitHub Actions workflow input
 
-This block is not regenerated; it shows the shape of the output.
+This block is not regenerated; it was captured on 2026-12-20 from a workflow
+that uses `actions/checkout` and `actions/setup-go`, and shows the shape of the
+output.
 
 ```text
 $ uzomuzo scan --file .github/workflows/ci.yml -f detailed
 
+--- Summary Table ---
+STATUS     PURL                                 LIFECYCLE  BUILD
+✅ ok       https://github.com/actions/checkout  Active     —
+✅ ok       https://github.com/actions/setup-go  Active     Moderate 6.3
+
+── Summary ─────────────────────────────────────────────────
+│ 2 dependencies | ✅ 2 ok | ⚠️ 0 caution | 🔴 0 replace | 🔍 0 review
+└───────────────────────────────────────────────────────────
+
+--- Detailed Report ---
+
+--- PURL 1 ---
 ── https://github.com/actions/checkout ─────────────────────
-│ Description: Action for checking out a repo
-│ ✅ Active
-│ Reason: Recent human commits but no recent package publishing; maintenance score unavailable (Scorecard not found)
+│ Unmatched package: pkg:npm/checkout@1.0.1 (not used: it links to https://github.com/bmeck/node-checkout)
+│ Action for checking out a repo
+│ ✅ Active: Active commits, scorecard unavailable
+├─ Signals ─────────────────────────────────────────────────
+│ Last Human Commit: 2026-07-20
+│ Maintained Score: (unavailable)
 ├─ Health ──────────────────────────────────────────────────
-│ 7733 stars
-│ Last Commit: 2026-01-09
-├─ License ─────────────────────────────────────────────────
-│ Project: MIT (github)
-│ Requested Version: (none)
+│ 9077 stars
+│ Last Commit: 2026-07-20
 ├─ Links ───────────────────────────────────────────────────
 │ Homepage: https://github.com/features/actions
 │ Repository: https://github.com/actions/checkout
 └───────────────────────────────────────────────────────────
 
+--- PURL 2 ---
 ── https://github.com/actions/setup-go ─────────────────────
-│ Package: pkg:golang/github.com/actions/setup-go@v6.4.0+incompatible
-│ Description: Set up your GitHub Actions workflow with a specific version of Go
-│ ✅ Active
-│ Reason: Recent stable package version published with recent human commits; maintenance score ≥ 3
+│ Package: pkg:golang/github.com/actions/setup-go
+│ Set up your GitHub Actions workflow with a specific
+│   version of Go
+│ ✅ Active: Actively maintained with recent releases
+├─ Signals ─────────────────────────────────────────────────
+│ Recent Stable Release: true
+│ Last Human Commit: 2026-12-16
+│ Maintained Score: 5/10
 ├─ Health ──────────────────────────────────────────────────
-│ 1673 stars
-│ Score: 6.1/10  Maintained: 10.0/10
-│ Last Commit: 2026-03-17
+│ 1788 stars
+│ Scorecard Overall: 6.1/10  Maintained: 5.0/10
+│ Last Commit: 2026-12-16
 ├─ Releases ────────────────────────────────────────────────
-│ Stable: v6.4.0+incompatible (2026-03-17)
-├─ License ─────────────────────────────────────────────────
-│ MIT (depsdev)
+│ Stable: v7.0.0+incompatible (2026-07-16)
+│ Highest (SemVer): v7.0.1-0.20260928123002-90ad2b35f69f+incompatible (2026-09-28)
+├─ Build Integrity ─────────────────────────────────────────
+│ ⚠️ Moderate 6.3/10 (6/6)
+│ Dangerous Workflow  10  Branch Protection    0
+│ Code Review         10  Token Permissions    0
+│ Binary Artifacts    10  Pinned Deps          7
+│ → https://scorecard.dev/viewer/?uri=github.com%2Factions%2Fsetup-go
 ├─ Links ───────────────────────────────────────────────────
 │ Repository: https://github.com/actions/setup-go
 │ Registry: https://pkg.go.dev/github.com%2Factions%2Fsetup-go
-│ deps.dev: https://deps.dev/go/github.com/actions/setup-go
+│ deps.dev: https://deps.dev/go/github.com%2Factions%2Fsetup-go
 └───────────────────────────────────────────────────────────
 ```
 
