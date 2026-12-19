@@ -158,7 +158,7 @@ uzomuzo scan --file .github/workflows/ci.yml
 `uzomuzo diet` は別の問いに答えます。**どの依存パッケージから外すべきか。外すのはどれくらい大変か。** 直接依存を 1 つずつ見て、次の 3 つをもとに順位を付けます。
 - 外したときに一緒に消えるパッケージの数
 - 自分のソースコードでそのパッケージを使っている箇所の数
-- 判定 (LIFECYCLE) などの保守の状態
+- 判定 (LIFECYCLE) などの健全性の指標
 
 SBOM には依存ツリー (CycloneDX の `dependencies`) が入っている必要があります。言語ごとの準備は [Prerequisites](docs/diet.md#prerequisites) (英語) にあります。
 
@@ -177,7 +177,7 @@ trivy fs . --format cyclonedx | uzomuzo diet --sbom - --source .
 | REMOVES | このパッケージを外すと一緒に消える間接依存の数 |
 | REMAINS | `yes` なら、別のパッケージを通して依存ツリーに残る |
 | IMPORTS / CALLS | このパッケージを使っているファイルの数と呼び出しの数。切り離す手間の目安 |
-| STATUS | ここでは `scan` の判定 (LIFECYCLE) か `Archived` が入る (`ok` や `replace` ではない) |
+| STATUS | ここでは `scan` の判定 (LIFECYCLE) か `Archived` が入る (`ok` や `replace` ではない)。データが無ければ空 |
 
 英語版に載せた fastapi の出力では、`fastapi-cli` は 18 個中 5 位です。使っている箇所は 1 か所だけで、外すと間接依存も 7 個減らせるので、少ない手間で効果が大きい候補です。一方、233 ファイルで使われている `pydantic` (17 位) は、最初に手を付ける候補ではありません。
 

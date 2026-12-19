@@ -194,7 +194,7 @@ RANK  SCORE  EFFORT    PURL                                    REMOVES  REMAINS 
 | REMOVES | Transitive dependencies that disappear when this one is removed |
 | REMAINS | `yes` = still in the tree through another dependency |
 | IMPORTS / CALLS | Source files and call sites that use it: how hard it is to untangle |
-| STATUS | Here, the lifecycle label from `scan` (or `Archived`), not `ok`/`replace` |
+| STATUS | Here, the lifecycle label from `scan` (or `Archived`), not `ok`/`replace`; empty when there is no data |
 
 `fastapi-cli` (rank 5) removes 7 transitive dependencies and is used in one place: a cheap, high-impact removal. `pydantic` (rank 17, used in 233 files) is not where to start.
 

@@ -56,7 +56,7 @@ STATUS     PURL                           LIFECYCLE       BUILD
 ✅ ok       pkg:npm/some-private-pkg       Active          —
 ```
 
-`—` indicates Ungraded (fewer than three Scorecard checks available). The table also shows `—` for every `replace` verdict, because the package should be replaced whatever its build grade.
+`—` indicates Ungraded (fewer than three Scorecard checks available) or no build assessment at all. The table also shows `—` for every `replace` verdict, because the package should be replaced whatever its build grade.
 
 ### Detailed Format
 
