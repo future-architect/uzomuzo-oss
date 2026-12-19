@@ -26,7 +26,7 @@ The fact is recorded apart from the analysis error. A deps.dev miss keeps its er
 
 A 404 from the public registry does not prove the package exists nowhere: a private registry or a mirror may serve the name. The fact therefore never changes the verdict, lifecycle label, exit code, `--fail-on`, SARIF, or table, CSV and detailed output.
 
-An npm package whose every version was unpublished answers 200 with only its `name` and `time`, but installing it answers 404 and anyone can register the name again ([npm unpublish policy](https://docs.npmjs.com/policies/unpublish)). For a consumer that is the same risk as a name that was never published, so it is `not_found`. Both readers of the packument (release history and deprecation check) apply the same rule, so a `found` from the other one cannot hide it. The `package_age` handling of that packument does not change. A packument that has the marker but still lists a version is `found`, since that version can be installed.
+An npm package whose every version was unpublished answers 200 with only its `name` and `time`, but the package can no longer be installed from the public registry, and npm blocks republishing under that name for 24 hours, while a published `name@version` can never be reused ([npm unpublish policy](https://docs.npmjs.com/policies/unpublish)). For a consumer the package is not installable, as with a name that was never published, so it is `not_found`. Both readers of the packument (release history and deprecation check) apply the same rule, so a `found` from the other one cannot hide it. The `package_age` handling of that packument does not change. A packument that has the marker but still lists a version is `found`, since that version can be installed.
 
 A private scoped npm package, such as `@acme/internal-tool`, answers 404 on the public registry and is therefore `not_found`. This is one reason the fact never changes the verdict: the organization's own registry may serve it.
 
@@ -34,4 +34,4 @@ The fact is about the package, not the requested version: a missing pinned versi
 
 ## Consequences
 
-A consumer, such as an install-time check, can tell "nobody has published this name on the public registry" from "deps.dev has not indexed it yet", and ask a person before the name is registered by someone else. `unknown` means only that the registry could not be asked; it is not evidence either way. Version-level absence is not covered by this change, and a placeholder package a registry publishes after removing malware is reported as `found`.
+A consumer, such as an install-time check, can tell "the public registry has no installable package under this name" from "deps.dev has not indexed it yet", and ask a person before installing it. `unknown` means only that the registry could not be asked; it is not evidence either way. Version-level absence is not covered by this change, and a placeholder package a registry publishes after removing malware is reported as `found`.
