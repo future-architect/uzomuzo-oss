@@ -34,7 +34,7 @@ go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo@latest
 **2. GitHub のトークンを設定する** (この例では無くても動きますが、あると結果が正確になります):
 
 ```bash
-export GITHUB_TOKEN=$(gh auth token)   # GitHub CLI でログイン済みの場合。権限 (scope) の無いトークンでも足ります
+export GITHUB_TOKEN=$(gh auth token)   # GitHub CLI でログイン済みの場合。公開リポジトリだけなら、権限 (scope) の無いトークンでも足ります
 ```
 
 **3. パッケージを 2 つ調べる:**
@@ -43,7 +43,7 @@ export GITHUB_TOKEN=$(gh auth token)   # GitHub CLI でログイン済みの場�
 uzomuzo scan -f table pkg:golang/github.com/pkg/errors@v0.9.1 pkg:npm/request@2.88.2
 ```
 
-このコマンドを実行すると、2 行の表が出ます。実際の出力は英語版の [Quick Start](README.md#quick-start) を見てください。そこの出力は、CI が定期的にコマンドを実行して更新しています。
+このコマンドを実行すると、2 行の表が出ます。実際の出力は英語版の [Quick Start](README.md#quick-start) を見てください。英語版の出力は、実際にコマンドを実行した結果で作り直しているので、日本語版には写していません。
 
 結果は次のとおりです。
 - `request` は `replace` (EOL-Confirmed) になります。npm が公式に非推奨にしたからです。
@@ -94,9 +94,9 @@ go build -o uzomuzo ./cmd/uzomuzo
 CGO_ENABLED=1 go build -o uzomuzo-diet ./cmd/uzomuzo-diet  # C コンパイラが要ります
 ```
 
-できた 2 つのバイナリは、`PATH` の通ったディレクトリに置いてください (`go install` は `$(go env GOPATH)/bin` に置きます)。`uzomuzo diet` は `PATH` から `uzomuzo-diet` を探して動かします。
+できた 2 つのバイナリは、`PATH` の通ったディレクトリに置いてください (`go install` は `go env GOBIN` に、それが空なら `$(go env GOPATH)/bin` に置きます)。`uzomuzo diet` は `PATH` から `uzomuzo-diet` を探して動かします。
 
-**GitHub のトークン:** `GITHUB_TOKEN` が無くても uzomuzo は動きますが、警告が出ます。パッケージの情報、Scorecard の点数、脆弱性情報は [deps.dev](https://deps.dev) から取るので、トークンは要りません。一方、コミットの履歴と、リポジトリがアーカイブされているかどうかは GitHub から取るので、トークンが要ります。トークンが無いとこの 2 つを取れず、一部の判定が粗くなります。`--include-actions`、`--fail-on archived`、`--fail-on disabled` は、トークンが無いと実行を断ります。詳しくは [Analysis Precision and `GITHUB_TOKEN`](docs/usage.md#analysis-precision-and-github_token) (英語) を見てください。
+**GitHub のトークン:** `GITHUB_TOKEN` が無くても uzomuzo は動きますが、警告が出ます。パッケージの情報、Scorecard の点数、脆弱性情報は [deps.dev](https://deps.dev) から取るので、トークンは要りません。一方、コミットの履歴は GitHub から取るので、トークンが要ります。トークンが無いと一部の判定が粗くなり、リポジトリがアーカイブされていることも、Scorecard が報告したときにしか分かりません。`--include-actions`、`--fail-on archived`、`--fail-on disabled` は、トークンが無いと実行を断ります。詳しくは [Analysis Precision and `GITHUB_TOKEN`](docs/usage.md#analysis-precision-and-github_token) (英語) を見てください。
 
 ## よくある使い方
 
@@ -104,7 +104,7 @@ CGO_ENABLED=1 go build -o uzomuzo-diet ./cmd/uzomuzo-diet  # C コンパイラ�
 
 ```bash
 uzomuzo scan                                          # 今いるディレクトリの go.mod を読む
-trivy fs . --format cyclonedx | uzomuzo scan --sbom -  # SBOM のうち、PURL の付いたパッケージを全部調べる
+trivy fs . --format cyclonedx | uzomuzo scan --sbom -  # 標準入力から SBOM を読む
 ```
 
 SBOM や `go.mod` に直接依存かどうかが書かれていれば、既定では直接依存だけを調べます。間接依存の問題は、それを引き込んでいる直接依存を更新して直すからです。間接依存は調べないので、`--fail-on` の判定にも入りません。間接依存も調べるには `--show-transitive` を付けます。
@@ -158,7 +158,7 @@ uzomuzo scan --file .github/workflows/ci.yml
 `uzomuzo diet` は別の問いに答えます。**どの依存パッケージから外すべきか。外すのはどれくらい大変か。** 直接依存を 1 つずつ見て、次の 3 つをもとに順位を付けます。
 - 外したときに一緒に消えるパッケージの数
 - 自分のソースコードでそのパッケージを使っている箇所の数
-- そのパッケージの判定 (LIFECYCLE)
+- 判定 (LIFECYCLE) などの保守の状態
 
 SBOM には依存ツリー (CycloneDX の `dependencies`) が入っている必要があります。言語ごとの準備は [Prerequisites](docs/diet.md#prerequisites) (英語) にあります。
 
@@ -173,11 +173,11 @@ trivy fs . --format cyclonedx | uzomuzo diet --sbom - --source .
 | 列 | 意味 |
 | --- | --- |
 | SCORE | 外す優先度 (大きいほど先に外す) |
-| EFFORT | 外す手間。trivial (使っている箇所が見つからない) / easy / moderate / hard |
+| EFFORT | 外す手間。trivial (使っている箇所がほとんど、または全く見つからない) / easy / moderate / hard |
 | REMOVES | このパッケージを外すと一緒に消える間接依存の数 |
 | REMAINS | `yes` なら、別のパッケージを通して依存ツリーに残る |
 | IMPORTS / CALLS | このパッケージを使っているファイルの数と呼び出しの数。切り離す手間の目安 |
-| STATUS | ここでは `scan` の判定 (LIFECYCLE) が入る (`ok` や `replace` ではない) |
+| STATUS | ここでは `scan` の判定 (LIFECYCLE) か `Archived` が入る (`ok` や `replace` ではない) |
 
 英語版に載せた fastapi の出力では、`fastapi-cli` は 18 個中 5 位です。使っている箇所は 1 か所だけで、外すと間接依存も 7 個減らせるので、少ない手間で効果が大きい候補です。一方、233 ファイルで使われている `pydantic` (17 位) は、最初に手を付ける候補ではありません。
 

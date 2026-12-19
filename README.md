@@ -27,7 +27,7 @@ go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo@latest
 **2. Set a GitHub token** (optional for this example, but results are more precise with one):
 
 ```bash
-export GITHUB_TOKEN=$(gh auth token)   # with the GitHub CLI logged in; any token without scopes also works
+export GITHUB_TOKEN=$(gh auth token)   # with the GitHub CLI logged in; for public repositories, a token without scopes also works
 ```
 
 **3. Scan two packages:**
@@ -97,11 +97,11 @@ go build -o uzomuzo ./cmd/uzomuzo
 CGO_ENABLED=1 go build -o uzomuzo-diet ./cmd/uzomuzo-diet  # requires a C compiler
 ```
 
-Put both binaries in a directory on your `PATH` (`go install` uses `$(go env GOPATH)/bin`): `uzomuzo diet` looks for `uzomuzo-diet` there.
+Put both binaries in a directory on your `PATH` (`go install` uses `go env GOBIN`, or `$(go env GOPATH)/bin` when that is empty): `uzomuzo diet` looks for `uzomuzo-diet` there.
 
 <a id="assessment-precision-by-data-availability"></a>
 
-**GitHub token.** uzomuzo works without `GITHUB_TOKEN` and prints a warning. Package data, Scorecard metrics and advisories come from [deps.dev](https://deps.dev), which needs no token. Commit history and whether a repository is archived come from GitHub and need a token; without them some labels are less precise. `--include-actions`, `--fail-on archived` and `--fail-on disabled` refuse to run without a token. See [Analysis Precision and `GITHUB_TOKEN`](docs/usage.md#analysis-precision-and-github_token).
+**GitHub token.** uzomuzo works without `GITHUB_TOKEN` and prints a warning. Package data, Scorecard metrics and advisories come from [deps.dev](https://deps.dev), which needs no token. Commit history comes from GitHub and needs a token; without one, some labels are less precise and an archived repository is detected only when Scorecard reports it. `--include-actions`, `--fail-on archived` and `--fail-on disabled` refuse to run without a token. See [Analysis Precision and `GITHUB_TOKEN`](docs/usage.md#analysis-precision-and-github_token).
 
 ## Common uses
 
@@ -109,7 +109,7 @@ Put both binaries in a directory on your `PATH` (`go install` uses `$(go env GOP
 
 ```bash
 uzomuzo scan                                          # reads go.mod in the current directory
-trivy fs . --format cyclonedx | uzomuzo scan --sbom -  # every package in the SBOM that has a PURL
+trivy fs . --format cyclonedx | uzomuzo scan --sbom -  # reads the SBOM from standard input
 ```
 
 By default, uzomuzo checks only direct dependencies when the SBOM or `go.mod` says which ones are direct, because you fix a transitive problem by updating the direct dependency that pulls it in. Transitive ones are not checked and do not count for `--fail-on`; add `--show-transitive` to check them too.
@@ -158,7 +158,7 @@ The exact rules for each label, the extra notices (recently published versions, 
 
 ## Dependency Diet
 
-`uzomuzo diet` answers a different question: **which dependency should I remove first, and how hard will it be?** It ranks every direct dependency by how many other packages disappear with it, how many places in your source code use it, and its lifecycle label. The SBOM must include the dependency graph (CycloneDX `dependencies`); see [Prerequisites](docs/diet.md#prerequisites) for each language.
+`uzomuzo diet` answers a different question: **which dependency should I remove first, and how hard will it be?** It ranks every direct dependency by how many other packages disappear with it, how many places in your source code use it, and health signals such as its lifecycle label. The SBOM must include the dependency graph (CycloneDX `dependencies`); see [Prerequisites](docs/diet.md#prerequisites) for each language.
 
 > **Experimental.** Diet only reports; it never edits or removes anything. It can report a dependency that is in use as `unused` or `trivial`, so check before removing one ([Accuracy](docs/diet.md#accuracy)). It needs the separate `uzomuzo-diet` binary (see [Installation](#installation)).
 
@@ -190,11 +190,11 @@ RANK  SCORE  EFFORT    PURL                                    REMOVES  REMAINS 
 | Column | Meaning |
 | --- | --- |
 | SCORE | Removal priority (higher = remove first) |
-| EFFORT | trivial (no detected use) / easy / moderate / hard |
+| EFFORT | trivial (little or no detected use) / easy / moderate / hard |
 | REMOVES | Transitive dependencies that disappear when this one is removed |
 | REMAINS | `yes` = still in the tree through another dependency |
 | IMPORTS / CALLS | Source files and call sites that use it: how hard it is to untangle |
-| STATUS | Here, the lifecycle label from `scan` (not `ok`/`replace`) |
+| STATUS | Here, the lifecycle label from `scan` (or `Archived`), not `ok`/`replace` |
 
 `fastapi-cli` (rank 5) removes 7 transitive dependencies and is used in one place: a cheap, high-impact removal. `pydantic` (rank 17, used in 233 files) is not where to start.
 
@@ -224,7 +224,7 @@ We scanned major open-source projects with uzomuzo and reported what it found:
 | Grafana | [grafana/grafana#121911](https://github.com/grafana/grafana/issues/121911) | Archived Action in the release pipeline — fixed internally |
 | Vault | [hashicorp/vault#31899](https://github.com/hashicorp/vault/issues/31899) | 3 archived mitchellh packages in the ACL layer |
 | Trivy | [aquasecurity/trivy#10484](https://github.com/aquasecurity/trivy/pull/10484) | Archived go-homedir — replaced with the standard library |
-| Next.js | [vercel/next.js#92479](https://github.com/vercel/next.js/discussions/92479) | Deprecated @vercel/kv — migration to @upstash/redis |
+| Next.js | [vercel/next.js#92479](https://github.com/vercel/next.js/discussions/92479) | Deprecated @vercel/kv — proposed migration to @upstash/redis |
 
 None of these had a CVE, so vulnerability scanners reported nothing. See the [full scan results](docs/case-studies/scan-results-oss-2026-04.md) for 20 major projects.
 
