@@ -11,26 +11,30 @@
 
 **uzomuzo is a command-line tool that tells you whether the open-source packages you depend on are still maintained.**
 
-Give it a package name, a lockfile-derived SBOM, or a `go.mod`, and it prints one line per dependency: what to do (`ok`, `caution`, `replace`, `review`) and why (for example, *the registry has deprecated it* or *nobody has committed for years*). It works for npm, PyPI, Maven, Cargo, Go modules, NuGet, RubyGems, Packagist and Hex.
+Give it a package as a [Package URL](https://github.com/package-url/purl-spec) (PURL, such as `pkg:npm/request@2.88.2`), an SBOM (a machine-readable list of a project's dependencies, which Trivy or Syft can generate), or a `go.mod`, and it prints one line per dependency: what to do (`ok`, `caution`, `replace`, `review`) and why (for example, *the registry has deprecated it* or *nobody has committed for years*). It works for npm, PyPI, Maven, Cargo, Go modules, NuGet, RubyGems, Packagist and Hex.
 
 <!-- demo video: uzomuzo-scan-lifecycle.mp4 (22 s). Replace this comment with the
      https://github.com/user-attachments/assets/... URL on a line of its own. -->
 
 ## Quick Start
 
-**1. Install** (Go 1.25 or later; other ways are under [Installation](#installation)):
+**1. Install** (Go 1.26 or later; pre-built binaries are under [Installation](#installation)):
 
 ```bash
 go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo@latest
 ```
 
-**2. Set a GitHub token** (optional, but results are more precise with one):
+**2. Set a GitHub token** (optional for this example, but results are more precise with one):
 
 ```bash
-export GITHUB_TOKEN=$(gh auth token)   # any token works; no scopes are needed for public repositories
+export GITHUB_TOKEN=$(gh auth token)   # with the GitHub CLI logged in; any token without scopes also works
 ```
 
 **3. Scan two packages:**
+
+```bash
+uzomuzo scan -f table pkg:golang/github.com/pkg/errors@v0.9.1 pkg:npm/request@2.88.2
+```
 
 <!-- begin:output:quickstart-table -->
 ```text
@@ -46,7 +50,7 @@ STATUS      PURL                                     LIFECYCLE      BUILD
 ```
 <!-- end:output:quickstart-table -->
 
-The arguments are [Package URLs](https://github.com/package-url/purl-spec) (`pkg:<ecosystem>/<name>@<version>`). Without `-f table`, uzomuzo also prints a detailed report for each package: the evidence behind the label, its advisories, and links.
+Each argument is a PURL: `pkg:<ecosystem>/<name>@<version>`. Without `-f table`, a scan of up to three inputs also prints a detailed report for each package (the evidence behind the label, its advisories, and links); use `-f detailed` to get it for more.
 
 ### How to read the table
 
@@ -54,19 +58,19 @@ The arguments are [Package URLs](https://github.com/package-url/purl-spec) (`pkg
 | --- | --- | --- |
 | **STATUS** | What should I do? | `ok` keep it · `caution` watch it and plan a migration · `replace` migrate · `review` a person has to look |
 | **LIFECYCLE** | Why? | The maintenance state behind the status, such as Active, Stalled or EOL-Confirmed (all seven are under [Lifecycle Classification](#lifecycle-classification)) |
-| **BUILD** | Can its release build be tampered with? | A grade from OpenSSF Scorecard checks and SLSA provenance ([details](docs/build-integrity.md)); `—` when there is no data |
+| **BUILD** | How hard is it to tamper with its build? | A 0–10 grade from six OpenSSF Scorecard checks, such as code review and pinned dependencies ([details](docs/build-integrity.md)); `—` when there is too little data or the status is already `replace` |
 
 In the example, `request` is `replace` because npm has officially deprecated it (EOL-Confirmed). `pkg/errors` is only `caution`: it has had no release since 2020 and its maintenance score is low (Stalled), but nobody has declared it dead.
 
 ## Why you need it
 
-Vulnerability scanners such as Trivy, Syft and Snyk report **known CVEs**. They do not tell you whether anyone is still maintaining a package. A package with zero CVEs today may already be abandoned, and when a vulnerability is found later, no fix will come.
+Vulnerability scanners such as Trivy, Grype and Snyk report **known CVEs**. They do not tell you whether anyone is still maintaining a package. A package with zero CVEs today may already be abandoned, and when a vulnerability is found later, a fix may never arrive.
 
-For example, `pkg:npm/dicer@0.3.1` is not deprecated and its repository is not archived, so nothing looks wrong. But it has an unpatched HIGH advisory and no human commits for over two years; it sits in Express applications through `busboy → multer`. A scanner reports "1 CVE"; uzomuzo labels it **EOL-Effective** (effectively end-of-life) and says `replace`.
+For example, `pkg:npm/dicer@0.3.1` is not deprecated and its repository is not archived, so nothing looks wrong. But it has an unpatched HIGH advisory and no human commits for over two years. Express applications that use an older `multer` can depend on it through `busboy`. A scanner reports "1 CVE"; uzomuzo labels it **EOL-Effective** (effectively end-of-life) and says `replace`.
 
-📊 We analyzed 16,000 production packages: 48% have lifecycle risk, and SCA tools like Trivy, Syft and cdxgen flag none of them. (Presented at [FIRST VulnCon 2026](https://www.first.org/conference/vulncon26/program#pThe-CVE-Blind-Spot-Defeating-Hidden-EOLs-and-Repo-Jacking-with-Engineering-Triage-Code-Diet) — [slides](docs/presentations/vulncon2026.pdf).)
+📊 Of 16,000 open-source packages used in production systems, 48.5% were Stalled or end-of-life. Counting CVEs does not reveal this. (Presented at [FIRST VulnCon 2026](https://www.first.org/conference/vulncon26/program#pThe-CVE-Blind-Spot-Defeating-Hidden-EOLs-and-Repo-Jacking-with-Engineering-Triage-Code-Diet) — [slides](docs/presentations/vulncon2026.pdf).)
 
-uzomuzo does not replace your vulnerability scanner. Use them together: the scanner finds known CVEs, and uzomuzo finds dependencies nobody is looking after. uzomuzo can even read the SBOM your scanner produces (see below).
+uzomuzo does not replace your vulnerability scanner: `ok` is about maintenance, not about vulnerabilities in the version you use. Use them together: the scanner finds known CVEs, and uzomuzo finds dependencies nobody is looking after. uzomuzo can read the SBOM that Trivy or Syft produces (see below).
 
 ## Installation
 
@@ -93,20 +97,22 @@ go build -o uzomuzo ./cmd/uzomuzo
 CGO_ENABLED=1 go build -o uzomuzo-diet ./cmd/uzomuzo-diet  # requires a C compiler
 ```
 
+Put both binaries in a directory on your `PATH` (`go install` uses `$(go env GOPATH)/bin`): `uzomuzo diet` looks for `uzomuzo-diet` there.
+
 <a id="assessment-precision-by-data-availability"></a>
 
-**GitHub token.** uzomuzo works without `GITHUB_TOKEN` and prints a warning. Package data, Scorecard metrics and advisories come from [deps.dev](https://deps.dev), which needs no token. Commit history and whether a repository is archived come from GitHub and need a token; without them some labels are less precise. See [Analysis Precision and `GITHUB_TOKEN`](docs/usage.md#analysis-precision-and-github_token).
+**GitHub token.** uzomuzo works without `GITHUB_TOKEN` and prints a warning. Package data, Scorecard metrics and advisories come from [deps.dev](https://deps.dev), which needs no token. Commit history and whether a repository is archived come from GitHub and need a token; without them some labels are less precise. `--include-actions`, `--fail-on archived` and `--fail-on disabled` refuse to run without a token. See [Analysis Precision and `GITHUB_TOKEN`](docs/usage.md#analysis-precision-and-github_token).
 
 ## Common uses
 
-**Your project's dependencies.** In a Go module, run `uzomuzo scan` with no arguments; it reads `go.mod`. For other languages, generate a CycloneDX SBOM with Trivy or Syft and pipe it in:
+**Your project's dependencies.** In a Go module, run `uzomuzo scan` with no arguments; it reads `go.mod`. For other languages, generate a CycloneDX JSON SBOM with Trivy or Syft and pipe it in:
 
 ```bash
 uzomuzo scan                                          # reads go.mod in the current directory
-trivy fs . --format cyclonedx | uzomuzo scan --sbom -  # any language Trivy understands
+trivy fs . --format cyclonedx | uzomuzo scan --sbom -  # every package in the SBOM that has a PURL
 ```
 
-Only direct dependencies are listed by default, because you fix a transitive problem by updating the direct dependency that pulls it in. Add `--show-transitive` to see them all.
+By default, uzomuzo checks only direct dependencies when the SBOM or `go.mod` says which ones are direct, because you fix a transitive problem by updating the direct dependency that pulls it in. Transitive ones are not checked and do not count for `--fail-on`; add `--show-transitive` to check them too.
 
 **Stop a CI build.** `--fail-on` makes uzomuzo exit with code 1 when any dependency has one of the listed labels:
 
@@ -114,7 +120,7 @@ Only direct dependencies are listed by default, because you fix a transitive pro
 trivy fs . --format cyclonedx | uzomuzo scan --sbom - --fail-on eol-confirmed,eol-effective
 ```
 
-`eol-confirmed` alone does not catch EOL-Effective packages, so list both. Any non-empty `--fail-on` also fails on a version that an OSV malicious-package advisory names. Other labels and flags (`archived`, `dormant-release`, `--deny-licenses`) are in [CI Gating](docs/usage.md#ci-gating-with---fail-on).
+`eol-confirmed` alone does not catch EOL-Effective packages, so list both. Any non-empty `--fail-on` also fails on a version that [OSV](https://osv.dev) (the open-source vulnerability database) lists as malicious. Other labels and flags (`archived`, `dormant-release`, `--deny-licenses`) are in [CI Gating](docs/usage.md#ci-gating-with---fail-on).
 
 <!-- demo video: uzomuzo-node-ipc-fail-on-malicious.mp4 (24 s, `--fail-on malicious` on
      node-ipc 12.0.1 then 14.0.0). Replace this comment with the
@@ -134,25 +140,25 @@ Every input type and flag is in [Usage](docs/usage.md); recipes for Trivy, Syft,
 
 ## Lifecycle Classification
 
-Each package gets one of seven lifecycle labels. The label decides the STATUS column:
+Each package gets one of seven lifecycle labels. The table shows the usual signal behind each label and the STATUS it leads to:
 
 | Label | Meaning | STATUS |
 | --- | --- | --- |
-| **Active** | Recent human commits and releases | `ok` |
-| **Legacy-Safe** | No recent activity, but no recorded advisories: frozen and stable | `ok` |
+| **Active** | Evidence of ongoing maintenance, such as recent human commits or releases | `ok` |
+| **Legacy-Safe** | No recent activity, but little sign of vulnerability risk: frozen and stable | `ok` |
 | **Stalled** | Maintenance is declining, but nothing declares the end | `caution` |
 | **EOL-Scheduled** | An end-of-life date is announced but not reached | `caution` |
 | **EOL-Effective** | Not officially ended, but unpatched HIGH/CRITICAL advisories and no maintenance | `replace` |
-| **EOL-Confirmed** | The registry declares end-of-life (deprecated, yanked, abandoned, relocated) | `replace` |
+| **EOL-Confirmed** | The registry explicitly retires the package or the version (deprecated, yanked, abandoned, relocated) | `replace` |
 | **Review Needed** | Not enough data to decide, or a release pattern a person should check | `review` |
 
-Two facts make the status `replace` whatever the label: a version named by an OSV malicious-package advisory (the table names the advisory), and an archived repository (the table appends `· archived`).
+Two facts make the status `replace` whatever the label: a version OSV lists as malicious (the table names the advisory), and an archived repository when the analysis succeeded (the table appends `· archived`).
 
-The exact rules for each label, the extra notices (recently published versions, new packages, packages missing from the registry, npm maintainer e-mail domains) and their JSON fields are in [Lifecycle details](docs/usage.md#lifecycle-details). Example output for every label is in [Sample Output](docs/sample-output.md).
+The exact rules for each label, the extra notices (recently published versions, new packages, packages missing from the registry, npm maintainer e-mail domains) and their JSON fields are in [Lifecycle details](docs/usage.md#lifecycle-details). Example output for most labels is in [Sample Output](docs/sample-output.md).
 
 ## Dependency Diet
 
-`uzomuzo diet` answers a different question: **which dependency should I remove first, and how hard will it be?** It ranks every direct dependency by how much of the dependency tree disappears with it, how often your source code uses it, and its health.
+`uzomuzo diet` answers a different question: **which dependency should I remove first, and how hard will it be?** It ranks every direct dependency by how many other packages disappear with it, how many places in your source code use it, and its lifecycle label. The SBOM must include the dependency graph (CycloneDX `dependencies`); see [Prerequisites](docs/diet.md#prerequisites) for each language.
 
 > **Experimental.** Diet only reports; it never edits or removes anything. It can report a dependency that is in use as `unused` or `trivial`, so check before removing one ([Accuracy](docs/diet.md#accuracy)). It needs the separate `uzomuzo-diet` binary (see [Installation](#installation)).
 
@@ -184,10 +190,11 @@ RANK  SCORE  EFFORT    PURL                                    REMOVES  REMAINS 
 | Column | Meaning |
 | --- | --- |
 | SCORE | Removal priority (higher = remove first) |
-| EFFORT | trivial (0 imports) / easy / moderate / hard |
+| EFFORT | trivial (no detected use) / easy / moderate / hard |
 | REMOVES | Transitive dependencies that disappear when this one is removed |
 | REMAINS | `yes` = still in the tree through another dependency |
 | IMPORTS / CALLS | Source files and call sites that use it: how hard it is to untangle |
+| STATUS | Here, the lifecycle label from `scan` (not `ok`/`replace`) |
 
 `fastapi-cli` (rank 5) removes 7 transitive dependencies and is used in one place: a cheap, high-impact removal. `pydantic` (rank 17, used in 233 files) is not where to start.
 
@@ -195,7 +202,7 @@ Diet reads Go, Python, JavaScript/TypeScript and Java source with [tree-sitter](
 
 ## How uzomuzo compares
 
-| Capability | Trivy / Syft | OpenSSF Scorecard | endoflife.date | **uzomuzo** |
+| Capability | Trivy / Grype | OpenSSF Scorecard | endoflife.date | **uzomuzo** |
 | --- | --- | --- | --- | --- |
 | Known vulnerability scanning | Yes | Partial | No | Partial (via deps.dev) |
 | Single-repo health scoring | No | Yes (17 checks) | No | Yes (via Scorecard) |
@@ -226,7 +233,7 @@ None of these had a CVE, so vulnerability scanners reported nothing. See the [fu
 | Document | Overview |
 | --- | --- |
 | [Usage](docs/usage.md) | Every input type and flag, output formats, `--fail-on`, configuration, logging |
-| [Sample Output](docs/sample-output.md) | Example output for every lifecycle label, table and go.mod input |
+| [Sample Output](docs/sample-output.md) | Example output for most lifecycle labels, table and go.mod input |
 | [Diet Command](docs/diet.md) | Removal ranking: scoring, accuracy, SBOM tools, Claude Code workflow |
 | [Integration Examples](docs/integration-examples.md) | Trivy/Syft, containers, pull-request annotations, scheduled scanning |
 | [Build Integrity](docs/build-integrity.md) | How the BUILD grade is computed |
