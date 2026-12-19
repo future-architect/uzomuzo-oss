@@ -8,11 +8,7 @@ uzomuzo assesses the **supply chain build tamper resistance** of each dependency
 
 ## How It Works
 
-Build integrity is assessed using data already fetched from [deps.dev](https://deps.dev):
-
-- **OpenSSF Scorecard checks** — security practices of the source repository
-- **SLSA Provenance** — whether published artifacts have verified build provenance
-- **Build Attestations** — whether build attestations are verified
+Build integrity is assessed using data already fetched from [deps.dev](https://deps.dev): six **OpenSSF Scorecard checks** that describe the security practices of the source repository (listed under [Signals and Weights](#signals-and-weights)). SLSA provenance and build attestations are not used yet; see the note under that table.
 
 These signals are combined into a single **weighted average score** (0–10) using the official [OpenSSF Scorecard risk-level weights](https://github.com/ossf/scorecard).
 
@@ -56,11 +52,11 @@ A minimum of **3 evaluated signals** is required for grading. Below this thresho
 STATUS     PURL                           LIFECYCLE       BUILD
 ✅ ok       pkg:golang/go.uber.org/zap     Active          Hardened 8.1
 ⚠️ caution  pkg:npm/lodash                 Legacy-Safe     Moderate 4.2
-🔴 replace  pkg:pypi/old-lib               Stalled         Weak 1.3
+🔴 replace  pkg:pypi/old-lib               EOL-Confirmed   —
 ✅ ok       pkg:npm/some-private-pkg       Active          —
 ```
 
-`—` indicates Ungraded (no Scorecard or SLSA data available).
+`—` indicates Ungraded (fewer than three Scorecard checks available). The table also shows `—` for every `replace` verdict, because the package should be replaced whatever its build grade.
 
 ### Detailed Format
 

@@ -62,7 +62,7 @@ Key points:
 - All code must be formatted with `goimports`.
 - All exported identifiers must have godoc comments.
 - Follow the existing patterns in the codebase.
-- English only for source code, comments, and documentation. The one exception is `README.ja.md`, a Japanese translation of `README.md`: if you change `README.md`, update `README.ja.md` in the same pull request (or say in the pull request that it needs a translation).
+- English only for source code, comments, and documentation. The one exception is `README.ja.md`, a Japanese translation of `README.md`: if you change `README.md`, update `README.ja.md` in the same pull request.
 
 ## Commit Message Format
 
