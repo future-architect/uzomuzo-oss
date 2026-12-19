@@ -2,64 +2,65 @@
   "binary": "./uzomuzo",
   "commands": [
     {
-      "id": "dicer-detailed",
-      "args": ["scan", "pkg:npm/dicer@0.3.1", "-f", "detailed"],
+      "id": "quickstart-table",
+      "args": ["scan", "-f", "table", "pkg:golang/github.com/pkg/errors@v0.9.1", "pkg:npm/request@2.88.2"],
       "files": ["README.md"],
-      "fence_lang": "text"
+      "fence_lang": "text",
+      "prepend": "$ uzomuzo scan -f table pkg:golang/github.com/pkg/errors@v0.9.1 pkg:npm/request@2.88.2\n\n"
     },
     {
       "id": "express-detailed",
       "args": ["scan", "pkg:npm/express@4.18.2", "-f", "detailed"],
-      "files": ["README.md"],
-      "fence_lang": "text"
-    },
-    {
-      "id": "moment-detailed",
-      "args": ["scan", "pkg:npm/moment@2.29.4", "-f", "detailed"],
-      "files": ["README.md"],
+      "files": ["docs/sample-output.md"],
       "fence_lang": "text"
     },
     {
       "id": "gorilla-mux-detailed",
       "args": ["scan", "pkg:golang/github.com/gorilla/mux@1.8.1", "-f", "detailed"],
-      "files": ["README.md"],
+      "files": ["docs/sample-output.md"],
+      "fence_lang": "text"
+    },
+    {
+      "id": "pkg-errors-detailed",
+      "args": ["scan", "pkg:golang/github.com/pkg/errors@v0.9.1", "-f", "detailed"],
+      "files": ["docs/sample-output.md"],
       "fence_lang": "text"
     },
     {
       "id": "dicer-detailed-states",
       "args": ["scan", "pkg:npm/dicer@0.3.1", "-f", "detailed"],
-      "files": ["README.md"],
+      "files": ["docs/sample-output.md"],
       "fence_lang": "text"
     },
     {
       "id": "jwt-go-detailed",
       "args": ["scan", "pkg:golang/github.com/dgrijalva/jwt-go@3.2.0", "-f", "detailed"],
-      "files": ["README.md"],
+      "files": ["docs/sample-output.md"],
       "fence_lang": "text"
     },
     {
       "id": "xlsx-detailed",
       "args": ["scan", "pkg:npm/xlsx@0.18.5", "-f", "detailed"],
-      "files": ["README.md"],
+      "files": ["docs/sample-output.md"],
       "fence_lang": "text"
     },
     {
       "id": "request-detailed",
       "args": ["scan", "pkg:npm/request@2.88.2", "-f", "detailed"],
-      "files": ["README.md"],
+      "files": ["docs/sample-output.md"],
       "fence_lang": "text"
     },
     {
       "id": "all-states-table",
-      "args": ["scan", "pkg:npm/express@4.18.2", "pkg:npm/moment@2.29.4", "pkg:golang/github.com/gorilla/mux@1.8.1", "pkg:npm/dicer@0.3.1", "pkg:golang/github.com/dgrijalva/jwt-go@3.2.0", "pkg:npm/request@2.88.2", "-f", "table"],
-      "files": ["README.md"],
+      "args": ["scan", "pkg:npm/express@4.18.2", "pkg:golang/github.com/pkg/errors@v0.9.1", "pkg:golang/github.com/gorilla/mux@1.8.1", "pkg:npm/dicer@0.3.1", "pkg:golang/github.com/dgrijalva/jwt-go@3.2.0", "pkg:npm/request@2.88.2", "-f", "table"],
+      "files": ["docs/sample-output.md"],
       "fence_lang": "text",
-      "prepend": "$ uzomuzo scan pkg:npm/express@4.18.2 pkg:npm/moment@2.29.4 \\\n    pkg:golang/github.com/gorilla/mux@1.8.1 pkg:npm/dicer@0.3.1 \\\n    pkg:golang/github.com/dgrijalva/jwt-go@3.2.0 pkg:npm/request@2.88.2 \\\n    -f table\n\n"
+      "prepend": "$ uzomuzo scan pkg:npm/express@4.18.2 pkg:golang/github.com/pkg/errors@v0.9.1 \\\n    pkg:golang/github.com/gorilla/mux@1.8.1 pkg:npm/dicer@0.3.1 \\\n    pkg:golang/github.com/dgrijalva/jwt-go@3.2.0 pkg:npm/request@2.88.2 \\\n    -f table\n\n"
     },
     {
       "id": "gomod-table",
       "args": ["scan", "--file", "testdata/gomod-doc/go.mod", "-f", "table"],
-      "files": ["README.md"],
+      "files": ["docs/sample-output.md"],
       "fence_lang": "text",
       "prepend": "$ uzomuzo scan --file go.mod -f table\n\n"
     },

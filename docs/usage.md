@@ -739,6 +739,41 @@ still serve a name the public registry does not have, so `existence` does not
 change a verdict, exit code, or `--fail-on` decision, and table, CSV and
 detailed output are unchanged. See [ADR-0043](adr/0043-registry-existence-fact.md).
 
+## Lifecycle details
+
+The README has a one-line summary of each label. This section has the full
+rules and the notices that appear next to a label.
+
+uzomuzo classifies each package into one of seven lifecycle states using a multi-signal decision tree (OpenSSF Scorecard, human commit recency, release activity, registry EOL flags, advisory severity, and unpatched advisory counts):
+
+| Label | Meaning | Action |
+| --- | --- | --- |
+| **Active** | Recent human commits + releases + healthy maintenance score | No action needed |
+| **Legacy-Safe** | No recent activity, but no recorded advisories against the package or, where dependency data exists, its dependencies (or a high Scorecard `Vulnerabilities` score) — frozen and stable | Accept risk or pin version |
+| **Stalled** | Maintenance declining: low score or commits stopped; repository archived/disabled without an explicit end-of-life signal; or RustSec marks the whole crate or a range covering the latest stable release (MaxSemver if no stable release exists) as unmaintained | Monitor; plan migration |
+| **EOL-Confirmed** | Registry explicitly declares end-of-life (deprecated / yanked / abandoned / relocation) | Migrate immediately |
+| **EOL-Effective** | No official EOL, but HIGH/CRITICAL unpatched vulns together with either 2+ yrs without human commits or an advisory database reporting the package unmaintained (without commit data: a last release over 2 years old and a low or missing maintenance score). Where the package's only HIGH advisories are its dependencies', one counts only when it was published over 2 years ago, is not withdrawn, and its database rates it HIGH or CRITICAL or gives no rating; the Scorecard `Vulnerabilities` score branches are separate ([ADR-0032](adr/0032-dependency-advisories-and-dormant-packages.md)) | Migrate; treat as EOL |
+| **EOL-Scheduled** | Future EOL date announced (not yet reached) | Plan migration before EOL date |
+| **Review Needed** | Insufficient data for automated classification; the registry has yanked every release, so no version is offered to normal dependency resolution; or (npm) the version was published in the last 7 days, after a year with no releases, together with versions on other release lines (other major versions, or other minor versions below 1.0) within a day: the way past takeovers of npm packages that had gone quiet have looked, and also how a returning maintainer's last fix to an old line can look ([ADR-0026](adr/0026-dormant-release-burst.md)) | Manual investigation required |
+
+When a dormant package's HIGH advisories are all in its dependencies, the reason names the advisory that decided, and JSON has a `dependency_advisory_age` object with its status, its publication date when known and, when it is too recent to count, the day it will (`eligible_on`). If no dependency advisory qualifies and a failed OSV lookup decided the outcome, the status is `unknown`, the package is `Stalled` for that scan, and a warning counts such packages.
+
+OSV malicious-package advisories are checked separately from the lifecycle label. A version named by a `MAL-` advisory or a GHSA tagged CWE-506 has status `replace` even when its lifecycle is Active or the package has disappeared from a registry. The detailed and table views name the advisory; JSON includes a `malicious` object, and CSV has a `malicious_advisory` column. A failed lookup is shown as `malicious_check: "unknown"` in JSON and produces a warning.
+
+`--fail-on malicious` gates on these advisories. Any other non-empty `--fail-on` selection also fails when a malicious version is found, including a selection containing only `eol-confirmed`. See [ADR-0027](adr/0027-osv-malicious-advisories.md) for the matching rules and limits.
+
+An npm version that came out after a year with no releases is marked as well (a prerelease only when it is part of a burst across release lines), next to whatever lifecycle label it has, for a week after it came out. The table view shows `⚠ 639d silence`, the detailed view explains the release unless a malicious-package advisory already names the version (for a single-line return, also whether an OSV malicious-package record names it yet and when the marker clears), JSON includes a `dormant_release` object, and CSV has a `dormant_release` column. `--fail-on dormant-release` gates on the marker; no other `--fail-on` value implies it, because it is a heuristic, not a finding. See [ADR-0028](adr/0028-dormant-release-marker.md).
+
+The other notices are described in their own sections:
+
+- RustSec `unmaintained` notices for Cargo packages: [Output Formats](#output-formats) (`maintenance_notices`)
+- Archived and disabled repositories: [CI Gating with `--fail-on`](#ci-gating-with---fail-on)
+- Versions published in the last seven days: [Young-release notice](#young-release-notice)
+- Packages first published in the last 45 days: [Package age](#package-age)
+- npm and PyPI names the public registry does not have: [Registry existence](#registry-existence)
+- npm maintainer e-mail domains: [`--maintainer-domain`](#maintainer-e-mail-domains---maintainer-domain)
+- Denied licenses: [`--deny-licenses`](#denied-licenses---deny-licenses)
+
 ## Verdict Mapping
 
 | Verdict | Lifecycle states | Action |
