@@ -192,7 +192,7 @@ golangci-lint run
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
-| `ci.yml` | push / PR | Build, test, lint, doc-examples check |
+| `ci.yml` | push / PR (doc-examples: manual dispatch only) | Build, test, lint; doc-examples refresh when triggered by hand |
 | `dependency-scan.yml` | Monthly cron / manual dispatch | Trivy SBOM generation + `uzomuzo scan` with issue creation |
 | `release.yml` | Tag push | GoReleaser + cosign signing |
 | `codeql.yml` | push / PR / weekly | CodeQL security analysis |
