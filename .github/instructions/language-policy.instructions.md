@@ -21,6 +21,10 @@ Constraints:
 1. `README.md` and `docs/*.md` are the canonical documentation.
 2. When updating documentation, update the English files directly.
 
+Exception: `README.ja.md` is a Japanese translation of `README.md`. `README.md`
+stays the canonical version; when it changes, update `README.ja.md` in the same
+pull request. No other Japanese documentation is allowed.
+
 ## Prohibited Content
 
 - Embedding Japanese text inside source code comments or identifiers.
