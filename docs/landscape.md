@@ -28,6 +28,17 @@ uzomuzo addresses this gap by aggregating signals from multiple authoritative so
 | Batch processing scale | N/A | 1 repo per run | N/A | **5,000+ PURLs per run** |
 | Pluggable EOL catalogs | No | No | No | **Yes (AnalysisEnricher)** |
 
+## What uzomuzo Adds
+
+| Innovation | Why it matters |
+| --- | --- |
+| **Human vs. bot commit separation** | Repositories with only Dependabot/Renovate commits masquerade as maintained. uzomuzo filters automated commits to reveal true human activity. |
+| **7-state lifecycle model** | Binary "EOL or not" is insufficient. Each state maps to a concrete remediation action. |
+| **Ecosystem-aware delivery model** | Go modules deliver via VCS-direct; npm via registry publish. The same "commits without publish" signal means different things per ecosystem. |
+| **Evidence trails** | Every label includes a reason string and decision trace, so security teams can audit *why* a package was flagged. |
+| **Graduated precision** | Runs without a GitHub token (without GitHub commit history and repository state from the API) and warns that results are less precise; a token adds commit history and repository state, including archive detection. |
+| **GitHub Actions supply chain scanning** | CI/CD workflows depend on third-party Actions that are themselves OSS. uzomuzo extracts `uses:` directives, recursively resolves composite actions (including local `./` and `$/` references), and evaluates each Action's lifecycle. |
+
 ## Why Existing Tools Miss the Supply Chain Risk
 
 ### Trivy / Syft: "0 CVEs" Does Not Mean "Safe"

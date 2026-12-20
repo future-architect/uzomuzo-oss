@@ -41,7 +41,9 @@ Never violate the dependency direction. Full rules:
 
 **English only** — source code, comments, error and log messages, CLI output,
 test code and fixtures, and all documentation (`README.md`, `docs/*.md`).
-Japanese text must not appear in source comments or identifiers. Reply to a
+The one exception is `README.ja.md`, a Japanese translation of the canonical
+`README.md`, updated in the same pull request. Japanese text must not appear in
+source comments or identifiers. Reply to a
 chat message in the language the human used.
 
 ## This Repository Is Public

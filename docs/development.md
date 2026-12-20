@@ -146,14 +146,9 @@ Output blocks in Markdown are wrapped with HTML comment markers:
 
 The script (`scripts/update-doc-examples/`) reads command definitions from an embedded `commands.json`, runs each command, and replaces the content between matching markers.
 
-### CI Automation (PR)
+### CI Automation
 
-The `doc-examples` CI job runs on every PR and does two things:
-
-1. **Marker validation** — checks that every command in `commands.json` has matching `begin/end` markers (fast, no API calls)
-2. **Auto-update** — runs `make update-doc-examples`, and if any output blocks changed, commits and pushes the update automatically
-
-This means you don't need to run `make update-doc-examples` locally — CI will do it for you. The auto-commit uses `[skip ci]` to avoid triggering another CI run.
+The `doc-examples` CI job runs only when triggered by hand (`workflow_dispatch`, see below); nothing refreshes the output blocks on a pull request. Run `make update-doc-examples` locally when a change affects the output, or trigger the job after merging. The job regenerates `README.md`, `docs/usage.md`, `docs/sample-output.md` and `docs/assets/juice-shop-eol-result.txt`.
 
 ### Manual Trigger (GitHub UI)
 
@@ -161,7 +156,7 @@ To force-refresh all doc examples:
 
 1. Go to **Actions** tab → **CI** workflow
 2. Click **"Run workflow"** → select the target branch (e.g. `main`) → click **"Run workflow"**
-3. The `doc-examples` job builds the binary, runs all 17 commands, and creates a PR with the changes
+3. The `doc-examples` job builds the binary, runs every command in `commands.json`, and creates a PR with the changes
 
 The manual trigger creates a PR (instead of pushing directly) because branch protection rules prevent direct pushes to `main`. Review and merge the auto-generated PR to apply the updates.
 
@@ -178,7 +173,7 @@ This is useful for periodic refresh (star counts, dependent counts drift over ti
    <!-- end:output:my-new-block -->
    ```
 2. Add a command entry to `scripts/update-doc-examples/commands.json`
-3. Run `make update-doc-examples` to populate the block (or let CI do it)
+3. Run `make update-doc-examples` to populate the block (or trigger the `doc-examples` job)
 
 ## Testing / Quality
 
@@ -197,7 +192,7 @@ golangci-lint run
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
-| `ci.yml` | push / PR | Build, test, lint, doc-examples check |
+| `ci.yml` | push / PR (doc-examples: manual dispatch only) | Build, test, lint; doc-examples refresh when triggered by hand |
 | `dependency-scan.yml` | Monthly cron / manual dispatch | Trivy SBOM generation + `uzomuzo scan` with issue creation |
 | `release.yml` | Tag push | GoReleaser + cosign signing |
 | `codeql.yml` | push / PR / weekly | CodeQL security analysis |

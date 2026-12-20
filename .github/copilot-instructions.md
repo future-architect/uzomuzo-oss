@@ -24,7 +24,7 @@ When performing code review on pull requests, **do not review or comment on Mark
 
 ## Quick Reference
 
-- **Language**: Source code = English only. Docs = English (`README.md`, `docs/*.md`). Respond in the user's language.
+- **Language**: Source code = English only. Docs = English (`README.md`, `docs/*.md`); `README.ja.md` is a Japanese translation of `README.md`. Respond in the user's language.
 - **DDD Layers**: `Interfaces → Application → Domain ← Infrastructure`. Never violate.
 - **Search First**: Always search for existing implementations before writing new code.
 - **Error Handling**: Always wrap errors with `fmt.Errorf("context: %w", err)`.
