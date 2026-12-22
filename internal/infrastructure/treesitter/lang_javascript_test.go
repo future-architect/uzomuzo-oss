@@ -3262,6 +3262,18 @@ func TestAnalyzer_JSDynamicImportSymbols(t *testing.T) {
 			wantSymbols: []string{"f"},
 		},
 		{
+			name:        "quotes inside a string key are part of the name",
+			files:       map[string]string{"a.js": "const { ['run']: f, [\"'run'\"]: g } = await import('dep');\nf();\ng();\n"},
+			wantCalls:   2,
+			wantSymbols: []string{"'run'", "run"},
+		},
+		{
+			name:        "string key with an escape keeps the local name",
+			files:       map[string]string{"a.js": "const { ['r\\u0075n']: g } = await import('dep');\ng();\n"},
+			wantCalls:   1,
+			wantSymbols: []string{"g"},
+		},
+		{
 			name:        "destructured names with default values",
 			files:       map[string]string{"a.js": "const { run = fallback, stop: end = other } = await import('dep');\nrun();\nrun();\nend();\nfallback();\nother();\n"},
 			wantCalls:   3,
@@ -3301,6 +3313,60 @@ func TestAnalyzer_JSDynamicImportSymbols(t *testing.T) {
 			}
 			if ca.APIBreadth != len(tt.wantSymbols) {
 				t.Errorf("APIBreadth = %d, want %d", ca.APIBreadth, len(tt.wantSymbols))
+			}
+		})
+	}
+}
+
+// TestAnalyzer_JSDestructuredConditionalRequire verifies that destructured names
+// belong to the required package only when its value can reach them, not when
+// the package is merely tested.
+func TestAnalyzer_JSDestructuredConditionalRequire(t *testing.T) {
+	tests := []struct {
+		name      string
+		decl      string
+		wantCalls int
+	}{
+		{"nested, condition of a ternary", "const { utils: { run } } = require('dep') ? a : b;", 0},
+		{"nested with defaults, condition of a ternary", "const { utils: { run = fallback } = {} } = require('dep') ? a : b;", 0},
+		{"nested, left side of &&", "const { utils: { run } } = require('dep') && b;", 0},
+		{"nested, compared", "const { utils: { run } } = require('dep') === b;", 0},
+		{"nested, parenthesized condition of a ternary", "const { utils: { run } } = (require('dep')) ? a : b;", 0},
+		{"flat, condition of a ternary", "const { run } = require('dep') ? a : b;", 0},
+		{"flat, left side of &&", "const { run } = require('dep') && b;", 0},
+		{"nested, first ternary branch", "const { utils: { run } } = a ? require('dep') : b;", 2},
+		{"nested, second ternary branch", "const { utils: { run } } = a ? b : require('dep');", 2},
+		{"nested, right side of &&", "const { utils: { run } } = a && require('dep');", 2},
+		{"nested, left side of ||", "const { utils: { run } } = require('dep') || b;", 2},
+		{"nested, right side of ||", "const { utils: { run } } = a || require('dep');", 2},
+		{"nested, left side of ??", "const { utils: { run } } = require('dep') ?? b;", 2},
+		{"nested, right side of ??", "const { utils: { run } } = a ?? require('dep');", 2},
+		{"nested, through another assignment", "const { utils: { run } } = (cached = require('dep'));", 2},
+		{"flat, second ternary branch", "const { run } = a ? b : require('dep');", 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			code := tt.decl + "\nrun();\nrun();\n"
+			if err := os.WriteFile(filepath.Join(dir, "a.js"), []byte(code), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			analyzer := NewAnalyzer()
+			t.Cleanup(analyzer.Close)
+			const purl = "pkg:npm/dep@1.0.0"
+			result, err := analyzer.AnalyzeCoupling(context.Background(), dir, map[string][]string{purl: {"dep"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ca, ok := result[purl]
+			if !ok {
+				t.Fatalf("expected coupling analysis for %s", purl)
+			}
+			if ca.ImportFileCount != 1 {
+				t.Errorf("ImportFileCount = %d, want 1", ca.ImportFileCount)
+			}
+			if ca.CallSiteCount != tt.wantCalls {
+				t.Errorf("CallSiteCount = %d, want %d", ca.CallSiteCount, tt.wantCalls)
 			}
 		})
 	}

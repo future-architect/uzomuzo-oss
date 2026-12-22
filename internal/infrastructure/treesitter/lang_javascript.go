@@ -308,6 +308,9 @@ func extractJSBindings(node *sitter.Node, src []byte) []string {
 					return []string{nameNode.Utf8Text(src)}
 				case "object_pattern":
 					// Destructured: const { X, Y } = require('pkg')
+					if !valueReachesDeclarator(callExpr, declarator) {
+						return nil
+					}
 					var names []string
 					for _, b := range extractCJSDestructuredBindings(nameNode, src) {
 						names = append(names, b.local)
@@ -412,38 +415,60 @@ func extractRequireMemberBinding(top *sitter.Node, src []byte) []string {
 				return nil
 			}
 			return []string{left.Utf8Text(src)}
-		case "parenthesized_expression":
-			// (require('pkg').y) has the same value as the inner expression.
-		case "binary_expression":
-			op := parent.ChildByFieldName("operator")
-			if op == nil {
-				return nil
-			}
-			switch op.Kind() {
-			case "||", "??":
-				// Either operand can be the result.
-			case "&&":
-				// `a && require('pkg').y` yields the member, but
-				// `require('pkg').y && other` yields other when the member is truthy.
-				right := parent.ChildByFieldName("right")
-				if right == nil || right.Id() != child.Id() {
-					return nil
-				}
-			default:
-				return nil
-			}
-		case "ternary_expression":
-			// Either branch can be the result; the condition is only tested.
-			cond := parent.ChildByFieldName("condition")
-			if cond != nil && cond.Id() == child.Id() {
-				return nil
-			}
 		default:
-			return nil
+			if !canYieldOperand(parent, child) {
+				return nil
+			}
 		}
 		child = parent
 	}
 	return nil
+}
+
+// canYieldOperand reports whether expr can evaluate to its operand unchanged.
+func canYieldOperand(expr, operand *sitter.Node) bool {
+	switch expr.Kind() {
+	case "parenthesized_expression":
+		return true
+	case "binary_expression":
+		op := expr.ChildByFieldName("operator")
+		if op == nil {
+			return false
+		}
+		switch op.Kind() {
+		case "||", "??":
+			// Either operand can be the result.
+			return true
+		case "&&":
+			// `a && require('pkg').y` yields the member, but
+			// `require('pkg').y && other` yields other when the member is truthy.
+			right := expr.ChildByFieldName("right")
+			return right != nil && right.Id() == operand.Id()
+		}
+	case "ternary_expression":
+		// Either branch can be the result; the condition is only tested.
+		cond := expr.ChildByFieldName("condition")
+		return cond == nil || cond.Id() != operand.Id()
+	}
+	return false
+}
+
+// valueReachesDeclarator reports whether the value of node can be the one that
+// declarator, an ancestor of node, binds. It is false when node is only tested,
+// as in `const { x } = require('pkg') ? a : b`.
+func valueReachesDeclarator(node, declarator *sitter.Node) bool {
+	child := node
+	for parent := node.Parent(); parent != nil; parent = parent.Parent() {
+		if parent.Id() == declarator.Id() {
+			return true
+		}
+		// `x = value` evaluates to value.
+		if parent.Kind() != "assignment_expression" && !canYieldOperand(parent, child) {
+			return false
+		}
+		child = parent
+	}
+	return false
 }
 
 // startsRequireMemberChain reports whether node (the string or template_string inside
@@ -673,7 +698,8 @@ func extractCJSDestructuredBindings(objectPattern *sitter.Node, src []byte) []js
 }
 
 // jsPropertyKeyName returns the property named by an object pattern key, or ""
-// when a computed key (`[expr]`) is not a string literal.
+// when the name is not plain in the source: a computed key (`[expr]`) that is
+// not a string literal, or a string with escape sequences.
 func jsPropertyKeyName(key *sitter.Node, src []byte) string {
 	if key != nil && key.Kind() == "computed_property_name" {
 		key = key.NamedChild(0)
@@ -684,7 +710,14 @@ func jsPropertyKeyName(key *sitter.Node, src []byte) string {
 	if key == nil {
 		return ""
 	}
-	return strings.Trim(key.Utf8Text(src), `"'`)
+	if key.Kind() == "string" {
+		content := key.NamedChild(0)
+		if key.NamedChildCount() != 1 || content.Kind() != "string_fragment" {
+			return ""
+		}
+		return content.Utf8Text(src)
+	}
+	return key.Utf8Text(src)
 }
 
 // extractPropertyAssignBinding extracts the full member_expression text from a
