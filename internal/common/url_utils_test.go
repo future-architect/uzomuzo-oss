@@ -353,6 +353,8 @@ func TestExtractGitHubOwnerRepo_Accepts(t *testing.T) {
 		{"https://github.com/owner/repo", "owner", "repo"},
 		{"http://github.com/owner/repo", "owner", "repo"},
 		{"github.com/owner/repo", "owner", "repo"},
+		{"www.github.com/owner/repo", "owner", "repo"},
+		{"GitHub.COM/owner/repo", "owner", "repo"},
 		{"owner/repo", "owner", "repo"},
 		{"git@github.com:owner/repo.git", "owner", "repo"},
 		{"git+ssh://git@github.com/owner/repo", "owner", "repo"},

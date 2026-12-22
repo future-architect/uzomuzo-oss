@@ -1,0 +1,22 @@
+{
+  "data": {
+    "repository": {
+      "parent": null
+    },
+    "rateLimit": {
+      "cost": 1,
+      "remaining": 4999,
+      "resetAt": "2030-01-01T00:00:00Z"
+    }
+  },
+  "errors": [
+    {
+      "type": "NOT_FOUND",
+      "path": [
+        "repository",
+        "parent"
+      ],
+      "message": "Could not resolve to a node"
+    }
+  ]
+}

@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,12 +23,17 @@ import (
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/httpclient"
 )
 
-const (
-	// notFoundBody is what GitHub returns both for a repository that does not
-	// exist and for a private one the token cannot see.
-	notFoundBody = `{"data":{"repository":null,"rateLimit":{"cost":1,"remaining":4999,"resetAt":"2030-01-01T00:00:00Z"}},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository with the name 'o/gone'."}]}`
-	foundBody    = `{"data":{"repository":{"isArchived":true,"stargazerCount":7},"rateLimit":{"cost":1,"remaining":4999,"resetAt":"2030-01-01T00:00:00Z"}}}`
-)
+// graphQLReply serves a response from testdata/github_graphql. "not_found" is what
+// GitHub returns both for a repository that does not exist and for a private one the
+// token cannot see.
+func graphQLReply(t *testing.T, name string) stubReply {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("testdata", "github_graphql", name+".json"))
+	if err != nil {
+		t.Fatalf("read GraphQL response: %v", err)
+	}
+	return stubReply{status: http.StatusOK, body: string(body)}
+}
 
 type stubReply struct {
 	status   int
@@ -34,22 +42,29 @@ type stubReply struct {
 	hang     bool   // block until the request context ends
 }
 
-// stubGitHub answers GraphQL queries by repository name, and requests for a
-// github.com page by "/owner/repo" path. A page without an entry is a 404.
+// stubGitHub answers GraphQL queries under "owner/name", github.com pages under
+// "/owner/repo", and pages of any other host under "host/path". A page without an
+// entry is a 404; a query without one fails.
 type stubGitHub map[string]stubReply
 
 func (s stubGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
-	reply, ok := s[req.URL.Path]
-	if !ok {
-		reply = stubReply{status: http.StatusNotFound}
+	key := req.URL.Path
+	if req.URL.Host != "github.com" {
+		key = req.URL.Host + key
 	}
 	if req.URL.Path == "/graphql" {
 		var q GraphQLRequest
 		if err := json.NewDecoder(req.Body).Decode(&q); err != nil {
 			return nil, err
 		}
-		name, _ := q.Variables["name"].(string)
-		reply = s[name]
+		key = fmt.Sprintf("%v/%v", q.Variables["owner"], q.Variables["name"])
+	}
+	reply, ok := s[key]
+	if !ok {
+		if req.URL.Path == "/graphql" {
+			return nil, fmt.Errorf("unexpected GraphQL query for %s", key)
+		}
+		reply = stubReply{status: http.StatusNotFound}
 	}
 	if reply.hang {
 		<-req.Context().Done()
@@ -79,11 +94,11 @@ func fetchOne(t *testing.T, c *Client, a *domain.Analysis) *domain.Analysis {
 	return a
 }
 
-func captureWarnings(t *testing.T) *bytes.Buffer {
+func captureLogs(t *testing.T, level slog.Level) *bytes.Buffer {
 	t.Helper()
 	var logs bytes.Buffer
 	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: level})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return &logs
 }
@@ -151,7 +166,7 @@ func TestFetchRepositoryStates_NotFoundMatchesNoToken(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stub := stubGitHub{"gone": {status: http.StatusOK, body: notFoundBody}}
+			stub := stubGitHub{"o/gone": graphQLReply(t, "not_found")}
 			without := fetchOne(t, newStubClient("", stub), tt.analysis())
 			with := fetchOne(t, newStubClient("test-token", stub), tt.analysis())
 			if !reflect.DeepEqual(with, without) {
@@ -175,19 +190,21 @@ func TestFetchRepositoryStates_LookupFailuresStayErrors(t *testing.T) {
 	}{
 		{name: "bad token", reply: stubReply{status: http.StatusUnauthorized}, is: common.IsAuthenticationError},
 		{name: "http rate limit", reply: stubReply{status: http.StatusTooManyRequests}},
-		{name: "graphql points used up", reply: stubReply{status: http.StatusOK, body: `{"data":{"rateLimit":{"remaining":0}}}`}, is: common.IsRateLimitError},
+		{name: "graphql points used up", reply: graphQLReply(t, "points_used_up"), is: common.IsRateLimitError},
 		{name: "timeout", reply: stubReply{hang: true}, is: common.IsTimeoutError},
 		{name: "server error", reply: stubReply{status: http.StatusBadGateway}},
 		{name: "http not found", reply: stubReply{status: http.StatusNotFound}},
-		{name: "rate limit reported by GraphQL", reply: stubReply{status: http.StatusOK, body: `{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`}, is: common.IsRateLimitError},
-		{name: "forbidden", reply: stubReply{status: http.StatusOK, body: `{"data":{"repository":null},"errors":[{"type":"FORBIDDEN","path":["repository"],"message":"Resource protected by organization SAML enforcement."}]}`}},
-		{name: "not found next to another error", reply: stubReply{status: http.StatusOK, body: `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository"},{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`}, is: common.IsRateLimitError},
-		{name: "not found on a nested field", reply: stubReply{status: http.StatusOK, body: `{"data":{"repository":{"parent":null}},"errors":[{"type":"NOT_FOUND","path":["repository","parent"],"message":"Could not resolve to a node"}]}`}},
-		{name: "not found wording without the type", reply: stubReply{status: http.StatusOK, body: `{"data":{"repository":null},"errors":[{"type":"INTERNAL","path":["repository"],"message":"Could not resolve to a Repository right now"}]}`}},
+		{name: "rate limit reported by GraphQL", reply: graphQLReply(t, "rate_limited"), is: common.IsRateLimitError},
+		{name: "forbidden", reply: graphQLReply(t, "forbidden")},
+		{name: "not found next to a rate limit", reply: graphQLReply(t, "not_found_and_rate_limited"), is: common.IsRateLimitError},
+		{name: "not found next to another error", reply: graphQLReply(t, "not_found_and_internal")},
+		{name: "not found without a path", reply: graphQLReply(t, "not_found_without_path")},
+		{name: "not found on a nested field", reply: graphQLReply(t, "not_found_nested_field")},
+		{name: "not found wording without the type", reply: graphQLReply(t, "not_found_wording_only")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			a := fetchOne(t, newStubClient("test-token", stubGitHub{"r": tt.reply}), &domain.Analysis{
+			a := fetchOne(t, newStubClient("test-token", stubGitHub{"o/r": tt.reply}), &domain.Analysis{
 				RepoURL: "https://github.com/o/r",
 				EOL:     domain.EOLStatus{State: domain.EOLEndOfLife},
 			})
@@ -208,11 +225,11 @@ func TestFetchRepositoryStates_LookupFailuresStayErrors(t *testing.T) {
 }
 
 func TestFetchRepositoryStates_NotFoundDoesNotAffectOtherRepos(t *testing.T) {
-	logs := captureWarnings(t)
+	logs := captureLogs(t, slog.LevelWarn)
 	c := newStubClient("test-token", stubGitHub{
-		"gone":   {status: http.StatusOK, body: notFoundBody},
-		"found":  {status: http.StatusOK, body: foundBody},
-		"broken": {status: http.StatusBadGateway},
+		"o/gone":   graphQLReply(t, "not_found"),
+		"o/found":  graphQLReply(t, "found_archived"),
+		"o/broken": {status: http.StatusBadGateway},
 	})
 	analyses := map[string]*domain.Analysis{}
 	for _, name := range []string{"gone", "found", "broken"} {
@@ -245,49 +262,118 @@ func TestFetchRepositoryStates_NotFoundDoesNotAffectOtherRepos(t *testing.T) {
 	}
 }
 
-// GitHub's API said "not found", and the repository page decides whether the
-// repository was renamed. Only a missing page confirms the answer.
+// After the API answers "not found", the repository page tells whether the repository
+// was renamed. Each row is one page result; the columns are what the API answers for
+// the new location. "Missing" needs every source to agree.
 func TestFetchRepositoryStates_RenameCheck(t *testing.T) {
-	const newURL = "https://github.com/new-owner/found"
-	found := stubReply{status: http.StatusOK, body: foundBody}
-	notFound := stubReply{status: http.StatusOK, body: notFoundBody}
-	redirect := stubReply{status: http.StatusMovedPermanently, location: newURL}
-	page := stubReply{status: http.StatusOK}
-	failed := func(err error) bool { return err != nil && !common.IsResourceNotFoundError(err) }
-	none := func(err error) bool { return err == nil }
+	type outcome string
+	const (
+		read    outcome = "new repository read"
+		missing outcome = "repository missing"
+		failed  outcome = "lookup failed"
+	)
+	ok := stubReply{status: http.StatusOK}
+	notFound := stubReply{status: http.StatusNotFound}
+	forbidden := stubReply{status: http.StatusForbidden}
+	badGateway := stubReply{status: http.StatusBadGateway}
+	to := func(url string) stubReply { return stubReply{status: http.StatusMovedPermanently, location: url} }
+	renamed := to("https://github.com/new-owner/new-repo")
 
-	tests := []struct {
-		name         string
-		repoURL      string
-		stub         stubGitHub
-		wantErr      func(error) bool
-		wantArchived bool // foundBody is archived: proves the new repository was read
+	pages := []struct {
+		name                             string
+		stub                             stubGitHub
+		apiFinds, apiNotFound, apiFailed outcome
 	}{
-		{name: "page missing", stub: stubGitHub{}, wantErr: none},
-		{name: "renamed", stub: stubGitHub{"/o/gone": redirect, "/new-owner/found": page, "found": found}, wantErr: none, wantArchived: true},
-		{name: "renamed, ssh form of the URL", repoURL: "git@github.com:o/gone.git", stub: stubGitHub{"/o/gone": redirect, "/new-owner/found": page, "found": found}, wantErr: none, wantArchived: true},
-		{name: "renamed, then missing", stub: stubGitHub{"/o/gone": redirect, "/new-owner/found": page, "found": notFound}, wantErr: none},
-		{name: "renamed, then the API fails", stub: stubGitHub{"/o/gone": redirect, "/new-owner/found": page, "found": {status: http.StatusBadGateway}}, wantErr: failed},
-		{name: "page times out", stub: stubGitHub{"/o/gone": {hang: true}}, wantErr: common.IsTimeoutError},
-		{name: "page server error", stub: stubGitHub{"/o/gone": {status: http.StatusBadGateway}}, wantErr: failed},
-		{name: "page rate limited", stub: stubGitHub{"/o/gone": {status: http.StatusTooManyRequests}}, wantErr: common.IsRateLimitError},
-		{name: "page forbidden", stub: stubGitHub{"/o/gone": {status: http.StatusForbidden}}, wantErr: failed},
-		{name: "page exists although the API found nothing", stub: stubGitHub{"/o/gone": page}, wantErr: failed},
-		{name: "redirected to a page that is no repository", stub: stubGitHub{"/o/gone": {status: http.StatusFound, location: "https://github.com/login"}, "/login": page}, wantErr: failed},
+		{"404", stubGitHub{"/o/gone": notFound}, missing, missing, missing},
+		{"200", stubGitHub{"/o/gone": ok}, failed, failed, failed},
+		{"403", stubGitHub{"/o/gone": forbidden}, failed, failed, failed},
+		{"429", stubGitHub{"/o/gone": {status: http.StatusTooManyRequests}}, failed, failed, failed},
+		{"5xx", stubGitHub{"/o/gone": badGateway}, failed, failed, failed},
+		{"timeout", stubGitHub{"/o/gone": {hang: true}}, failed, failed, failed},
+		{"redirect to a new name, 404", stubGitHub{"/o/gone": renamed, "/new-owner/new-repo": notFound}, read, missing, failed},
+		{"redirect to a new name, 200", stubGitHub{"/o/gone": renamed, "/new-owner/new-repo": ok}, read, failed, failed},
+		{"redirect to a new name, 403", stubGitHub{"/o/gone": renamed, "/new-owner/new-repo": forbidden}, read, failed, failed},
+		{"redirect to a new name, 5xx", stubGitHub{"/o/gone": renamed, "/new-owner/new-repo": badGateway}, failed, failed, failed},
+		{"redirect to the same name, 404", stubGitHub{"/o/gone": to("https://www.github.com/O/Gone")}, missing, missing, missing},
+		{"redirect to the same name, 200", stubGitHub{"/o/gone": to("https://www.github.com/O/Gone"), "www.github.com/O/Gone": ok}, failed, failed, failed},
+		{"redirect to another host, 404", stubGitHub{"/o/gone": to("https://example.com/new-owner/new-repo")}, failed, failed, failed},
+		{"redirect to another host, 200", stubGitHub{"/o/gone": to("https://example.com/new-owner/new-repo"), "example.com/new-owner/new-repo": ok}, failed, failed, failed},
+		{"redirect to a login page, 200", stubGitHub{"/o/gone": to("https://github.com/login"), "/login": ok}, failed, failed, failed},
+		{"redirect to an SSO page, 200", stubGitHub{"/o/gone": to("https://github.com/orgs/example/sso"), "/orgs/example/sso": ok}, failed, failed, failed},
+		{"redirect to an SSO page, 404", stubGitHub{"/o/gone": to("https://github.com/orgs/example/sso")}, failed, failed, failed},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tt.stub["gone"] = notFound
-			repoURL := tt.repoURL
-			if repoURL == "" {
-				repoURL = "https://github.com/o/gone"
+	for _, page := range pages {
+		for _, api := range []struct {
+			name  string
+			reply stubReply
+			want  outcome
+		}{
+			{"API finds it", graphQLReply(t, "found_archived"), page.apiFinds},
+			{"API does not find it", graphQLReply(t, "not_found"), page.apiNotFound},
+			{"API fails", badGateway, page.apiFailed},
+		} {
+			t.Run(page.name+"/"+api.name, func(t *testing.T) {
+				stub := maps.Clone(page.stub)
+				stub["o/gone"] = graphQLReply(t, "not_found")
+				stub["new-owner/new-repo"] = api.reply
+				stub["orgs/example"] = api.reply // what a careless reading of the SSO address asks for
+				a := fetchOne(t, newStubClient("test-token", stub), &domain.Analysis{RepoURL: "https://github.com/o/gone"})
+
+				got := missing
+				switch {
+				case a.Error != nil:
+					got = failed
+				case a.IsArchived(): // only the new repository is archived
+					got = read
+				}
+				if got != api.want {
+					t.Errorf("got %q (Error = %v), want %q", got, a.Error, api.want)
+				}
+				if common.IsResourceNotFoundError(a.Error) {
+					t.Errorf("Error = %v is typed as not found", a.Error)
+				}
+			})
+		}
+	}
+}
+
+func TestFetchRepositoryStates_RenameCheckKeepsErrorType(t *testing.T) {
+	for name, tt := range map[string]struct {
+		page stubReply
+		is   func(error) bool
+	}{
+		"timeout":    {stubReply{hang: true}, common.IsTimeoutError},
+		"rate limit": {stubReply{status: http.StatusTooManyRequests}, common.IsRateLimitError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := stubGitHub{"o/gone": graphQLReply(t, "not_found"), "/o/gone": tt.page}
+			a := fetchOne(t, newStubClient("test-token", stub), &domain.Analysis{RepoURL: "https://github.com/o/gone"})
+			if !tt.is(a.Error) {
+				t.Errorf("Error = %#v has the wrong type", a.Error)
 			}
-			a := fetchOne(t, newStubClient("test-token", tt.stub), &domain.Analysis{RepoURL: repoURL})
-			if !tt.wantErr(a.Error) {
-				t.Errorf("Error = %v is not the expected outcome", a.Error)
+		})
+	}
+}
+
+// Every accepted spelling must lead to the page of the same repository.
+func TestFetchRepositoryStates_RenameCheckAcceptsURLForms(t *testing.T) {
+	for _, repoURL := range []string{
+		"https://github.com/o/gone",
+		"git@github.com:o/gone.git",
+		"github.com/o/gone",
+		"www.github.com/o/gone",
+		"GitHub.COM/o/gone",
+	} {
+		t.Run(repoURL, func(t *testing.T) {
+			stub := stubGitHub{
+				"o/gone":              graphQLReply(t, "not_found"),
+				"/o/gone":             {status: http.StatusMovedPermanently, location: "https://github.com/new-owner/new-repo"},
+				"/new-owner/new-repo": {status: http.StatusOK},
+				"new-owner/new-repo":  graphQLReply(t, "found_archived"),
 			}
-			if a.IsArchived() != tt.wantArchived {
-				t.Errorf("IsArchived = %t, want %t", a.IsArchived(), tt.wantArchived)
+			a := fetchOne(t, newStubClient("test-token", stub), &domain.Analysis{RepoURL: repoURL})
+			if a.Error != nil || !a.IsArchived() {
+				t.Errorf("Error = %v, IsArchived = %t, want the new repository", a.Error, a.IsArchived())
 			}
 		})
 	}
@@ -311,22 +397,32 @@ func TestFetchRepositoryStates_NotFoundWarning(t *testing.T) {
 		{name: "ten are all listed", repoURLs: repoURLs(10), wantCount: 10, wantListed: 10},
 		{name: "eleventh is only counted", repoURLs: repoURLs(11), wantCount: 11, wantListed: 10},
 		{name: "spellings of one repository count once", repoURLs: []string{"https://github.com/o/r", "github.com/o/r", "git@github.com:o/r.git"}, wantCount: 1, wantListed: 1},
+		{name: "letter case does not make another repository", repoURLs: []string{"https://github.com/o/r", "https://github.com/O/R"}, wantCount: 1, wantListed: 1},
 		{name: "credentials, query and fragment are dropped", repoURLs: []string{"https://user:example-password@github.com/o/%72?token=example-query#example-fragment"}, wantCount: 1, wantListed: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			logs := captureWarnings(t)
-			stub := stubGitHub{"found": {status: http.StatusOK, body: foundBody}, "r": {status: http.StatusOK, body: notFoundBody}}
+			logs := captureLogs(t, slog.LevelDebug)
+			notFound := graphQLReply(t, "not_found")
+			stub := stubGitHub{"o/found": graphQLReply(t, "found_archived"), "o/r": notFound, "O/R": notFound}
 			analyses := map[string]*domain.Analysis{"found": {RepoURL: "https://github.com/o/found"}}
 			for i, u := range tt.repoURLs {
-				stub[fmt.Sprintf("r%02d", i)] = stub["r"]
+				stub[fmt.Sprintf("o/r%02d", i)] = notFound
 				analyses[u] = &domain.Analysis{RepoURL: u}
 			}
 			if err := newStubClient("test-token", stub).FetchRepositoryStates(context.Background(), analyses); err != nil {
 				t.Fatalf("FetchRepositoryStates: %v", err)
 			}
 
-			got := logs.String()
+			if strings.Contains(logs.String(), "example-") {
+				t.Errorf("logs leak parts of the original URL:\n%s", logs)
+			}
+			var got string
+			for line := range strings.Lines(logs.String()) {
+				if strings.Contains(line, "level=WARN") {
+					got += line
+				}
+			}
 			if tt.wantCount == 0 {
 				if got != "" {
 					t.Errorf("unexpected warning:\n%s", got)
@@ -336,11 +432,11 @@ func TestFetchRepositoryStates_NotFoundWarning(t *testing.T) {
 			if !strings.Contains(got, fmt.Sprintf(" count=%d ", tt.wantCount)) {
 				t.Errorf("want count=%d in:\n%s", tt.wantCount, got)
 			}
-			if listed := strings.Count(got, "https://github.com/o/r"); listed != tt.wantListed {
+			if listed := strings.Count(strings.ToLower(got), "https://github.com/o/r"); listed != tt.wantListed {
 				t.Errorf("listed %d repositories, want %d:\n%s", listed, tt.wantListed, got)
 			}
-			if strings.Contains(got, "example-") {
-				t.Errorf("warning leaks parts of the original URL:\n%s", got)
+			if !strings.Contains(got, "msg=github_repositories_not_found ") || !strings.Contains(got, "not visible to this token") {
+				t.Errorf("want the event name and the explanation in:\n%s", got)
 			}
 		})
 	}

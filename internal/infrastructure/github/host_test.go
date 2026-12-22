@@ -2,8 +2,11 @@ package github
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,10 +15,20 @@ import (
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/httpclient"
 )
 
-type countingTransport struct{ calls int }
+type countingTransport struct {
+	calls   int
+	queried []string // "owner/name" of each GraphQL query
+}
 
 func (t *countingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.calls++
+	if req.URL.Path == "/graphql" {
+		var q GraphQLRequest
+		if err := json.NewDecoder(req.Body).Decode(&q); err != nil {
+			return nil, err
+		}
+		t.queried = append(t.queried, fmt.Sprintf("%v/%v", q.Variables["owner"], q.Variables["name"]))
+	}
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok")), Request: req, Header: make(http.Header)}, nil
 }
 
@@ -54,6 +67,13 @@ func TestFetchRepositoryStatesFiltersByGitHubHost(t *testing.T) {
 			if fetched := transport.calls > 0; fetched != tc.wantFetch {
 				t.Fatalf("FetchRepositoryStates(%q) made %d requests, want fetch %t", tc.repoURL, transport.calls, tc.wantFetch)
 			}
+			var want []string
+			if tc.wantFetch {
+				want = []string{"o/r"}
+			}
+			if !slices.Equal(transport.queried, want) {
+				t.Errorf("queried repositories = %v, want %v", transport.queried, want)
+			}
 		})
 	}
 }
@@ -73,7 +93,11 @@ func TestNormalizeRepoURLRequiresGitHubHost(t *testing.T) {
 	}
 	for _, tc := range tests {
 		before := transport.calls
-		got, err := c.normalizeRepoURL(context.Background(), tc.input)
+		finalURL, _, err := c.normalizeRepoURL(context.Background(), tc.input)
+		got := ""
+		if finalURL != nil {
+			got = finalURL.String()
+		}
 		if (err != nil) != tc.wantErr {
 			t.Errorf("normalizeRepoURL(%q) error = %v, want error %t", tc.input, err, tc.wantErr)
 		}

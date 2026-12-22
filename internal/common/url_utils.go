@@ -217,10 +217,9 @@ func ExtractGitHubOwnerRepo(raw string) (string, string, error) {
 		}
 		host = u.Hostname()
 		path = strings.Trim(u.Path, "/")
-	} else if strings.HasPrefix(norm, "github.com/") {
-		host = "github.com"
-		path = strings.TrimPrefix(norm, "github.com/")
-		path = strings.Trim(path, "/")
+	} else if h, rest, ok := strings.Cut(norm, "/"); ok && IsGitHubHost(h) {
+		host = h
+		path = strings.Trim(rest, "/")
 	} else {
 		// Treat as owner/repo
 		host = "github.com"

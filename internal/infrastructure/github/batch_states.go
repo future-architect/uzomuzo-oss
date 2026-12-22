@@ -120,7 +120,7 @@ func (c *Client) FetchRepositoryStates(ctx context.Context, analyses map[string]
 				analysis.Error = repoError
 			} else {
 				slog.Debug("github_repo_error_preserved_existing",
-					"repo_url", analysis.RepoURL,
+					"repo_url", loggableRepoURL(analysis.RepoURL),
 					"github_error", repoError,
 					"existing_error", analysis.Error,
 				)
@@ -190,7 +190,8 @@ func warnRepositoriesNotFound(repoErrors map[string]error) {
 	var urls []string
 	for repoURL, err := range repoErrors {
 		if common.IsResourceNotFoundError(err) {
-			urls = append(urls, loggableRepoURL(repoURL))
+			// GitHub ignores letter case in names, so one repository is listed once.
+			urls = append(urls, strings.ToLower(loggableRepoURL(repoURL)))
 		}
 	}
 	if len(urls) == 0 {
@@ -198,7 +199,8 @@ func warnRepositoriesNotFound(repoErrors map[string]error) {
 	}
 	slices.Sort(urls)
 	urls = slices.Compact(urls)
-	slog.Warn("GitHub repositories not found: deleted, or private and not visible to this token. Commit history and repository state are not checked for them",
+	slog.Warn("github_repositories_not_found",
+		"detail", "Deleted, or private and not visible to this token. Commit history and repository state are not checked for them.",
 		"count", len(urls),
 		"first_repo_urls", urls[:min(len(urls), maxListed)])
 }
@@ -323,7 +325,7 @@ func (c *Client) fetchRepositoryStatesBatch(ctx context.Context, repoURLs []stri
 					"error", result.err)
 			} else {
 				slog.Debug("Failed to fetch repository state",
-					"repo_url", result.repoURL,
+					"repo_url", loggableRepoURL(result.repoURL),
 					"error", result.err)
 			}
 			errs[result.repoURL] = result.err
