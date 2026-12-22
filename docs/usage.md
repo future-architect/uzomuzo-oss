@@ -817,7 +817,11 @@ Setting `GITHUB_TOKEN` adds:
 
 Without commit history, a package that commits but rarely publishes to a registry can be classified as **Stalled**, and an archived repository can go unnoticed. `--fail-on archived` and `--fail-on disabled` refuse to run without a token.
 
-When GitHub cannot find the repository a package names, the package is judged as in a run without a token, and a warning on stderr gives the number of such repositories and lists up to ten. GitHub gives the same answer for a deleted repository and for a private one the token cannot see. For either, `--fail-on archived` matches only when a Scorecard result reports the archive, and `--fail-on disabled` never matches. Other GitHub failures (authentication, permissions, rate limit, timeout) give the verdict `review`.
+When GitHub answers that the repository a package names does not exist, the package is assessed as in a run without a token. GitHub gives the same answer for a deleted repository and for a private one the token cannot see. A warning on stderr gives the number of such repositories and lists up to ten; it follows `LOG_LEVEL`, so `LOG_LEVEL=error` hides it.
+
+For such a repository, the `archived` fact is set only when a Scorecard result reports it, and the `disabled` fact is never set. `--fail-on` can still fail the scan for another reason, such as a malicious version.
+
+Other GitHub failures (authentication, permissions, rate limit, timeout, or a failed check for a renamed repository) are recorded as an analysis error. Exception: when deps.dev does not know the package either, the scan can continue without reporting the GitHub failure.
 
 The token requires no special scopes for public repositories — a default `GITHUB_TOKEN` from GitHub Actions or `gh auth login` is sufficient.
 

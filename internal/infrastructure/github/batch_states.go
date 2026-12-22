@@ -104,8 +104,7 @@ func (c *Client) FetchRepositoryStates(ctx context.Context, analyses map[string]
 		}
 		if common.IsResourceNotFoundError(repoErrors[analysis.RepoURL]) {
 			// Not a failed lookup: GitHub has no data, so leave the analysis as a run
-			// without a token does. Creating Repository here would make the application
-			// layer drop a deps.dev not-found error.
+			// without a token does.
 			setDefaultRepoState(analysis)
 			continue
 		}
@@ -191,16 +190,32 @@ func warnRepositoriesNotFound(repoErrors map[string]error) {
 	var urls []string
 	for repoURL, err := range repoErrors {
 		if common.IsResourceNotFoundError(err) {
-			urls = append(urls, repoURL)
+			urls = append(urls, loggableRepoURL(repoURL))
 		}
 	}
 	if len(urls) == 0 {
 		return
 	}
 	slices.Sort(urls)
+	urls = slices.Compact(urls)
 	slog.Warn("GitHub repositories not found: deleted, or private and not visible to this token. Commit history and repository state are not checked for them",
 		"count", len(urls),
 		"first_repo_urls", urls[:min(len(urls), maxListed)])
+}
+
+// githubRepoURL builds the web address of a repository.
+func githubRepoURL(owner, repo string) string {
+	return "https://github.com/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
+}
+
+// loggableRepoURL rebuilds raw from its owner and repository name. Package
+// metadata supplies raw, so it can carry credentials that must not be logged.
+func loggableRepoURL(raw string) string {
+	owner, repo, err := common.ExtractGitHubOwnerRepo(raw)
+	if err != nil {
+		return "(unparsable repository URL)"
+	}
+	return githubRepoURL(owner, repo)
 }
 
 // isGitHubRepositoryURL reports whether raw identifies a GitHub repository.
@@ -304,7 +319,7 @@ func (c *Client) fetchRepositoryStatesBatch(ctx context.Context, repoURLs []stri
 			if common.IsRateLimitError(result.err) {
 				rateLimitExceeded = true
 				slog.Error("GitHub API rate limit exceeded during batch processing",
-					"repo_url", result.repoURL,
+					"repo_url", loggableRepoURL(result.repoURL),
 					"error", result.err)
 			} else {
 				slog.Debug("Failed to fetch repository state",
@@ -394,18 +409,8 @@ func (c *Client) githubWorker(ctx context.Context, batchCancel context.CancelFun
 
 		repoInfo, err := c.FetchBasicRepositoryInfo(repoCtx, owner, repo)
 		if err != nil {
-			// If repo not found, try to follow redirect to new location once
 			if common.IsResourceNotFoundError(err) {
-				if norm := c.normalizeRepoURL(repoCtx, repoURL); norm != "" && norm != repoURL {
-					if o2, r2, perr := common.ExtractGitHubOwnerRepo(norm); perr == nil {
-						if ri2, e2 := c.FetchBasicRepositoryInfo(repoCtx, o2, r2); e2 == nil {
-							repoInfo = ri2
-							err = nil
-						} else {
-							err = e2
-						}
-					}
-				}
+				repoInfo, err = c.fetchRenamedRepository(repoCtx, owner, repo, err)
 			}
 			if err != nil {
 				// Enhanced error handling with context information

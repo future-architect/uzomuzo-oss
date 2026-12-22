@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -27,17 +28,21 @@ const (
 )
 
 type stubReply struct {
-	status int
-	body   string
-	hang   bool // block until the request context ends
+	status   int
+	body     string
+	location string // redirect target
+	hang     bool   // block until the request context ends
 }
 
-// stubGitHub answers GraphQL queries by repository name and echoes every other
-// request, so the redirect lookup on github.com never reaches the network.
+// stubGitHub answers GraphQL queries by repository name, and requests for a
+// github.com page by "/owner/repo" path. A page without an entry is a 404.
 type stubGitHub map[string]stubReply
 
 func (s stubGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
-	reply := stubReply{status: http.StatusNotFound}
+	reply, ok := s[req.URL.Path]
+	if !ok {
+		reply = stubReply{status: http.StatusNotFound}
+	}
 	if req.URL.Path == "/graphql" {
 		var q GraphQLRequest
 		if err := json.NewDecoder(req.Body).Decode(&q); err != nil {
@@ -50,7 +55,11 @@ func (s stubGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 		<-req.Context().Done()
 		return nil, req.Context().Err()
 	}
-	return &http.Response{StatusCode: reply.status, Body: io.NopCloser(strings.NewReader(reply.body)), Request: req, Header: make(http.Header)}, nil
+	header := make(http.Header)
+	if reply.location != "" {
+		header.Set("Location", reply.location)
+	}
+	return &http.Response{StatusCode: reply.status, Body: io.NopCloser(strings.NewReader(reply.body)), Request: req, Header: header}, nil
 }
 
 func newStubClient(token string, stub stubGitHub) *Client {
@@ -70,14 +79,23 @@ func fetchOne(t *testing.T, c *Client, a *domain.Analysis) *domain.Analysis {
 	return a
 }
 
-func verdictOf(t *testing.T, a *domain.Analysis) audit.Verdict {
+func captureWarnings(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &logs
+}
+
+func assess(t *testing.T, a *domain.Analysis) (domain.MaintenanceStatus, audit.Verdict) {
 	t.Helper()
 	res, err := domain.NewLifecycleAssessorService().Assess(context.Background(), domain.AssessmentInput{Analysis: a, Scores: a.Scores, EOL: a.EOL, Now: time.Now()})
 	if err != nil {
 		t.Fatalf("Assess: %v", err)
 	}
 	a.AxisResults = map[domain.AssessmentAxis]*domain.AssessmentResult{domain.LifecycleAxis: res}
-	return audit.DeriveVerdict(a)
+	return domain.MaintenanceStatus(res.Label), audit.DeriveVerdict(a)
 }
 
 // A repository GitHub cannot find must leave the analysis exactly as a run
@@ -87,6 +105,7 @@ func TestFetchRepositoryStates_NotFoundMatchesNoToken(t *testing.T) {
 	tests := []struct {
 		name        string
 		analysis    func() *domain.Analysis
+		wantLabel   domain.MaintenanceStatus
 		wantVerdict audit.Verdict
 	}{
 		{
@@ -102,6 +121,7 @@ func TestFetchRepositoryStates_NotFoundMatchesNoToken(t *testing.T) {
 					}},
 				}
 			},
+			wantLabel:   domain.LabelEOLEffective,
 			wantVerdict: audit.VerdictReplace,
 		},
 		{
@@ -109,6 +129,7 @@ func TestFetchRepositoryStates_NotFoundMatchesNoToken(t *testing.T) {
 			analysis: func() *domain.Analysis {
 				return &domain.Analysis{RepoURL: repoURL, EOL: domain.EOLStatus{State: domain.EOLEndOfLife}}
 			},
+			wantLabel:   domain.LabelEOLConfirmed,
 			wantVerdict: audit.VerdictReplace,
 		},
 		{
@@ -116,13 +137,15 @@ func TestFetchRepositoryStates_NotFoundMatchesNoToken(t *testing.T) {
 			analysis: func() *domain.Analysis {
 				return &domain.Analysis{RepoURL: repoURL, RepoState: &domain.RepoState{IsArchived: true}}
 			},
+			wantLabel:   domain.LabelStalled,
 			wantVerdict: audit.VerdictReplace,
 		},
 		{
 			name: "package missing from deps.dev keeps its error",
 			analysis: func() *domain.Analysis {
-				return &domain.Analysis{RepoURL: repoURL, Error: common.NewResourceNotFoundError("package not found in deps.dev")}
+				return &domain.Analysis{RepoURL: repoURL, Repository: &domain.Repository{URL: repoURL}, Error: common.NewResourceNotFoundError("package not found in deps.dev")}
 			},
+			wantLabel:   domain.LabelReviewNeeded,
 			wantVerdict: audit.VerdictReview,
 		},
 	}
@@ -134,11 +157,11 @@ func TestFetchRepositoryStates_NotFoundMatchesNoToken(t *testing.T) {
 			if !reflect.DeepEqual(with, without) {
 				t.Errorf("analysis differs\nwith token:    %+v\nwithout token: %+v", with, without)
 			}
-			if got := verdictOf(t, without); got != tt.wantVerdict {
-				t.Errorf("verdict without token = %q, want %q", got, tt.wantVerdict)
-			}
-			if got := verdictOf(t, with); got != tt.wantVerdict {
-				t.Errorf("verdict with token = %q, want %q", got, tt.wantVerdict)
+			for token, a := range map[string]*domain.Analysis{"without": without, "with": with} {
+				label, verdict := assess(t, a)
+				if label != tt.wantLabel || verdict != tt.wantVerdict {
+					t.Errorf("%s token: %q / %q, want %q / %q", token, label, verdict, tt.wantLabel, tt.wantVerdict)
+				}
 			}
 		})
 	}
@@ -156,8 +179,9 @@ func TestFetchRepositoryStates_LookupFailuresStayErrors(t *testing.T) {
 		{name: "timeout", reply: stubReply{hang: true}, is: common.IsTimeoutError},
 		{name: "server error", reply: stubReply{status: http.StatusBadGateway}},
 		{name: "http not found", reply: stubReply{status: http.StatusNotFound}},
+		{name: "rate limit reported by GraphQL", reply: stubReply{status: http.StatusOK, body: `{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`}, is: common.IsRateLimitError},
 		{name: "forbidden", reply: stubReply{status: http.StatusOK, body: `{"data":{"repository":null},"errors":[{"type":"FORBIDDEN","path":["repository"],"message":"Resource protected by organization SAML enforcement."}]}`}},
-		{name: "not found next to another error", reply: stubReply{status: http.StatusOK, body: `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository"},{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`}},
+		{name: "not found next to another error", reply: stubReply{status: http.StatusOK, body: `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository"},{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`}, is: common.IsRateLimitError},
 		{name: "not found on a nested field", reply: stubReply{status: http.StatusOK, body: `{"data":{"repository":{"parent":null}},"errors":[{"type":"NOT_FOUND","path":["repository","parent"],"message":"Could not resolve to a node"}]}`}},
 		{name: "not found wording without the type", reply: stubReply{status: http.StatusOK, body: `{"data":{"repository":null},"errors":[{"type":"INTERNAL","path":["repository"],"message":"Could not resolve to a Repository right now"}]}`}},
 	}
@@ -184,11 +208,7 @@ func TestFetchRepositoryStates_LookupFailuresStayErrors(t *testing.T) {
 }
 
 func TestFetchRepositoryStates_NotFoundDoesNotAffectOtherRepos(t *testing.T) {
-	var logs bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-
+	logs := captureWarnings(t)
 	c := newStubClient("test-token", stubGitHub{
 		"gone":   {status: http.StatusOK, body: notFoundBody},
 		"found":  {status: http.StatusOK, body: foundBody},
@@ -222,5 +242,106 @@ func TestFetchRepositoryStates_NotFoundDoesNotAffectOtherRepos(t *testing.T) {
 	// The reader must be able to tell that this repository was not checked.
 	if got := logs.String(); !strings.Contains(got, "https://github.com/o/gone") || strings.Contains(got, "https://github.com/o/found") {
 		t.Errorf("warning must name only the repository GitHub could not find, got:\n%s", got)
+	}
+}
+
+// GitHub's API said "not found", and the repository page decides whether the
+// repository was renamed. Only a missing page confirms the answer.
+func TestFetchRepositoryStates_RenameCheck(t *testing.T) {
+	const newURL = "https://github.com/new-owner/found"
+	found := stubReply{status: http.StatusOK, body: foundBody}
+	notFound := stubReply{status: http.StatusOK, body: notFoundBody}
+	redirect := stubReply{status: http.StatusMovedPermanently, location: newURL}
+	page := stubReply{status: http.StatusOK}
+	failed := func(err error) bool { return err != nil && !common.IsResourceNotFoundError(err) }
+	none := func(err error) bool { return err == nil }
+
+	tests := []struct {
+		name         string
+		repoURL      string
+		stub         stubGitHub
+		wantErr      func(error) bool
+		wantArchived bool // foundBody is archived: proves the new repository was read
+	}{
+		{name: "page missing", stub: stubGitHub{}, wantErr: none},
+		{name: "renamed", stub: stubGitHub{"/o/gone": redirect, "/new-owner/found": page, "found": found}, wantErr: none, wantArchived: true},
+		{name: "renamed, ssh form of the URL", repoURL: "git@github.com:o/gone.git", stub: stubGitHub{"/o/gone": redirect, "/new-owner/found": page, "found": found}, wantErr: none, wantArchived: true},
+		{name: "renamed, then missing", stub: stubGitHub{"/o/gone": redirect, "/new-owner/found": page, "found": notFound}, wantErr: none},
+		{name: "renamed, then the API fails", stub: stubGitHub{"/o/gone": redirect, "/new-owner/found": page, "found": {status: http.StatusBadGateway}}, wantErr: failed},
+		{name: "page times out", stub: stubGitHub{"/o/gone": {hang: true}}, wantErr: common.IsTimeoutError},
+		{name: "page server error", stub: stubGitHub{"/o/gone": {status: http.StatusBadGateway}}, wantErr: failed},
+		{name: "page rate limited", stub: stubGitHub{"/o/gone": {status: http.StatusTooManyRequests}}, wantErr: common.IsRateLimitError},
+		{name: "page forbidden", stub: stubGitHub{"/o/gone": {status: http.StatusForbidden}}, wantErr: failed},
+		{name: "page exists although the API found nothing", stub: stubGitHub{"/o/gone": page}, wantErr: failed},
+		{name: "redirected to a page that is no repository", stub: stubGitHub{"/o/gone": {status: http.StatusFound, location: "https://github.com/login"}, "/login": page}, wantErr: failed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.stub["gone"] = notFound
+			repoURL := tt.repoURL
+			if repoURL == "" {
+				repoURL = "https://github.com/o/gone"
+			}
+			a := fetchOne(t, newStubClient("test-token", tt.stub), &domain.Analysis{RepoURL: repoURL})
+			if !tt.wantErr(a.Error) {
+				t.Errorf("Error = %v is not the expected outcome", a.Error)
+			}
+			if a.IsArchived() != tt.wantArchived {
+				t.Errorf("IsArchived = %t, want %t", a.IsArchived(), tt.wantArchived)
+			}
+		})
+	}
+}
+
+func TestFetchRepositoryStates_NotFoundWarning(t *testing.T) {
+	repoURLs := func(n int) []string {
+		urls := make([]string, n)
+		for i := range urls {
+			urls[i] = fmt.Sprintf("https://github.com/o/r%02d", i)
+		}
+		return urls
+	}
+	tests := []struct {
+		name       string
+		repoURLs   []string
+		wantCount  int // 0: no warning
+		wantListed int
+	}{
+		{name: "none", repoURLs: nil},
+		{name: "ten are all listed", repoURLs: repoURLs(10), wantCount: 10, wantListed: 10},
+		{name: "eleventh is only counted", repoURLs: repoURLs(11), wantCount: 11, wantListed: 10},
+		{name: "spellings of one repository count once", repoURLs: []string{"https://github.com/o/r", "github.com/o/r", "git@github.com:o/r.git"}, wantCount: 1, wantListed: 1},
+		{name: "credentials, query and fragment are dropped", repoURLs: []string{"https://user:example-password@github.com/o/%72?token=example-query#example-fragment"}, wantCount: 1, wantListed: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureWarnings(t)
+			stub := stubGitHub{"found": {status: http.StatusOK, body: foundBody}, "r": {status: http.StatusOK, body: notFoundBody}}
+			analyses := map[string]*domain.Analysis{"found": {RepoURL: "https://github.com/o/found"}}
+			for i, u := range tt.repoURLs {
+				stub[fmt.Sprintf("r%02d", i)] = stub["r"]
+				analyses[u] = &domain.Analysis{RepoURL: u}
+			}
+			if err := newStubClient("test-token", stub).FetchRepositoryStates(context.Background(), analyses); err != nil {
+				t.Fatalf("FetchRepositoryStates: %v", err)
+			}
+
+			got := logs.String()
+			if tt.wantCount == 0 {
+				if got != "" {
+					t.Errorf("unexpected warning:\n%s", got)
+				}
+				return
+			}
+			if !strings.Contains(got, fmt.Sprintf(" count=%d ", tt.wantCount)) {
+				t.Errorf("want count=%d in:\n%s", tt.wantCount, got)
+			}
+			if listed := strings.Count(got, "https://github.com/o/r"); listed != tt.wantListed {
+				t.Errorf("listed %d repositories, want %d:\n%s", listed, tt.wantListed, got)
+			}
+			if strings.Contains(got, "example-") {
+				t.Errorf("warning leaks parts of the original URL:\n%s", got)
+			}
+		})
 	}
 }

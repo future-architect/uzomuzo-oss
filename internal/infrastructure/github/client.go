@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -334,10 +335,7 @@ func (c *Client) executeGraphQLQuery(ctx context.Context, query string, variable
 	}
 
 	if len(graphqlResp.Errors) > 0 {
-		if isRepositoryNotFound(graphqlResp.Errors) {
-			return nil, common.NewResourceNotFoundError("repository not found").WithContext("errors", graphqlResp.Errors)
-		}
-		return nil, common.NewFetchError("GraphQL query returned errors", nil).WithContext("graphql_errors", graphqlResp.Errors)
+		return nil, classifyGraphQLErrors(graphqlResp.Errors)
 	}
 
 	// Check and handle rate limit information
@@ -364,16 +362,31 @@ func (c *Client) executeGraphQLQuery(ctx context.Context, query string, variable
 	return &graphqlResp.Data.Repository, nil
 }
 
-// isRepositoryNotFound reports whether GitHub answered that the repository does not
-// exist. GitHub gives the same answer for a private repository the token cannot see.
-// Any other error in the response makes the answer inconclusive, so it returns false.
-func isRepositoryNotFound(errs []GraphQLError) bool {
+// ErrRepositoryLookupInconclusive marks a response that reports the repository as not
+// found next to another error, so it does not tell whether the repository exists.
+var ErrRepositoryLookupInconclusive = errors.New("repository not found, but the response also reports another error")
+
+// classifyGraphQLErrors turns the errors of a GraphQL response into a typed error.
+// "Not found" needs every error to say so. GitHub gives that answer both for a
+// repository that does not exist and for a private one the token cannot see.
+func classifyGraphQLErrors(errs []GraphQLError) error {
+	notFound := 0
 	for _, e := range errs {
-		if e.Type != "NOT_FOUND" || len(e.Path) != 1 || e.Path[0] != "repository" {
-			return false
+		switch {
+		case e.Type == "RATE_LIMITED" || e.Type == "RATE_LIMIT":
+			return common.NewRateLimitError("GitHub API rate limit exceeded", nil).WithContext("graphql_errors", errs)
+		case e.Type == "NOT_FOUND" && len(e.Path) == 1 && e.Path[0] == "repository":
+			notFound++
 		}
 	}
-	return len(errs) > 0
+	switch notFound {
+	case 0:
+		return common.NewFetchError("GraphQL query returned errors", nil).WithContext("graphql_errors", errs)
+	case len(errs):
+		return common.NewResourceNotFoundError("repository not found").WithContext("errors", errs)
+	default:
+		return common.NewFetchError("GraphQL query returned errors", ErrRepositoryLookupInconclusive).WithContext("graphql_errors", errs)
+	}
 }
 
 // graphqlEndpoint resolves the GraphQL endpoint from GitHubConfig.BaseURL using the
@@ -414,36 +427,57 @@ func forkSourceFromRepoInfo(info *RepositoryInfo) string {
 	return ""
 }
 
-// normalizeRepoURL follows GitHub redirects for a repository HTML URL and returns the final URL.
-// Best-effort; returns empty string on failure.
-func (c *Client) normalizeRepoURL(ctx context.Context, raw string) string {
-	if raw == "" {
-		return ""
-	}
-	// Ensure scheme
-	urlStr := raw
-	if !strings.HasPrefix(urlStr, "http://") && !strings.HasPrefix(urlStr, "https://") {
-		urlStr = "https://" + urlStr
-	}
-	u, err := url.Parse(urlStr)
-	if err != nil || !common.IsGitHubHost(u.Hostname()) {
-		return ""
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
+// fetchRenamedRepository looks for the new location of a repository the API did not
+// find. It returns notFound only when the repository page is missing too. When the page
+// cannot be checked, or contradicts the API, the result is a different error, so that
+// the caller does not take a failed check for a missing repository.
+func (c *Client) fetchRenamedRepository(ctx context.Context, owner, repo string, notFound error) (*RepositoryInfo, error) {
+	finalURL, err := c.normalizeRepoURL(ctx, githubRepoURL(owner, repo))
 	if err != nil {
-		return ""
+		return nil, fmt.Errorf("failed to check whether the repository was renamed: %w", err)
+	}
+	if finalURL == "" {
+		return nil, notFound
+	}
+	newOwner, newRepo, err := common.ExtractGitHubOwnerRepo(finalURL)
+	if err != nil {
+		return nil, common.NewFetchError("failed to read the new location of the repository", err)
+	}
+	if strings.EqualFold(newOwner, owner) && strings.EqualFold(newRepo, repo) {
+		return nil, common.NewFetchError("the repository page exists although the GitHub API did not find the repository", nil)
+	}
+	return c.FetchBasicRepositoryInfo(ctx, newOwner, newRepo)
+}
+
+// normalizeRepoURL follows GitHub redirects for a repository HTML URL and returns the
+// final URL. It returns "" without an error when the page does not exist (HTTP 404).
+func (c *Client) normalizeRepoURL(ctx context.Context, raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", common.NewFetchError("failed to parse repository URL", err)
+	}
+	if !common.IsGitHubHost(u.Hostname()) {
+		return "", common.NewValidationError("not a GitHub repository URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return "", common.NewFetchError("failed to create repository page request", err)
 	}
 	req.Header.Set("User-Agent", "uzomuzo-github-client/1.0 (+https://github.com/future-architect/uzomuzo-oss)")
 	resp, err := c.httpClient.Do(ctx, req)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("failed to fetch repository page: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.CopyN(io.Discard, resp.Body, 1024) // best-effort drain before close
-	if resp.Request != nil && resp.Request.URL != nil {
-		return resp.Request.URL.String()
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return "", nil
+	case resp.StatusCode != http.StatusOK:
+		return "", common.NewFetchError("repository page returned error status", nil).
+			WithContext("status_code", resp.StatusCode)
 	}
-	return ""
+	return resp.Request.URL.String(), nil
 }
 
 // primaryLanguageName returns the GitHub-reported primary language name, or "" when

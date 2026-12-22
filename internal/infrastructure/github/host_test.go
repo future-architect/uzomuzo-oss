@@ -65,14 +65,18 @@ func TestNormalizeRepoURLRequiresGitHubHost(t *testing.T) {
 		input     string
 		wantCalls int
 		want      string
+		wantErr   bool
 	}{
-		{"https://notgithub.com/o/r", 0, ""},
-		{"https://github.com.evil.example/o/r", 0, ""},
-		{"https://github.com/o/r", 1, "https://github.com/o/r"},
+		{"https://notgithub.com/o/r", 0, "", true},
+		{"https://github.com.evil.example/o/r", 0, "", true},
+		{"https://github.com/o/r", 1, "https://github.com/o/r", false},
 	}
 	for _, tc := range tests {
 		before := transport.calls
-		got := c.normalizeRepoURL(context.Background(), tc.input)
+		got, err := c.normalizeRepoURL(context.Background(), tc.input)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("normalizeRepoURL(%q) error = %v, want error %t", tc.input, err, tc.wantErr)
+		}
 		if calls := transport.calls - before; calls != tc.wantCalls {
 			t.Errorf("normalizeRepoURL(%q) made %d requests, want %d", tc.input, calls, tc.wantCalls)
 		}
