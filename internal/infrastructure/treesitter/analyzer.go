@@ -94,9 +94,10 @@ const (
 // queries cannot track them. We mark them as "used but uncountable."
 const dotImportAlias = "\x00dot"
 
-// blankImportAlias is a sentinel alias for Go blank imports (import _ "pkg").
-// Blank imports are side-effect-only (init registration) with no callable API,
-// so we record the import file but skip call-site counting.
+// blankImportAlias is a sentinel alias for imports whose use the call-site
+// queries cannot follow: side-effect imports (Go: import _ "pkg", JS: import 'x'),
+// inline require() and dynamic import(), re-exports, and Python
+// feature-detection imports. A file with no counted call counts as one.
 const blankImportAlias = "\x00blank"
 
 // wildcardImportAlias is a sentinel alias for wildcard imports (Python: from x import *,
@@ -481,7 +482,9 @@ func (a *Analyzer) analyzeFile(
 	}
 	fileAliases := a.extractImports(cfg, root, src, importToPURL, goNames, lid, cursor)
 
-	// Record import files
+	// Record import files. uncounted holds, for each PURL this file imports in a
+	// way the call-site queries cannot follow, its call count before this file.
+	uncounted := make(map[string]int)
 	for alias, purls := range fileAliases {
 		for _, purl := range purls {
 			acc, ok := accum[purl]
@@ -497,9 +500,11 @@ func (a *Analyzer) analyzeFile(
 			}
 			if strings.HasPrefix(alias, dotImportAlias) {
 				acc.hasDotImport = true
+				uncounted[purl] = acc.callSites
 			}
 			if strings.HasPrefix(alias, blankImportAlias) {
 				acc.hasBlankImport = true
+				uncounted[purl] = acc.callSites
 			}
 			if strings.HasPrefix(alias, wildcardImportAlias) {
 				acc.hasWildcardImport = true
@@ -513,16 +518,21 @@ func (a *Analyzer) analyzeFile(
 		a.countCallSites(cfg, root, src, fileAliases, accum, cursor)
 	}
 
+	// Count one call for each such PURL that got none from this file. Per file,
+	// not per project: otherwise a dependency used this way in many files looks
+	// used once, and a single counted call elsewhere hides all of them (#550).
+	for purl, before := range uncounted {
+		if acc := accum[purl]; acc.callSites == before {
+			acc.callSites++
+		}
+	}
+
 	// Close immediately — defer in WalkDir callback accumulates across all files.
 	cursor.Close()
 	tree.Close()
 }
 
 // buildCouplingResults converts coupling accumulators to the CouplingAnalysis result map.
-// It applies the dot/blank-import baseline rules: dot imports and blank/side-effect
-// imports (Go: import _ "pkg", JS: import 'x', CJS: require('x')) are used but
-// uncountable via standard call-site queries, so they are marked as used with a
-// baseline call-site count.
 func buildCouplingResults(accum map[string]*accumulator) map[string]*domaindiet.CouplingAnalysis {
 	results := make(map[string]*domaindiet.CouplingAnalysis, len(accum))
 	for purl, acc := range accum {
@@ -531,18 +541,6 @@ func buildCouplingResults(accum map[string]*accumulator) map[string]*domaindiet.
 			files = append(files, f)
 		}
 		slices.Sort(files)
-		callSites := acc.callSites
-		isUnused := len(acc.importFiles) == 0
-
-		// Dot imports and blank/side-effect imports are used but uncountable via
-		// standard call-site queries. Mark as used with a baseline call
-		// site count so scoring does not penalize them.
-		if acc.hasDotImport || acc.hasBlankImport {
-			isUnused = false
-			if callSites == 0 {
-				callSites = 1
-			}
-		}
 
 		symbols := make([]string, 0, len(acc.symbols))
 		for s := range acc.symbols {
@@ -552,11 +550,11 @@ func buildCouplingResults(accum map[string]*accumulator) map[string]*domaindiet.
 
 		results[purl] = &domaindiet.CouplingAnalysis{
 			ImportFileCount:   len(acc.importFiles),
-			CallSiteCount:     callSites,
+			CallSiteCount:     acc.callSites,
 			APIBreadth:        len(acc.symbols),
 			ImportFiles:       files,
 			Symbols:           symbols,
-			IsUnused:          isUnused,
+			IsUnused:          len(acc.importFiles) == 0,
 			HasBlankImport:    acc.hasBlankImport,
 			HasDotImport:      acc.hasDotImport,
 			HasWildcardImport: acc.hasWildcardImport,

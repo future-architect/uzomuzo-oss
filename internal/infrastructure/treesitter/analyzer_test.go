@@ -4,6 +4,7 @@ package treesitter
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -534,4 +535,151 @@ func analyzeFooBar(t *testing.T, root string) *domaindiet.CouplingAnalysis {
 		t.Fatalf("no result for %s", purl)
 	}
 	return got
+}
+
+// TestAnalyzer_UncountedUsesDifficulty covers uses that the call-site queries
+// cannot follow: each file holding one must add to the count, so that a
+// dependency used in many files is not rated trivial (#550).
+func TestAnalyzer_UncountedUsesDifficulty(t *testing.T) {
+	// repeat writes code to n files with the given extension.
+	repeat := func(n int, ext, code string) map[string]string {
+		files := make(map[string]string, n)
+		for i := range n {
+			files[fmt.Sprintf("f%d%s", i, ext)] = code
+		}
+		return files
+	}
+	// with adds one more file to files.
+	with := func(files map[string]string, name, code string) map[string]string {
+		files[name] = code
+		return files
+	}
+
+	const dotImport = "package a\n\nimport . \"example.com/dep\"\n\nfunc f() {\n\tExpect(1)\n\tExpect(2)\n\tExpect(3)\n}\n"
+
+	tests := []struct {
+		name           string
+		files          map[string]string
+		importPath     string
+		wantImports    int
+		wantCalls      int
+		wantBreadth    int
+		wantDifficulty string
+	}{
+		{
+			name:           "JS awaited dynamic import in 6 files",
+			files:          repeat(6, ".js", "async function f() {\n  const m = await import('dep');\n  m.a(); m.b(); m.c(); m.d1();\n}\n"),
+			importPath:     "dep",
+			wantImports:    6,
+			wantCalls:      24,
+			wantBreadth:    4,
+			wantDifficulty: domaindiet.DifficultyModerate,
+		},
+		{
+			name:           "JS dynamic import with then in 6 files",
+			files:          repeat(6, ".js", "import('dep').then((m) => m.a());\n"),
+			importPath:     "dep",
+			wantImports:    6,
+			wantCalls:      6,
+			wantDifficulty: domaindiet.DifficultyModerate,
+		},
+		{
+			name:           "JS inline require inside a function in 6 files",
+			files:          repeat(6, ".js", "function f() {\n  return require('dep').run();\n}\n"),
+			importPath:     "dep",
+			wantImports:    6,
+			wantCalls:      6,
+			wantDifficulty: domaindiet.DifficultyModerate,
+		},
+		{
+			name:           "JS inline require in 5 files next to a file with a counted call",
+			files:          with(repeat(5, ".js", "require('dep').run();\n"), "main.js", "const d = require('dep');\nd.run();\n"),
+			importPath:     "dep",
+			wantImports:    6,
+			wantCalls:      6,
+			wantBreadth:    1,
+			wantDifficulty: domaindiet.DifficultyModerate,
+		},
+		{
+			name:           "file with a counted call gets no extra call for its inline require",
+			files:          map[string]string{"main.js": "const d = require('dep');\nd.run();\nrequire('dep').stop();\n"},
+			importPath:     "dep",
+			wantImports:    1,
+			wantCalls:      1,
+			wantBreadth:    1,
+			wantDifficulty: domaindiet.DifficultyEasy,
+		},
+		{
+			name:           "Go dot import in 3 files next to a plain import",
+			files:          with(repeat(3, ".go", dotImport), "main.go", "package a\n\nimport \"example.com/dep\"\n\nvar g = dep.New()\n"),
+			importPath:     "example.com/dep",
+			wantImports:    4,
+			wantCalls:      4,
+			wantBreadth:    1,
+			wantDifficulty: domaindiet.DifficultyEasy,
+		},
+		{
+			name:           "Go blank import in 6 files",
+			files:          repeat(6, ".go", "package a\n\nimport _ \"example.com/dep\"\n"),
+			importPath:     "example.com/dep",
+			wantImports:    6,
+			wantCalls:      6,
+			wantDifficulty: domaindiet.DifficultyModerate,
+		},
+		{
+			name:           "Go blank import in a single file stays trivial",
+			files:          repeat(1, ".go", "package a\n\nimport _ \"example.com/dep\"\n"),
+			importPath:     "example.com/dep",
+			wantImports:    1,
+			wantCalls:      1,
+			wantDifficulty: domaindiet.DifficultyTrivial,
+		},
+		{
+			name:           "JS side-effect import in a single file stays trivial",
+			files:          repeat(1, ".js", "import 'dep';\n"),
+			importPath:     "dep",
+			wantImports:    1,
+			wantCalls:      1,
+			wantDifficulty: domaindiet.DifficultyTrivial,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, code := range tt.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(code), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			analyzer := NewAnalyzer()
+			t.Cleanup(analyzer.Close)
+			const purl = "pkg:generic/dep@1.0.0"
+			result, err := analyzer.AnalyzeCoupling(context.Background(), dir, map[string][]string{purl: {tt.importPath}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ca, ok := result[purl]
+			if !ok {
+				t.Fatalf("expected coupling analysis for %s", purl)
+			}
+			if ca.ImportFileCount != tt.wantImports {
+				t.Errorf("ImportFileCount = %d, want %d", ca.ImportFileCount, tt.wantImports)
+			}
+			if ca.CallSiteCount != tt.wantCalls {
+				t.Errorf("CallSiteCount = %d, want %d", ca.CallSiteCount, tt.wantCalls)
+			}
+			if ca.APIBreadth != tt.wantBreadth {
+				t.Errorf("APIBreadth = %d, want %d", ca.APIBreadth, tt.wantBreadth)
+			}
+			if ca.IsUnused {
+				t.Error("IsUnused = true, want false")
+			}
+			score := domaindiet.ComputeImpactScore(domaindiet.GraphMetrics{}, *ca, domaindiet.HealthSignals{}, 1)
+			if score.Difficulty != tt.wantDifficulty {
+				t.Errorf("Difficulty = %q (effort %.3f), want %q", score.Difficulty, score.CouplingEffort, tt.wantDifficulty)
+			}
+		})
+	}
 }

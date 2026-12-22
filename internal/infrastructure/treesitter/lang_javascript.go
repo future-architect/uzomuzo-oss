@@ -183,10 +183,13 @@ func (a *Analyzer) handleJSImport(
 		return
 	}
 
-	// Dynamic import() (const mod = await import("pkg")) — the import keyword
-	// is the function of a call_expression, not a variable binding. We cannot
-	// track the promised module binding through await/then. Treat as blank import.
+	// Dynamic import(): bind the awaited module like a default import. Other
+	// forms (.then callbacks, React.lazy) are not followed, so the import itself
+	// is always recorded as a use.
 	if isDynamicImport(node) {
+		for _, alias := range extractDynamicImportBindings(node, src) {
+			aliasMap[alias] = appendUniquePURLs(aliasMap[alias], purls)
+		}
 		key := blankImportAlias + importPath
 		aliasMap[key] = appendUniquePURLs(aliasMap[key], purls)
 		return
@@ -314,8 +317,46 @@ func extractJSBindings(node *sitter.Node, src []byte) []string {
 	return nil
 }
 
+// extractDynamicImportBindings returns the names that receive the module, or a
+// member of it, from an awaited import(). It returns nil when import() is not
+// awaited directly: the value is then a promise, whose then/catch calls are not
+// uses of the package.
+func extractDynamicImportBindings(node *sitter.Node, src []byte) []string {
+	value := node.Parent().Parent().Parent() // string → arguments → import() call → its user
+	for value != nil && value.Kind() == "parenthesized_expression" {
+		value = value.Parent()
+	}
+	if value == nil || value.Kind() != "await_expression" {
+		return nil
+	}
+	for {
+		parent := value.Parent()
+		if parent == nil {
+			return nil
+		}
+		if parent.Kind() == "variable_declarator" {
+			if name := parent.ChildByFieldName("name"); name != nil && name.Kind() == "object_pattern" {
+				return extractCJSDestructuredBindings(name, src)
+			}
+		}
+		if parent.Kind() != "parenthesized_expression" {
+			break
+		}
+		value = parent
+	}
+	top := requireMemberChainTop(value)
+	// Lazy loading often assigns to a variable declared outside the function.
+	if parent := top.Parent(); parent != nil && parent.Kind() == "assignment_expression" {
+		if left := parent.ChildByFieldName("left"); left != nil && left.Kind() == "identifier" {
+			return []string{left.Utf8Text(src)}
+		}
+	}
+	return extractRequireMemberBinding(top, src)
+}
+
 // extractRequireMemberBinding finds the variable or object property that
-// receives the value of `require('pkg').member`. Unlike the plain-require
+// receives the value of `require('pkg').member`, or of an awaited import()
+// (see extractDynamicImportBindings). Unlike the plain-require
 // walk, it only climbs through nodes that pass the value on unchanged, so
 // `const x = require('pkg').flag ? a : b` and `require('pkg').y = v` do not
 // make x or the left-hand side an alias of the package.
@@ -390,10 +431,11 @@ func startsRequireMemberChain(node *sitter.Node) bool {
 }
 
 // requireMemberChainTop returns the outermost member_expression whose object
-// chain starts at the require() call (`require('pkg').a.b` returns the
-// `.b` node), or the call itself when no member access follows it.
-func requireMemberChainTop(callExpr *sitter.Node) *sitter.Node {
-	top := callExpr
+// chain starts at module, the expression that yields the package
+// (`require('pkg').a.b` returns the `.b` node), or module itself when no
+// member access follows it.
+func requireMemberChainTop(module *sitter.Node) *sitter.Node {
+	top := module
 	for {
 		parent := top.Parent()
 		if parent == nil || parent.Kind() != "member_expression" {

@@ -145,8 +145,9 @@ func normalizeCouplingEffort(c CouplingAnalysis) float64 {
 	// Imports with no attributed symbol usage in the file (for example Go
 	// blank imports, JS/CJS side-effect imports, or Python feature-detection
 	// imports) should contribute zero coupling effort. The dependency may
-	// expose an API, but this file does not reference it. The baseline
-	// CallSiteCount=1 from the analyzer marks these imports as "used" but
+	// expose an API, but this file does not reference it. The analyzer counts
+	// one call per file for these imports, so CallSiteCount <= 1 limits this
+	// guard to one such file; that one call marks the import as "used" but
 	// should not inflate the coupling score. Without this guard, the
 	// logistic on ImportFileCount produces a small but misleading non-zero
 	// effort that misclassifies these deps as "easy" instead of "trivial".

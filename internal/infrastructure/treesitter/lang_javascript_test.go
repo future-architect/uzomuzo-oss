@@ -2262,6 +2262,185 @@ axios.get("/api");
 			wantBreadth: 1, // get
 			wantBlank:   true,
 		},
+		{
+			name:     "awaited module bound to a variable counts its members (#550)",
+			filename: "index.js",
+			code: `async function f() {
+  const m = await import('some-pkg');
+  m.a();
+  m.b();
+  m.a();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   3,
+			wantBreadth: 2,
+			wantBlank:   true,
+		},
+		{
+			name:     "awaited module bound in TypeScript",
+			filename: "index.ts",
+			code: `async function f(): Promise<void> {
+  const m = await import('some-pkg');
+  m.a();
+  m.b();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   2,
+			wantBreadth: 2,
+			wantBlank:   true,
+		},
+		{
+			name:     "awaited module destructured with a rename",
+			filename: "index.js",
+			code: `async function f() {
+  const { a, b: renamed } = await import('some-pkg');
+  a();
+  renamed();
+  renamed();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   3,
+			wantBreadth: 2,
+			wantBlank:   true,
+		},
+		{
+			name:     "member of a parenthesized awaited module",
+			filename: "index.js",
+			code: `async function f() {
+  const run = (await import('some-pkg')).default;
+  run();
+  run();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   2,
+			wantBreadth: 1,
+			wantBlank:   true,
+		},
+		{
+			name:     "import() in parentheses inside await",
+			filename: "index.js",
+			code: `const m = await (import('some-pkg'));
+m.a();
+m.b();
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   2,
+			wantBreadth: 2,
+			wantBlank:   true,
+		},
+		{
+			name:     "awaited module assigned to an existing variable",
+			filename: "index.js",
+			code: `let m;
+async function f() {
+  m = await import('some-pkg');
+  m.a();
+  m.b();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   2,
+			wantBreadth: 2,
+			wantBlank:   true,
+		},
+		{
+			name:     "member of an awaited module assigned to an existing variable",
+			filename: "index.js",
+			code: `let run;
+async function f() {
+  run = (await import('some-pkg')).default;
+  run();
+  run();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   2,
+			wantBreadth: 1,
+			wantBlank:   true,
+		},
+		{
+			name:     "promise that is not awaited is not the module",
+			filename: "index.js",
+			code: `const p = import('some-pkg');
+p.then(() => {});
+p.catch(() => {});
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   1, // file baseline only; then/catch belong to the promise
+			wantBreadth: 0,
+			wantBlank:   true,
+		},
+		{
+			name:     "then callback parameter is not tracked",
+			filename: "index.js",
+			code: `import('some-pkg').then((m) => {
+  m.a();
+  m.b();
+});
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   1, // file baseline only
+			wantBreadth: 0,
+			wantBlank:   true,
+		},
+		{
+			name:     "value computed from the awaited module is not an alias",
+			filename: "index.js",
+			code: `async function f() {
+  const keys = Object.keys(await import('some-pkg'));
+  keys.sort();
+  keys.sort();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   1, // file baseline only
+			wantBreadth: 0,
+			wantBlank:   true,
+		},
 	}
 
 	for _, tt := range tests {
