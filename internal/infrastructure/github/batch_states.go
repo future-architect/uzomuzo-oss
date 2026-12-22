@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -62,14 +63,9 @@ func (c *Client) FetchRepositoryStates(ctx context.Context, analyses map[string]
 			)
 		}
 		// Set default values for all analyses instead of failing.
-		// Preserve IsArchived if already set from Scorecard data (deps.dev fallback).
 		for _, analysis := range analyses {
 			if analysis != nil {
-				if analysis.RepoState == nil {
-					analysis.RepoState = &domain.RepoState{}
-				}
-				// Don't overwrite IsArchived — it may already be true via Scorecard "Maintained" check
-				analysis.RepoState.IsDisabled = false
+				setDefaultRepoState(analysis)
 			}
 		}
 		return nil
@@ -99,9 +95,18 @@ func (c *Client) FetchRepositoryStates(ctx context.Context, analyses map[string]
 	// Fetch repository states in parallel
 	repoStates, repoErrors, repoMetas := c.fetchRepositoryStatesBatch(ctx, repoURLs)
 
+	warnRepositoriesNotFound(repoErrors)
+
 	// Update analyses with fetched repository states and errors; enrich Repository metadata if available
 	for _, analysis := range analyses {
 		if analysis == nil || analysis.RepoURL == "" {
+			continue
+		}
+		if common.IsResourceNotFoundError(repoErrors[analysis.RepoURL]) {
+			// Not a failed lookup: GitHub has no data, so leave the analysis as a run
+			// without a token does. Creating Repository here would make the application
+			// layer drop a deps.dev not-found error.
+			setDefaultRepoState(analysis)
 			continue
 		}
 		if repoState, exists := repoStates[analysis.RepoURL]; exists {
@@ -168,6 +173,34 @@ func (c *Client) FetchRepositoryStates(ctx context.Context, analyses map[string]
 	}
 
 	return nil
+}
+
+// setDefaultRepoState fills the state of a repository GitHub gave no data for.
+// It keeps IsArchived, which the Scorecard "Maintained" check may have set.
+func setDefaultRepoState(analysis *domain.Analysis) {
+	if analysis.RepoState == nil {
+		analysis.RepoState = &domain.RepoState{}
+	}
+	analysis.RepoState.IsDisabled = false
+}
+
+// warnRepositoriesNotFound names the repositories whose state was not checked,
+// because their analyses carry no error that would say so.
+func warnRepositoriesNotFound(repoErrors map[string]error) {
+	const maxListed = 10
+	var urls []string
+	for repoURL, err := range repoErrors {
+		if common.IsResourceNotFoundError(err) {
+			urls = append(urls, repoURL)
+		}
+	}
+	if len(urls) == 0 {
+		return
+	}
+	slices.Sort(urls)
+	slog.Warn("GitHub repositories not found: deleted, or private and not visible to this token. Commit history and repository state are not checked for them",
+		"count", len(urls),
+		"first_repo_urls", urls[:min(len(urls), maxListed)])
 }
 
 // isGitHubRepositoryURL reports whether raw identifies a GitHub repository.
@@ -389,6 +422,8 @@ func (c *Client) githubWorker(ctx context.Context, batchCancel context.CancelFun
 				} else if common.IsRateLimitError(err) {
 					enhancedErr = common.NewRateLimitError("GitHub API rate limit exceeded", err).
 						WithContext("repository", fmt.Sprintf("%s/%s", owner, repo))
+				} else if common.IsResourceNotFoundError(err) {
+					enhancedErr = err // keep the type: the caller does not treat it as a failure
 				} else {
 					enhancedErr = common.NewFetchError("GitHub API request failed", err).
 						WithContext("repository", fmt.Sprintf("%s/%s", owner, repo))

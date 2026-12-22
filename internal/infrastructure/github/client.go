@@ -334,9 +334,7 @@ func (c *Client) executeGraphQLQuery(ctx context.Context, query string, variable
 	}
 
 	if len(graphqlResp.Errors) > 0 {
-		// Detect common not-found pattern to enable fallback handling upstream
-		msgAll := strings.ToLower(fmt.Sprintf("%v", graphqlResp.Errors))
-		if strings.Contains(msgAll, "could not resolve to a repository") || strings.Contains(msgAll, "not_found") {
+		if isRepositoryNotFound(graphqlResp.Errors) {
 			return nil, common.NewResourceNotFoundError("repository not found").WithContext("errors", graphqlResp.Errors)
 		}
 		return nil, common.NewFetchError("GraphQL query returned errors", nil).WithContext("graphql_errors", graphqlResp.Errors)
@@ -364,6 +362,18 @@ func (c *Client) executeGraphQLQuery(ctx context.Context, query string, variable
 	c.recordRateLimit(rateLimit.Cost, rateLimit.Remaining, rateLimit.ResetAt)
 
 	return &graphqlResp.Data.Repository, nil
+}
+
+// isRepositoryNotFound reports whether GitHub answered that the repository does not
+// exist. GitHub gives the same answer for a private repository the token cannot see.
+// Any other error in the response makes the answer inconclusive, so it returns false.
+func isRepositoryNotFound(errs []GraphQLError) bool {
+	for _, e := range errs {
+		if e.Type != "NOT_FOUND" || len(e.Path) != 1 || e.Path[0] != "repository" {
+			return false
+		}
+	}
+	return len(errs) > 0
 }
 
 // graphqlEndpoint resolves the GraphQL endpoint from GitHubConfig.BaseURL using the

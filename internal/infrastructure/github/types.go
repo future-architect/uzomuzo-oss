@@ -119,7 +119,11 @@ type User struct {
 
 // GraphQLError represents the structure for GraphQL errors
 type GraphQLError struct {
+	// Type is GitHub's error category (e.g., "NOT_FOUND", "FORBIDDEN"). Empty when GitHub sends none.
+	Type    string `json:"type"`
 	Message string `json:"message"`
+	// Path names the response field the error belongs to: field names and list indexes.
+	Path []any `json:"path"`
 }
 
 // RateLimit represents GitHub API rate limit information
