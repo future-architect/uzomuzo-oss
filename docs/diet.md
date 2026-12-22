@@ -195,11 +195,13 @@ PriorityScore = GraphImpact × HealthRisk × (1 - CouplingEffort)
 | **HealthRisk** | 0–1 | How risky keeping this dependency is |
 | **CouplingEffort** | 0–1 | How hard it is to remove from code |
 
+CouplingEffort is computed from the import file count, call site count and API breadth. When a dependency has blank imports, no dot import and an API breadth of 0, its call site count is only the one-per-file placeholder, so it is scored as 0 and the file count alone decides the label. The reported count does not change.
+
 Difficulty labels:
 
 | Label | CouplingEffort | Meaning |
 |-------|---------------|---------|
-| trivial | 0.0 | Unused, or the only use diet found is one file with a side-effect import or an import it cannot follow (see [Accuracy](#accuracy)) |
+| trivial | 0.0 | Unused; or imported in exactly one file, by a side-effect import or a JS/TS use diet cannot follow, with no other counted use (see [Accuracy](#accuracy)); or coupling was not measured. A dot import is never `trivial` |
 | easy | < 0.25 | 1–2 files, few call sites |
 | moderate | 0.25–0.59 | Several files, moderate API usage |
 | hard | ≥ 0.60 | Deeply integrated |
@@ -432,7 +434,7 @@ All languages use tree-sitter for AST-based analysis. Of a file larger than 1 Mi
 | Framework detection | **Angular**: decorator array identifiers (`@NgModule`, `@Component` imports/declarations). **Vue**: `defineComponent({ components: {} })` shorthand properties. |
 | CJS destructuring | `const { X } = require('pkg')` — each destructured name tracked as alias |
 | CJS member read | `const x = require('pkg').member` (also through `||`, `??`, the right side of `&&`, ternary branches, and `obj.p = ...`) — the receiving variable or object property is tracked as the alias, and the import also counts as used even if it is never called |
-| Limitations | Dynamic imports are not followed through `.then()`, `React.lazy`, a promise awaited later, or `const { X } = (await import('pkg')).member`. JSX patterns apply to `.js`/`.jsx`/`.mjs`/`.cjs`/`.tsx`, not `.ts`/`.mts`/`.cts`. Names are matched per file, not per scope: a shadowing local can be counted, and two functions that each bind a different package to the same name (`const m = await import('a')` and `const m = await import('b')`) credit the calls on `m` to both. `require('pkg')['y']`, `await require('pkg').y`, TypeScript `.y!` / `as T`, and `x = require('pkg').y` (plain variable) record the import as used but track no calls. TypeScript `export import x = require('pkg')` is not recognized. ``require(`pkg/${name}`)`` and other template literals with a `${}` part are not recognized. |
+| Limitations | Dynamic imports are not followed through `.then()`, `React.lazy`, a promise awaited later, or `const { X } = (await import('pkg')).member`. JSX patterns apply to `.js`/`.jsx`/`.mjs`/`.cjs`/`.tsx`, not `.ts`/`.mts`/`.cts`. Names are matched per file, not per scope: a shadowing local can be counted, and two functions that each bind a different package to the same name (`const m = await import('a')` and `const m = await import('b')`) credit the calls on `m` to both. API breadth uses the exported name only for names bound by an awaited `import()`; with `import { X as a }` or `const { X: a } = require('pkg')` the local name is recorded, so one API given different local names in different files counts more than once. When an object and one of its properties are both bound to the package (`api = require('pkg').default; api.run = require('pkg').run`), `api.run()` counts twice. `require('pkg')['y']`, `await require('pkg').y`, TypeScript `.y!` / `as T`, and `x = require('pkg').y` (plain variable) record the import as used but track no calls. TypeScript `export import x = require('pkg')` is not recognized. ``require(`pkg/${name}`)`` and other template literals with a `${}` part are not recognized. |
 
 ### Java
 

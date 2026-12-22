@@ -3179,3 +3179,82 @@ func TestAnalyzer_JSTemplateLiteralRequire(t *testing.T) {
 		})
 	}
 }
+
+// TestAnalyzer_JSDynamicImportSymbols verifies that calls through a name bound
+// by an awaited import() are recorded under the name the package exports, so
+// that local names do not add to the API breadth.
+func TestAnalyzer_JSDynamicImportSymbols(t *testing.T) {
+	tests := []struct {
+		name        string
+		files       map[string]string
+		wantCalls   int
+		wantSymbols []string
+	}{
+		{
+			name: "one export renamed differently in two files",
+			files: map[string]string{
+				"a.js": "const { run: start } = await import('dep');\nstart();\n",
+				"b.js": "const { run: execute } = await import('dep');\nexecute();\n",
+			},
+			wantCalls:   2,
+			wantSymbols: []string{"run"},
+		},
+		{
+			name: "default member bound to different names in two files",
+			files: map[string]string{
+				"a.js": "const start = (await import('dep')).default;\nstart();\n",
+				"b.js": "let execute;\nexecute = (await import('dep')).default;\nexecute();\n",
+			},
+			wantCalls:   2,
+			wantSymbols: []string{"default"},
+		},
+		{
+			name:        "nested member is recorded under the member read from the module",
+			files:       map[string]string{"a.js": "const f = (await import('dep')).utils.run;\nf();\n"},
+			wantCalls:   1,
+			wantSymbols: []string{"utils"},
+		},
+		{
+			name:        "destructured names with default values",
+			files:       map[string]string{"a.js": "const { run = fallback, stop: end = other } = await import('dep');\nrun();\nrun();\nend();\nfallback();\nother();\n"},
+			wantCalls:   3,
+			wantSymbols: []string{"run", "stop"},
+		},
+		{
+			name:        "destructured require with default values keeps local names",
+			files:       map[string]string{"a.js": "const { run = fallback, stop: end = other } = require('dep');\nrun();\nend();\nfallback();\n"},
+			wantCalls:   2,
+			wantSymbols: []string{"end", "run"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, code := range tt.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(code), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			analyzer := NewAnalyzer()
+			t.Cleanup(analyzer.Close)
+			const purl = "pkg:npm/dep@1.0.0"
+			result, err := analyzer.AnalyzeCoupling(context.Background(), dir, map[string][]string{purl: {"dep"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ca, ok := result[purl]
+			if !ok {
+				t.Fatalf("expected coupling analysis for %s", purl)
+			}
+			if ca.CallSiteCount != tt.wantCalls {
+				t.Errorf("CallSiteCount = %d, want %d", ca.CallSiteCount, tt.wantCalls)
+			}
+			if !slices.Equal(ca.Symbols, tt.wantSymbols) {
+				t.Errorf("Symbols = %v, want %v", ca.Symbols, tt.wantSymbols)
+			}
+			if ca.APIBreadth != len(tt.wantSymbols) {
+				t.Errorf("APIBreadth = %d, want %d", ca.APIBreadth, len(tt.wantSymbols))
+			}
+		})
+	}
+}

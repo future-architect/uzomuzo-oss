@@ -49,7 +49,7 @@ A specialization of Pattern 1: database drivers are loaded at runtime via regist
 | TypeScript | `require('pg')` inside try-catch | typeorm loads drivers conditionally based on user config |
 | Java | `Class.forName("com.mysql.cj.jdbc.Driver")` | JDBC driver registration via reflection |
 
-**Diet output**: a driver that is only blank-imported, in a single file, is rated `trivial`. Diet sees the same syntax for every side-effect import and cannot tell which ones the program needs at run time, so check what the import registers before removing it. Blank imports in several files count as one call per file and are rated higher.
+**Diet output**: a driver that is only blank-imported, in a single file, is rated `trivial`. Diet sees the same syntax for every side-effect import and cannot tell which ones the program needs at run time, so check what the import registers before removing it. Blank imports in several files are rated by the number of files.
 
 **Evidence**: hashicorp/vault (go-mssqldb, go-hdb), typeorm (@google-cloud/spanner, mssql, mysql2, better-sqlite3).
 

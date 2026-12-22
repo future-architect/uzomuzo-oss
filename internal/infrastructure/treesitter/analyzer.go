@@ -480,7 +480,8 @@ func (a *Analyzer) analyzeFile(
 	if lid == langGo && !importsOnly {
 		goNames = inferGoNames(root, src, path, importToPURL, goDirs, cursor)
 	}
-	fileAliases := a.extractImports(cfg, root, src, importToPURL, goNames, lid, cursor)
+	exportNames := make(map[boundAlias]string)
+	fileAliases := a.extractImports(cfg, root, src, importToPURL, goNames, exportNames, lid, cursor)
 
 	// Record import files. uncounted holds, for each PURL this file imports in a
 	// way the call-site queries cannot follow, its call count before this file.
@@ -515,7 +516,7 @@ func (a *Analyzer) analyzeFile(
 	// Phase 2: Count call sites using alias->PURL mapping. A large file is cut
 	// at largeFilePrefixBytes, so its calls are not counted.
 	if !importsOnly {
-		a.countCallSites(cfg, root, src, fileAliases, accum, cursor)
+		a.countCallSites(cfg, root, src, fileAliases, exportNames, accum, cursor)
 	}
 
 	// Count one call for each such PURL that got none from this file. Per file,
@@ -563,8 +564,15 @@ func buildCouplingResults(accum map[string]*accumulator) map[string]*domaindiet.
 	return results
 }
 
+// boundAlias identifies a local name bound to a dependency in one file.
+type boundAlias struct {
+	alias, purl string
+}
+
 // extractImports finds import statements in the AST and returns alias->[]PURL mapping.
 // Multiple PURLs per alias can occur when two versions of the same library are present.
+// For names bound by an awaited import(), it records in exportNames the name the
+// package exports when the binding holds one member rather than the whole module.
 //
 // The official binding exposes query results via the iterator returned from
 // QueryCursor.Matches. Matches.Next() applies text predicates (e.g.,
@@ -579,6 +587,7 @@ func (a *Analyzer) extractImports(
 	src []byte,
 	importToPURL map[string][]string,
 	goNames map[string]string,
+	exportNames map[boundAlias]string,
 	lid langID,
 	cursor *sitter.QueryCursor,
 ) map[string][]string {
@@ -641,7 +650,7 @@ func (a *Analyzer) extractImports(
 				}
 			}
 			// For JS/TS: exact match or subpath prefix match (e.g., "lodash/fp" → "lodash").
-			a.handleJSImport(node, src, value, importToPURL, aliasMap, cfg)
+			a.handleJSImport(node, src, value, importToPURL, aliasMap, exportNames, cfg)
 		}
 	}
 
@@ -678,6 +687,7 @@ func (a *Analyzer) countCallSites(
 	root *sitter.Node,
 	src []byte,
 	aliasMap map[string][]string,
+	exportNames map[boundAlias]string,
 	accum map[string]*accumulator,
 	cursor *sitter.QueryCursor,
 ) {
@@ -747,7 +757,11 @@ func (a *Analyzer) countCallSites(
 					continue
 				}
 				acc.callSites++
-				acc.symbols[funcName] = true
+				symbol := funcName
+				if exported, ok := exportNames[boundAlias{funcName, purl}]; ok {
+					symbol = exported
+				}
+				acc.symbols[symbol] = true
 			}
 		}
 	}

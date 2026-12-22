@@ -148,6 +148,7 @@ func (a *Analyzer) handleJSImport(
 	importPath string,
 	importToPURL map[string][]string,
 	aliasMap map[string][]string,
+	exportNames map[boundAlias]string,
 	cfg *langConfig,
 ) {
 	// Lowercase the import path for matching — importToPURL keys are already lowercased
@@ -187,8 +188,14 @@ func (a *Analyzer) handleJSImport(
 	// forms (.then callbacks, React.lazy) are not followed, so the import itself
 	// is always recorded as a use.
 	if isDynamicImport(node) {
-		for _, alias := range extractDynamicImportBindings(node, src) {
-			aliasMap[alias] = appendUniquePURLs(aliasMap[alias], purls)
+		for _, b := range extractDynamicImportBindings(node, src) {
+			aliasMap[b.local] = appendUniquePURLs(aliasMap[b.local], purls)
+			if b.exported == "" {
+				continue
+			}
+			for _, purl := range purls {
+				exportNames[boundAlias{b.local, purl}] = b.exported
+			}
 		}
 		key := blankImportAlias + importPath
 		aliasMap[key] = appendUniquePURLs(aliasMap[key], purls)
@@ -301,7 +308,11 @@ func extractJSBindings(node *sitter.Node, src []byte) []string {
 					return []string{nameNode.Utf8Text(src)}
 				case "object_pattern":
 					// Destructured: const { X, Y } = require('pkg')
-					return extractCJSDestructuredBindings(nameNode, src)
+					var names []string
+					for _, b := range extractCJSDestructuredBindings(nameNode, src) {
+						names = append(names, b.local)
+					}
+					return names
 				}
 			}
 
@@ -317,11 +328,17 @@ func extractJSBindings(node *sitter.Node, src []byte) []string {
 	return nil
 }
 
+// jsBinding is a local name bound to a package. exported is the name of the
+// package member it holds, or empty when it holds the whole module.
+type jsBinding struct {
+	local, exported string
+}
+
 // extractDynamicImportBindings returns the names that receive the module, or a
 // member of it, from an awaited import(). It returns nil when import() is not
 // awaited directly: the value is then a promise, whose then/catch calls are not
 // uses of the package.
-func extractDynamicImportBindings(node *sitter.Node, src []byte) []string {
+func extractDynamicImportBindings(node *sitter.Node, src []byte) []jsBinding {
 	value := node.Parent().Parent().Parent() // string → arguments → import() call → its user
 	for value != nil && value.Kind() == "parenthesized_expression" {
 		value = value.Parent()
@@ -345,13 +362,25 @@ func extractDynamicImportBindings(node *sitter.Node, src []byte) []string {
 		value = parent
 	}
 	top := requireMemberChainTop(value)
+	exported := ""
+	if top != value {
+		// `(await import('pkg')).a.b` reads the export a.
+		if prop := value.Parent().ChildByFieldName("property"); prop != nil {
+			exported = prop.Utf8Text(src)
+		}
+	}
+	names := extractRequireMemberBinding(top, src)
 	// Lazy loading often assigns to a variable declared outside the function.
 	if parent := top.Parent(); parent != nil && parent.Kind() == "assignment_expression" {
 		if left := parent.ChildByFieldName("left"); left != nil && left.Kind() == "identifier" {
-			return []string{left.Utf8Text(src)}
+			names = []string{left.Utf8Text(src)}
 		}
 	}
-	return extractRequireMemberBinding(top, src)
+	bindings := make([]jsBinding, 0, len(names))
+	for _, name := range names {
+		bindings = append(bindings, jsBinding{local: name, exported: exported})
+	}
+	return bindings
 }
 
 // extractRequireMemberBinding finds the variable or object property that
@@ -589,15 +618,18 @@ func extractNamedImportBindings(namedImports *sitter.Node, src []byte) []string 
 	return bindings
 }
 
-// extractCJSDestructuredBindings extracts binding names from a CJS destructured
-// require pattern. For `const { foo, bar: baz } = require("pkg")`, the AST has
+// extractCJSDestructuredBindings extracts the bindings of a destructured
+// require() or awaited import(). For `const { foo, bar: baz } = require("pkg")`, the AST has
 // an object_pattern with children:
 //   - shorthand_property_identifier_pattern for `{ foo }` (name == foo, local binding == foo)
 //   - pair_pattern for `{ bar: baz }` (key == bar, value == baz, local binding == baz)
 //
+// A default value (`{ foo = x }`, `{ bar: baz = x }`) wraps the local name in a
+// pattern node whose left side is that name.
+//
 // This mirrors extractNamedImportBindings for ESM named imports.
-func extractCJSDestructuredBindings(objectPattern *sitter.Node, src []byte) []string {
-	var bindings []string
+func extractCJSDestructuredBindings(objectPattern *sitter.Node, src []byte) []jsBinding {
+	var bindings []jsBinding
 	for i := uint(0); i < objectPattern.ChildCount(); i++ {
 		child := objectPattern.Child(i)
 		if child == nil {
@@ -606,12 +638,27 @@ func extractCJSDestructuredBindings(objectPattern *sitter.Node, src []byte) []st
 		switch child.Kind() {
 		case "shorthand_property_identifier_pattern":
 			// { X } — the identifier itself is the local binding.
-			bindings = append(bindings, child.Utf8Text(src))
+			name := child.Utf8Text(src)
+			bindings = append(bindings, jsBinding{local: name, exported: name})
+		case "object_assignment_pattern":
+			// { X = fallback }
+			left := child.ChildByFieldName("left")
+			if left != nil && left.Kind() == "shorthand_property_identifier_pattern" {
+				name := left.Utf8Text(src)
+				bindings = append(bindings, jsBinding{local: name, exported: name})
+			}
 		case "pair_pattern":
 			// { X: alias } — the value side is the local binding.
 			valueNode := child.ChildByFieldName("value")
-			if valueNode != nil && valueNode.Kind() == "identifier" {
-				bindings = append(bindings, valueNode.Utf8Text(src))
+			if valueNode != nil && valueNode.Kind() == "assignment_pattern" {
+				valueNode = valueNode.ChildByFieldName("left") // { X: alias = fallback }
+			}
+			keyNode := child.ChildByFieldName("key")
+			if keyNode != nil && valueNode != nil && valueNode.Kind() == "identifier" {
+				bindings = append(bindings, jsBinding{
+					local:    valueNode.Utf8Text(src),
+					exported: strings.Trim(keyNode.Utf8Text(src), `"'`),
+				})
 			}
 		}
 	}

@@ -145,14 +145,20 @@ func normalizeCouplingEffort(c CouplingAnalysis) float64 {
 	// Imports with no attributed symbol usage in the file (for example Go
 	// blank imports, JS/CJS side-effect imports, or Python feature-detection
 	// imports) should contribute zero coupling effort. The dependency may
-	// expose an API, but this file does not reference it. The analyzer counts
-	// one call per file for these imports, so CallSiteCount <= 1 limits this
-	// guard to one such file; that one call marks the import as "used" but
-	// should not inflate the coupling score. Without this guard, the
-	// logistic on ImportFileCount produces a small but misleading non-zero
+	// expose an API, but this file does not reference it. Without this guard,
+	// the logistic on ImportFileCount produces a small but misleading non-zero
 	// effort that misclassifies these deps as "easy" instead of "trivial".
-	if c.HasBlankImport && c.CallSiteCount <= 1 && c.APIBreadth == 0 {
-		return 0.0
+	// Only a single importing file qualifies: with more, there are several
+	// places to change, and some may use the package in ways not counted.
+	callSites := c.CallSiteCount
+	if c.HasBlankImport && !c.HasDotImport && c.APIBreadth == 0 {
+		if c.ImportFileCount == 1 && callSites <= 1 {
+			return 0.0
+		}
+		// These calls are the analyzer's one-per-file placeholders. Scoring them
+		// would count the same files twice and rate a side-effect import above
+		// an ordinary import in as many files.
+		callSites = 0
 	}
 	// When all coupling counts are zero and IsUnused is false, no coupling
 	// data is available, typically because source analysis was not performed.
@@ -164,7 +170,7 @@ func normalizeCouplingEffort(c CouplingAnalysis) float64 {
 		return 0.0
 	}
 	fileScore := logistic(float64(c.ImportFileCount), 5.0)
-	callScore := logistic(float64(c.CallSiteCount), 20.0)
+	callScore := logistic(float64(callSites), 20.0)
 	apiScore := logistic(float64(c.APIBreadth), 10.0)
 	return 0.4*fileScore + 0.4*callScore + 0.2*apiScore
 }
