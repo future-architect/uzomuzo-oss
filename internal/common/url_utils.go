@@ -205,11 +205,14 @@ func ExtractGitHubOwnerRepo(raw string) (string, string, error) {
 
 	// Handle three general shapes after normalization:
 	//  a) Full URL: http(s)://<host>/owner/repo[/...]
-	//  b) Host path: github.com/owner/repo[/...]
+	//  b) Host path: github.com/owner/repo[/...], parsed as a full URL
 	//  c) Owner/repo
 	var host string
 	var path string
 
+	if h, _, ok := strings.Cut(norm, "/"); ok && IsGitHubHost(h) {
+		norm = EnsureURLScheme(norm)
+	}
 	if strings.HasPrefix(norm, "http://") || strings.HasPrefix(norm, "https://") {
 		u, err := url.Parse(norm)
 		if err != nil || u.Host == "" {
@@ -217,9 +220,6 @@ func ExtractGitHubOwnerRepo(raw string) (string, string, error) {
 		}
 		host = u.Hostname()
 		path = strings.Trim(u.Path, "/")
-	} else if h, rest, ok := strings.Cut(norm, "/"); ok && IsGitHubHost(h) {
-		host = h
-		path = strings.Trim(rest, "/")
 	} else {
 		// Treat as owner/repo
 		host = "github.com"

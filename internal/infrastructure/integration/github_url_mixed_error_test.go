@@ -1,26 +1,65 @@
 package integration
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/future-architect/uzomuzo-oss/internal/common"
 	"github.com/future-architect/uzomuzo-oss/internal/domain/config"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/github"
 )
 
-// A GitHub URL whose repository lookup was rate limited, or came back "not
-// found" next to another error, must fail. Guessing a package from the
-// repository's language or name could hide the failure behind a clean verdict.
+// localGitHub answers requests by full URL. Any other request fails the test, so a
+// regression cannot reach the network.
+type localGitHub struct {
+	t       *testing.T
+	replies map[string][]byte
+}
+
+func (g localGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
+	body, ok := g.replies[req.URL.String()]
+	if !ok {
+		g.t.Errorf("unexpected request: %s %s", req.Method, req.URL)
+		return nil, fmt.Errorf("unexpected request: %s", req.URL)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Request: req, Header: make(http.Header)}, nil
+}
+
+// analyzeExampleRepo analyzes a GitHub URL input against replies, a map from URL to a
+// file under the github package's testdata.
+func analyzeExampleRepo(t *testing.T, dd *entryPathDepsDevClient, replies map[string]string) error {
+	t.Helper()
+	local := localGitHub{t: t, replies: make(map[string][]byte, len(replies))}
+	for url, file := range replies {
+		body, err := os.ReadFile(filepath.Join("..", "github", "testdata", file))
+		if err != nil {
+			t.Fatalf("read response: %v", err)
+		}
+		local.replies[url] = body
+	}
+	cfg := &config.Config{GitHub: config.GetDefaultGitHub()}
+	cfg.GitHub.Token = "test-token"
+	cfg.GitHub.BaseURL = "https://api.example.com"
+	cfg.GitHub.MaxRetries = 0
+	client := github.NewClient(cfg)
+	client.SetHTTPClient(&http.Client{Transport: local})
+	_, err := NewIntegrationService(client, dd).AnalyzeFromGitHubURL(context.Background(), "https://github.com/example-owner/example-repo")
+	return err
+}
+
+// A GitHub URL whose repository lookup was rate limited, or whose answer says "not
+// found" in any form, must fail. Guessing a package from the repository's language or
+// name could hide the failure behind a clean verdict.
 func TestAnalyzeFromGitHubURL_UnresolvedRepositoryDoesNotGuessPackage(t *testing.T) {
 	tests := []struct {
-		response      string // file in the github package's testdata/github_graphql
+		response      string
 		wantRateLimit bool
 	}{
 		{response: "not_found"},
@@ -29,39 +68,19 @@ func TestAnalyzeFromGitHubURL_UnresolvedRepositoryDoesNotGuessPackage(t *testing
 		{response: "not_found_and_internal"},
 		{response: "not_found_without_path"},
 		{response: "not_found_without_path_and_internal"},
+		{response: "not_found_wording_only"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.response, func(t *testing.T) {
-			body, err := os.ReadFile(filepath.Join("..", "github", "testdata", "github_graphql", tt.response+".json"))
-			if err != nil {
-				t.Fatalf("read GraphQL response: %v", err)
-			}
-			// BaseURL also covers the REST language lookup, the first step of a guess.
-			var otherPaths []string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/graphql" {
-					otherPaths = append(otherPaths, r.URL.Path)
-					http.NotFound(w, r)
-					return
-				}
-				_, _ = w.Write(body)
-			}))
-			t.Cleanup(srv.Close)
-			cfg := &config.Config{GitHub: config.GetDefaultGitHub()}
-			cfg.GitHub.Token = "test-token"
-			cfg.GitHub.Timeout = 5 * time.Second
-			cfg.GitHub.BaseURL = srv.URL
 			dd := &entryPathDepsDevClient{stableVersion: "1.0.0"}
-
-			_, err = NewIntegrationService(github.NewClient(cfg), dd).AnalyzeFromGitHubURL(context.Background(), "https://github.com/example-owner/example-repo")
+			err := analyzeExampleRepo(t, dd, map[string]string{
+				"https://api.example.com/graphql": "github_graphql/" + tt.response + ".json",
+			})
 			if err == nil {
 				t.Error("error = nil, want the GitHub failure")
 			}
 			if got := common.IsRateLimitError(err); got != tt.wantRateLimit {
 				t.Errorf("IsRateLimitError(%v) = %t, want %t", err, got, tt.wantRateLimit)
-			}
-			if len(otherPaths) != 0 {
-				t.Errorf("requests besides GraphQL: %v, want none", otherPaths)
 			}
 			if len(dd.releasesFor) != 0 {
 				t.Errorf("guessed packages %v, want none", dd.releasesFor)
@@ -70,30 +89,21 @@ func TestAnalyzeFromGitHubURL_UnresolvedRepositoryDoesNotGuessPackage(t *testing
 	}
 }
 
-// Errors on fields below the repository still allow the fallback: the repository exists.
-func TestAnalyzeFromGitHubURL_NestedNotFoundStillGuessesPackage(t *testing.T) {
-	body, err := os.ReadFile(filepath.Join("..", "github", "testdata", "github_graphql", "not_found_nested_field.json"))
-	if err != nil {
-		t.Fatalf("read GraphQL response: %v", err)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/repos/example-owner/example-repo/languages" {
-			_, _ = w.Write([]byte(`{"Python":100}`))
-			return
-		}
-		_, _ = w.Write(body)
-	}))
-	t.Cleanup(srv.Close)
-	cfg := &config.Config{GitHub: config.GetDefaultGitHub()}
-	cfg.GitHub.Token = "test-token"
-	cfg.GitHub.Timeout = 5 * time.Second
-	cfg.GitHub.BaseURL = srv.URL
-	dd := &entryPathDepsDevClient{stableVersion: "1.0.0", repoURL: "https://github.com/example-owner/example-repo"}
-
-	if _, err := NewIntegrationService(github.NewClient(cfg), dd).AnalyzeFromGitHubURL(context.Background(), "https://github.com/example-owner/example-repo"); err != nil {
-		t.Fatalf("AnalyzeFromGitHubURL: %v", err)
-	}
-	if want := []string{"pkg:pypi/example-repo"}; !slices.Equal(dd.releasesFor, want) {
-		t.Errorf("packages asked for = %v, want %v", dd.releasesFor, want)
+// Errors that say nothing about a missing repository still allow the fallback.
+func TestAnalyzeFromGitHubURL_OtherGraphQLErrorsStillGuessPackage(t *testing.T) {
+	for _, response := range []string{"not_found_nested_field", "internal_error"} {
+		t.Run(response, func(t *testing.T) {
+			dd := &entryPathDepsDevClient{stableVersion: "1.0.0", repoURL: "https://github.com/example-owner/example-repo"}
+			err := analyzeExampleRepo(t, dd, map[string]string{
+				"https://api.example.com/graphql":                                    "github_graphql/" + response + ".json",
+				"https://api.example.com/repos/example-owner/example-repo/languages": "github_rest/languages_python.json",
+			})
+			if err != nil {
+				t.Fatalf("AnalyzeFromGitHubURL: %v", err)
+			}
+			if want := []string{"pkg:pypi/example-repo"}; !slices.Equal(dd.releasesFor, want) {
+				t.Errorf("packages asked for = %v, want %v", dd.releasesFor, want)
+			}
+		})
 	}
 }

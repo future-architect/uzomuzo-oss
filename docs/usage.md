@@ -854,7 +854,7 @@ Environment variable-centric (12-factor). Unset / 0 falls back to safe defaults.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `GITHUB_BASE_URL` | API base (for GitHub Enterprise) | `https://api.github.com` |
+| `GITHUB_BASE_URL` | API base (for GitHub Enterprise). The check for a renamed repository still reads its page on the public `github.com` | `https://api.github.com` |
 | `GITHUB_TIMEOUT` | Per-request timeout (Go duration, e.g., `45s`) | `45s` |
 | `GITHUB_MAX_RETRIES` | Transient failure retry count | `3` |
 | `GITHUB_MAX_CONCURRENCY` | GitHub concurrent request limit | `20` |

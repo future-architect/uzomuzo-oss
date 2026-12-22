@@ -294,6 +294,8 @@ func TestFetchRepositoryStates_RenameCheck(t *testing.T) {
 		{"redirect to a new name, 200", stubGitHub{"/o/gone": renamed, "/new-owner/new-repo": ok}, read, failed, failed},
 		{"redirect to a new name, 403", stubGitHub{"/o/gone": renamed, "/new-owner/new-repo": forbidden}, read, failed, failed},
 		{"redirect to a new name, 5xx", stubGitHub{"/o/gone": renamed, "/new-owner/new-repo": badGateway}, failed, failed, failed},
+		{"redirect to a new name with .git, 404", stubGitHub{"/o/gone": to("https://github.com/new-owner/new-repo.git")}, read, missing, failed},
+		{"redirect to a new name with .git, 200", stubGitHub{"/o/gone": to("https://github.com/new-owner/new-repo.git"), "/new-owner/new-repo.git": ok}, read, failed, failed},
 		{"redirect to the same name, 404", stubGitHub{"/o/gone": to("https://www.github.com/O/Gone")}, missing, missing, missing},
 		{"redirect to the same name, 200", stubGitHub{"/o/gone": to("https://www.github.com/O/Gone"), "www.github.com/O/Gone": ok}, failed, failed, failed},
 		{"redirect to another host, 404", stubGitHub{"/o/gone": to("https://example.com/new-owner/new-repo")}, failed, failed, failed},
@@ -316,6 +318,7 @@ func TestFetchRepositoryStates_RenameCheck(t *testing.T) {
 				stub := maps.Clone(page.stub)
 				stub["o/gone"] = graphQLReply(t, "not_found")
 				stub["new-owner/new-repo"] = api.reply
+				stub["new-owner/new-repo.git"] = graphQLReply(t, "not_found")
 				stub["orgs/example"] = api.reply // what a careless reading of the SSO address asks for
 				a := fetchOne(t, newStubClient("test-token", stub), &domain.Analysis{RepoURL: "https://github.com/o/gone"})
 
@@ -363,10 +366,13 @@ func TestFetchRepositoryStates_RenameCheckAcceptsURLForms(t *testing.T) {
 		"github.com/o/gone",
 		"www.github.com/o/gone",
 		"GitHub.COM/o/gone",
+		"https://github.com/o/%67one",
+		"github.com/o/%67one",
 	} {
 		t.Run(repoURL, func(t *testing.T) {
 			stub := stubGitHub{
 				"o/gone":              graphQLReply(t, "not_found"),
+				"o/%67one":            graphQLReply(t, "not_found"),
 				"/o/gone":             {status: http.StatusMovedPermanently, location: "https://github.com/new-owner/new-repo"},
 				"/new-owner/new-repo": {status: http.StatusOK},
 				"new-owner/new-repo":  graphQLReply(t, "found_archived"),
@@ -432,7 +438,7 @@ func TestFetchRepositoryStates_NotFoundWarning(t *testing.T) {
 			if !strings.Contains(got, fmt.Sprintf(" count=%d ", tt.wantCount)) {
 				t.Errorf("want count=%d in:\n%s", tt.wantCount, got)
 			}
-			if listed := strings.Count(strings.ToLower(got), "https://github.com/o/r"); listed != tt.wantListed {
+			if listed := strings.Count(got, "https://github.com/o/r"); listed != tt.wantListed {
 				t.Errorf("listed %d repositories, want %d:\n%s", listed, tt.wantListed, got)
 			}
 			if !strings.Contains(got, "msg=github_repositories_not_found ") || !strings.Contains(got, "not visible to this token") {

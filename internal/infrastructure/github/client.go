@@ -66,20 +66,30 @@ func NewClient(cfg *config.Config) *Client {
 		},
 	}
 
-	retryConfig := httpclient.RetryConfig{
-		MaxRetries:        githubCfg.MaxRetries,
-		BaseBackoff:       1 * time.Second,
-		MaxBackoff:        60 * time.Second,
-		RetryOn5xx:        true,
-		RetryOnNetworkErr: true,
-	}
-
 	return &Client{
 		token:          githubCfg.Token,
 		config:         githubCfg,
 		appConfig:      cfg,
 		appTimeoutSecs: cfg.App.TimeoutSeconds,
-		httpClient:     httpclient.NewClient(baseClient, retryConfig),
+		httpClient:     httpclient.NewClient(baseClient, retryConfig(githubCfg)),
+	}
+}
+
+// SetHTTPClient overrides the underlying http.Client and keeps the retry settings (tests).
+func (c *Client) SetHTTPClient(h *http.Client) {
+	if h == nil {
+		return
+	}
+	c.httpClient = httpclient.NewClient(h, retryConfig(c.config))
+}
+
+func retryConfig(cfg *config.GitHubConfig) httpclient.RetryConfig {
+	return httpclient.RetryConfig{
+		MaxRetries:        cfg.MaxRetries,
+		BaseBackoff:       1 * time.Second,
+		MaxBackoff:        60 * time.Second,
+		RetryOn5xx:        true,
+		RetryOnNetworkErr: true,
 	}
 }
 
@@ -367,7 +377,8 @@ func (c *Client) executeGraphQLQuery(ctx context.Context, query string, variable
 }
 
 // ErrRepositoryLookupInconclusive marks a "not found" response that does not prove the
-// repository is missing: it reports another error too, or does not name what is missing.
+// repository is missing: it reports another error too, does not name what is missing, or
+// says so only in the message text.
 var ErrRepositoryLookupInconclusive = errors.New("the response does not tell whether the repository exists")
 
 // classifyGraphQLErrors turns the errors of a GraphQL response into a typed error.
@@ -380,11 +391,10 @@ func classifyGraphQLErrors(errs []GraphQLError) error {
 		switch {
 		case e.Type == "RATE_LIMITED" || e.Type == "RATE_LIMIT":
 			return common.NewRateLimitError("GitHub API rate limit exceeded", nil).WithContext("graphql_errors", errs)
-		case e.Type != "NOT_FOUND":
-		case len(e.Path) == 0:
-			unclear = true
-		case len(e.Path) == 1 && e.Path[0] == "repository":
+		case e.Type == "NOT_FOUND" && len(e.Path) == 1 && e.Path[0] == "repository":
 			missing++
+		case e.Type == "NOT_FOUND" && len(e.Path) == 0, saysRepositoryNotFound(e.Message):
+			unclear = true
 		}
 	}
 	switch {
@@ -395,6 +405,13 @@ func classifyGraphQLErrors(errs []GraphQLError) error {
 	default:
 		return common.NewFetchError("GraphQL query returned errors", nil).WithContext("graphql_errors", errs)
 	}
+}
+
+// saysRepositoryNotFound reports whether the message text says that a repository was not
+// found. The text alone never proves it; it only makes the answer inconclusive.
+func saysRepositoryNotFound(message string) bool {
+	m := strings.ToLower(message)
+	return strings.Contains(m, "could not resolve to a repository") || strings.Contains(m, "not_found")
 }
 
 // graphqlEndpoint resolves the GraphQL endpoint from GitHubConfig.BaseURL using the
@@ -463,14 +480,14 @@ func (c *Client) fetchRenamedRepository(ctx context.Context, owner, repo string,
 }
 
 // repoFromPageURL reads owner and name from the address of a repository's main page.
-// Unlike common.ExtractGitHubOwnerRepo it rejects longer paths, such as the SSO page
-// /orgs/<name>/sso.
+// Unlike common.ExtractGitHubOwnerRepo, which it uses for the names, it rejects longer
+// paths, such as the SSO page /orgs/<name>/sso.
 func repoFromPageURL(u *url.URL) (owner, repo string, ok bool) {
-	if !common.IsGitHubHost(u.Hostname()) {
+	if strings.Count(strings.Trim(u.Path, "/"), "/") != 1 {
 		return "", "", false
 	}
-	owner, repo, ok = strings.Cut(strings.Trim(u.Path, "/"), "/")
-	return owner, repo, ok && !strings.Contains(repo, "/")
+	owner, repo, err := common.ExtractGitHubOwnerRepo(u.String())
+	return owner, repo, err == nil
 }
 
 // normalizeRepoURL follows GitHub redirects for a repository HTML URL and returns the
