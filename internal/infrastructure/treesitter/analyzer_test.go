@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -429,15 +430,16 @@ func TestMergeAccumulators(t *testing.T) {
 			name: "same PURL seen by three workers: union and sum accumulate across all of them",
 			partials: []map[string]*accumulator{
 				{"pkg:golang/a@1": {importFiles: map[string]bool{"a.go": true}, callSites: 1, symbols: map[string]bool{"Foo": true}}},
-				{"pkg:golang/a@1": {importFiles: map[string]bool{"b.go": true}, callSites: 1, symbols: map[string]bool{"Bar": true}}},
-				{"pkg:golang/a@1": {importFiles: map[string]bool{"a.go": true}, callSites: 1, symbols: map[string]bool{"Foo": true}, hasBlankImport: true}},
+				{"pkg:golang/a@1": {importFiles: map[string]bool{"b.go": true}, callSites: 1, placeholderCalls: 1, symbols: map[string]bool{"Bar": true}}},
+				{"pkg:golang/a@1": {importFiles: map[string]bool{"a.go": true}, callSites: 1, placeholderCalls: 1, symbols: map[string]bool{"Foo": true}, hasBlankImport: true}},
 			},
 			want: map[string]*accumulator{
 				"pkg:golang/a@1": {
-					importFiles:    map[string]bool{"a.go": true, "b.go": true},
-					callSites:      3,
-					symbols:        map[string]bool{"Foo": true, "Bar": true},
-					hasBlankImport: true,
+					importFiles:      map[string]bool{"a.go": true, "b.go": true},
+					callSites:        3,
+					placeholderCalls: 2,
+					symbols:          map[string]bool{"Foo": true, "Bar": true},
+					hasBlankImport:   true,
 				},
 			},
 		},
@@ -462,6 +464,9 @@ func TestMergeAccumulators(t *testing.T) {
 				}
 				if gotAcc.callSites != wantAcc.callSites {
 					t.Errorf("%s: callSites = %d, want %d", purl, gotAcc.callSites, wantAcc.callSites)
+				}
+				if gotAcc.placeholderCalls != wantAcc.placeholderCalls {
+					t.Errorf("%s: placeholderCalls = %d, want %d", purl, gotAcc.placeholderCalls, wantAcc.placeholderCalls)
 				}
 				if gotAcc.hasDotImport != wantAcc.hasDotImport {
 					t.Errorf("%s: hasDotImport = %v, want %v", purl, gotAcc.hasDotImport, wantAcc.hasDotImport)
@@ -705,6 +710,68 @@ func TestAnalyzer_UncountedUsesDifficulty(t *testing.T) {
 			score := domaindiet.ComputeImpactScore(domaindiet.GraphMetrics{}, *ca, domaindiet.HealthSignals{}, 1)
 			if score.Difficulty != tt.wantDifficulty {
 				t.Errorf("Difficulty = %q (effort %.3f), want %q", score.Difficulty, score.CouplingEffort, tt.wantDifficulty)
+			}
+		})
+	}
+}
+
+// TestAnalyzer_PlaceholderCallsAreReportedButNotScored covers side-effect
+// imports in 20 files next to one file that calls the API: every file counts in
+// the reported number, but only the observed calls add to the effort.
+func TestAnalyzer_PlaceholderCallsAreReportedButNotScored(t *testing.T) {
+	tests := []struct {
+		name            string
+		useCode         string
+		wantCalls       int
+		wantPlaceholder int
+		wantBreadth     int
+		wantEffort      float64
+	}{
+		{"one call", "import d from 'dep';\nd.run();\n", 21, 20, 1, 0.414071},
+		{"several calls", "import d from 'dep';\nd.run();\nd.stop();\nd.run();\n", 23, 20, 2, 0.420750},
+	}
+	const tolerance = 1e-5
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{"use.js": tt.useCode}
+			for i := range 20 {
+				files[fmt.Sprintf("side%d.js", i)] = "import 'dep';\n"
+			}
+			for name, code := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(code), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			analyzer := NewAnalyzer()
+			t.Cleanup(analyzer.Close)
+			const purl = "pkg:npm/dep@1.0.0"
+			result, err := analyzer.AnalyzeCoupling(context.Background(), dir, map[string][]string{purl: {"dep"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ca, ok := result[purl]
+			if !ok {
+				t.Fatalf("expected coupling analysis for %s", purl)
+			}
+			if ca.ImportFileCount != 21 {
+				t.Errorf("ImportFileCount = %d, want 21", ca.ImportFileCount)
+			}
+			if ca.CallSiteCount != tt.wantCalls {
+				t.Errorf("CallSiteCount = %d, want %d", ca.CallSiteCount, tt.wantCalls)
+			}
+			if ca.PlaceholderCallCount != tt.wantPlaceholder {
+				t.Errorf("PlaceholderCallCount = %d, want %d", ca.PlaceholderCallCount, tt.wantPlaceholder)
+			}
+			if ca.APIBreadth != tt.wantBreadth {
+				t.Errorf("APIBreadth = %d, want %d", ca.APIBreadth, tt.wantBreadth)
+			}
+			score := domaindiet.ComputeImpactScore(domaindiet.GraphMetrics{}, *ca, domaindiet.HealthSignals{}, 1)
+			if math.Abs(score.CouplingEffort-tt.wantEffort) > tolerance {
+				t.Errorf("CouplingEffort = %f, want %f", score.CouplingEffort, tt.wantEffort)
+			}
+			if score.Difficulty != domaindiet.DifficultyModerate {
+				t.Errorf("Difficulty = %q, want %q", score.Difficulty, domaindiet.DifficultyModerate)
 			}
 		})
 	}

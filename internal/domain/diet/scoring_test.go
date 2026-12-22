@@ -442,9 +442,8 @@ func TestNormalizeCouplingEffort_BlankImportSideEffect(t *testing.T) {
 			want: 0.063704,
 		},
 		{
-			// Calls without a symbol are per-file placeholders and are scored as 0:
-			// 0.4*logistic(1,5)+0.4*logistic(0,20)+0.2*logistic(0,10)
-			// = 0.4*0.039166 + 0.4*0.017986 + 0.2*0.017986 ≈ 0.026458
+			// Formula (scoring.go): 0.4*logistic(1,5)+0.4*logistic(2,20)+0.2*logistic(0,10)
+			// = 0.4*0.039166 + 0.4*0.026597 + 0.2*0.017986 ≈ 0.029902
 			// Update this pin when normalizeCouplingEffort formula changes.
 			name: "blank import with CallSiteCount=2 but no API breadth",
 			c: CouplingAnalysis{
@@ -452,7 +451,7 @@ func TestNormalizeCouplingEffort_BlankImportSideEffect(t *testing.T) {
 				CallSiteCount:   2,
 				HasBlankImport:  true,
 			},
-			want: 0.026458,
+			want: 0.029902,
 		},
 	}
 	const tolerance = 0.001
@@ -504,15 +503,17 @@ func TestComputeImpactScore_UncountedImports(t *testing.T) {
 		wantEffort     float64
 		wantDifficulty string
 	}{
-		{"side-effect import in 1 file", CouplingAnalysis{ImportFileCount: 1, CallSiteCount: 1, HasBlankImport: true}, 0, DifficultyTrivial},
-		{"side-effect import in 2 files", CouplingAnalysis{ImportFileCount: 2, CallSiteCount: 2, HasBlankImport: true}, 0.044061, DifficultyEasy},
-		{"side-effect import in 6 files", CouplingAnalysis{ImportFileCount: 6, CallSiteCount: 6, HasBlankImport: true}, 0.286781, DifficultyModerate},
-		{"side-effect import in 19 files", CouplingAnalysis{ImportFileCount: 19, CallSiteCount: 19, HasBlankImport: true}, 0.410786, DifficultyModerate},
-		{"side-effect import in 20 files", CouplingAnalysis{ImportFileCount: 20, CallSiteCount: 20, HasBlankImport: true}, 0.410789, DifficultyModerate},
+		{"side-effect import in 1 file", CouplingAnalysis{ImportFileCount: 1, CallSiteCount: 1, PlaceholderCallCount: 1, HasBlankImport: true}, 0, DifficultyTrivial},
+		{"side-effect import in 2 files", CouplingAnalysis{ImportFileCount: 2, CallSiteCount: 2, PlaceholderCallCount: 2, HasBlankImport: true}, 0.044061, DifficultyEasy},
+		{"side-effect import in 6 files", CouplingAnalysis{ImportFileCount: 6, CallSiteCount: 6, PlaceholderCallCount: 6, HasBlankImport: true}, 0.286781, DifficultyModerate},
+		{"side-effect import in 19 files", CouplingAnalysis{ImportFileCount: 19, CallSiteCount: 19, PlaceholderCallCount: 19, HasBlankImport: true}, 0.410786, DifficultyModerate},
+		{"side-effect import in 20 files", CouplingAnalysis{ImportFileCount: 20, CallSiteCount: 20, PlaceholderCallCount: 20, HasBlankImport: true}, 0.410789, DifficultyModerate},
 		{"ordinary import with no counted call in 20 files", CouplingAnalysis{ImportFileCount: 20}, 0.410789, DifficultyModerate},
-		{"side-effect import in 1 file and ordinary imports with no counted call in 5", CouplingAnalysis{ImportFileCount: 6, CallSiteCount: 1, HasBlankImport: true}, 0.286781, DifficultyModerate},
-		{"dot import and blank import in 1 file", CouplingAnalysis{ImportFileCount: 1, CallSiteCount: 1, HasBlankImport: true, HasDotImport: true}, 0.028016, DifficultyEasy},
-		{"dot import in 3 files and blank import in 1", CouplingAnalysis{ImportFileCount: 4, CallSiteCount: 4, HasBlankImport: true, HasDotImport: true}, 0.143269, DifficultyEasy},
+		{"side-effect import in 1 file and ordinary imports with no counted call in 5", CouplingAnalysis{ImportFileCount: 6, CallSiteCount: 1, PlaceholderCallCount: 1, HasBlankImport: true}, 0.286781, DifficultyModerate},
+		{"side-effect import in 20 files and one counted call in another", CouplingAnalysis{ImportFileCount: 21, CallSiteCount: 21, PlaceholderCallCount: 20, APIBreadth: 1, HasBlankImport: true}, 0.414071, DifficultyModerate},
+		{"side-effect import in 20 files and three counted calls in another", CouplingAnalysis{ImportFileCount: 21, CallSiteCount: 23, PlaceholderCallCount: 20, APIBreadth: 2, HasBlankImport: true}, 0.420750, DifficultyModerate},
+		{"dot import and blank import in 1 file", CouplingAnalysis{ImportFileCount: 1, CallSiteCount: 1, PlaceholderCallCount: 1, HasBlankImport: true, HasDotImport: true}, 0.028016, DifficultyEasy},
+		{"dot import in 3 files and blank import in 1", CouplingAnalysis{ImportFileCount: 4, CallSiteCount: 4, PlaceholderCallCount: 4, HasBlankImport: true, HasDotImport: true}, 0.143269, DifficultyEasy},
 	}
 	const tolerance = 1e-5
 	for _, tt := range tests {

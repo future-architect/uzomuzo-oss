@@ -3209,10 +3209,57 @@ func TestAnalyzer_JSDynamicImportSymbols(t *testing.T) {
 			wantSymbols: []string{"default"},
 		},
 		{
-			name:        "nested member is recorded under the member read from the module",
-			files:       map[string]string{"a.js": "const f = (await import('dep')).utils.run;\nf();\n"},
+			name: "nested member read directly and through a renamed export",
+			files: map[string]string{
+				"a.js": "const run = (await import('dep')).utils.run;\nrun();\n",
+				"b.js": "const { utils: u } = await import('dep');\nu.run();\n",
+			},
+			wantCalls:   2,
+			wantSymbols: []string{"run"},
+		},
+		{
+			name: "member of default read directly and through a variable",
+			files: map[string]string{
+				"a.js": "const run = (await import('dep')).default.run;\nrun();\n",
+				"b.js": "const api = (await import('dep')).default;\napi.run();\n",
+			},
+			wantCalls:   2,
+			wantSymbols: []string{"run"},
+		},
+		{
+			name: "different members of default stay separate",
+			files: map[string]string{
+				"a.js": "const api = (await import('dep')).default;\napi.a();\napi.b();\n",
+			},
+			wantCalls:   2,
+			wantSymbols: []string{"a", "b"},
+		},
+		{
+			name: "nested destructuring",
+			files: map[string]string{
+				"a.js": "const { utils: { run: execute } } = await import('dep');\nexecute();\nexecute();\n",
+				"b.js": "const { utils: { run = fallback } = {} } = await import('dep');\nrun();\n",
+			},
+			wantCalls:   3,
+			wantSymbols: []string{"run"},
+		},
+		{
+			name: "string and computed string keys name the export",
+			files: map[string]string{
+				"a.js": "const { run: f } = await import('dep');\nf();\n",
+				"b.js": "const { ['run']: g } = await import('dep');\ng();\n",
+				"c.js": "const { 'run': h } = await import('dep');\nh();\n",
+			},
+			wantCalls:   3,
+			wantSymbols: []string{"run"},
+		},
+		{
+			name: "computed key with an unknown value keeps the local name",
+			files: map[string]string{
+				"a.js": "const { [key]: f } = await import('dep');\nf();\n",
+			},
 			wantCalls:   1,
-			wantSymbols: []string{"utils"},
+			wantSymbols: []string{"f"},
 		},
 		{
 			name:        "destructured names with default values",

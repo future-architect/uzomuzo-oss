@@ -328,8 +328,10 @@ func extractJSBindings(node *sitter.Node, src []byte) []string {
 	return nil
 }
 
-// jsBinding is a local name bound to a package. exported is the name of the
-// package member it holds, or empty when it holds the whole module.
+// jsBinding is a local name bound to a package. exported is the package's own
+// name for the member it holds: the last name on the path, so that
+// `(await import('pkg')).utils.run` and `u.run()` on a bound `utils` agree. It is
+// empty when the local name holds the whole module or the member is not known.
 type jsBinding struct {
 	local, exported string
 }
@@ -364,8 +366,7 @@ func extractDynamicImportBindings(node *sitter.Node, src []byte) []jsBinding {
 	top := requireMemberChainTop(value)
 	exported := ""
 	if top != value {
-		// `(await import('pkg')).a.b` reads the export a.
-		if prop := value.Parent().ChildByFieldName("property"); prop != nil {
+		if prop := top.ChildByFieldName("property"); prop != nil {
 			exported = prop.Utf8Text(src)
 		}
 	}
@@ -625,7 +626,8 @@ func extractNamedImportBindings(namedImports *sitter.Node, src []byte) []string 
 //   - pair_pattern for `{ bar: baz }` (key == bar, value == baz, local binding == baz)
 //
 // A default value (`{ foo = x }`, `{ bar: baz = x }`) wraps the local name in a
-// pattern node whose left side is that name.
+// pattern node whose left side is that name. A nested pattern
+// (`{ foo: { bar } }`) yields its inner names.
 //
 // This mirrors extractNamedImportBindings for ESM named imports.
 func extractCJSDestructuredBindings(objectPattern *sitter.Node, src []byte) []jsBinding {
@@ -653,16 +655,36 @@ func extractCJSDestructuredBindings(objectPattern *sitter.Node, src []byte) []js
 			if valueNode != nil && valueNode.Kind() == "assignment_pattern" {
 				valueNode = valueNode.ChildByFieldName("left") // { X: alias = fallback }
 			}
-			keyNode := child.ChildByFieldName("key")
-			if keyNode != nil && valueNode != nil && valueNode.Kind() == "identifier" {
+			if valueNode == nil {
+				continue
+			}
+			switch valueNode.Kind() {
+			case "identifier":
 				bindings = append(bindings, jsBinding{
 					local:    valueNode.Utf8Text(src),
-					exported: strings.Trim(keyNode.Utf8Text(src), `"'`),
+					exported: jsPropertyKeyName(child.ChildByFieldName("key"), src),
 				})
+			case "object_pattern":
+				bindings = append(bindings, extractCJSDestructuredBindings(valueNode, src)...)
 			}
 		}
 	}
 	return bindings
+}
+
+// jsPropertyKeyName returns the property named by an object pattern key, or ""
+// when a computed key (`[expr]`) is not a string literal.
+func jsPropertyKeyName(key *sitter.Node, src []byte) string {
+	if key != nil && key.Kind() == "computed_property_name" {
+		key = key.NamedChild(0)
+		if key == nil || key.Kind() != "string" {
+			return ""
+		}
+	}
+	if key == nil {
+		return ""
+	}
+	return strings.Trim(key.Utf8Text(src), `"'`)
 }
 
 // extractPropertyAssignBinding extracts the full member_expression text from a

@@ -255,7 +255,7 @@ func extToLang(ext string) (langID, bool) {
 // QueryCursor.
 //
 // Why the result stays deterministic even though completion order is not: every
-// accumulator field is order-independent (two set unions, a counter sum, three
+// accumulator field is order-independent (two set unions, two counter sums, three
 // OR-ed flags), and buildCouplingResults sorts the slices it emits. The one
 // state workers share besides the queries, the Go directory index used to
 // infer package names, is built from a directory's files alone, whichever
@@ -375,6 +375,7 @@ func mergeAccumulators(partials []map[string]*accumulator) map[string]*accumulat
 				dst.symbols[s] = true
 			}
 			dst.callSites += src.callSites
+			dst.placeholderCalls += src.placeholderCalls
 			dst.hasDotImport = dst.hasDotImport || src.hasDotImport
 			dst.hasBlankImport = dst.hasBlankImport || src.hasBlankImport
 			dst.hasWildcardImport = dst.hasWildcardImport || src.hasWildcardImport
@@ -525,6 +526,7 @@ func (a *Analyzer) analyzeFile(
 	for purl, before := range uncounted {
 		if acc := accum[purl]; acc.callSites == before {
 			acc.callSites++
+			acc.placeholderCalls++
 		}
 	}
 
@@ -559,6 +561,8 @@ func buildCouplingResults(accum map[string]*accumulator) map[string]*domaindiet.
 			HasBlankImport:    acc.hasBlankImport,
 			HasDotImport:      acc.hasDotImport,
 			HasWildcardImport: acc.hasWildcardImport,
+
+			PlaceholderCallCount: acc.placeholderCalls,
 		}
 	}
 	return results
@@ -572,7 +576,7 @@ type boundAlias struct {
 // extractImports finds import statements in the AST and returns alias->[]PURL mapping.
 // Multiple PURLs per alias can occur when two versions of the same library are present.
 // For names bound by an awaited import(), it records in exportNames the name the
-// package exports when the binding holds one member rather than the whole module.
+// package gives the member when the binding holds one rather than the whole module.
 //
 // The official binding exposes query results via the iterator returned from
 // QueryCursor.Matches. Matches.Next() applies text predicates (e.g.,
@@ -781,6 +785,7 @@ func appendUniquePURLs(existing, newPURLs []string) []string {
 type accumulator struct {
 	importFiles       map[string]bool
 	callSites         int
+	placeholderCalls  int // part of callSites; see CouplingAnalysis.PlaceholderCallCount
 	symbols           map[string]bool
 	hasDotImport      bool // true if any file uses dot import for this PURL
 	hasBlankImport    bool // true if any file uses blank import for this PURL
