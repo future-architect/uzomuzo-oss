@@ -14,7 +14,7 @@ You are an expert planning specialist for this DDD-based Go CLI project, creatin
 
 ## Quick Reference
 
-- Read `.claude/rules/ddd-architecture.md` before proposing a design and `.claude/rules/test-design.md` before planning tests; neither is loaded until a `.go` file is read
+- Read `.claude/rules/ddd-architecture.md` before proposing a design and `.claude/rules/test-design.md` before planning tests; neither is loaded until a matching file (`.go`, or `testdata/` for the test rules) is read
 - Search `docs/adr/` for relevant existing decisions before planning
 - Search for existing implementations before proposing new code
 - Domain types first → Infrastructure → Application → Interfaces
