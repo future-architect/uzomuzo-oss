@@ -23,8 +23,8 @@ difference matters when you edit one:
 | `.github/instructions/base/<profile>/*.instructions.md` | the organization | **sibling repositories too** — they sync from here |
 
 Both trees feed the same generator, so `.claude/rules/<name>.md` is produced from
-whichever tree holds `<name>`; the generated file's first line names the actual
-source path. `Makefile`'s `INSTRUCTION_SOURCES` is the single list both the rules
+whichever tree holds `<name>`; the `Generated from` comment at the top of the
+generated file names the actual source path. `Makefile`'s `INSTRUCTION_SOURCES` is the single list both the rules
 loop and the `AGENTS.md` index read, `$(sort)`ed so the index order does not
 depend on directory-listing order.
 
@@ -62,7 +62,7 @@ Rename mapping:
 
 Two lists in the `Makefile` change what the copy contains; the canonical file is never changed:
 
-- `GO_ONLY_RULES` — the copy starts with `paths: ["**/*.go"]` frontmatter, so Claude Code loads it only once a `.go` file is touched.
+- `GO_ONLY_RULES` — the copy starts with `paths: ["**/*.go"]` frontmatter, so Claude Code loads it only once a `.go` file is touched. Rules also listed in `TESTDATA_RULES` load for `testdata/` files too.
 - `INDEX_ONLY_RULES` — the copy lists rule titles only and points at the canonical file. Each rule must start with `- **Title**`.
 
 ## AGENTS.md: Generated Entry Point for Codex

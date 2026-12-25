@@ -69,6 +69,9 @@ INSTRUCTION_SOURCES := $(sort $(wildcard .github/instructions/*.instructions.md)
 # file it touches instead of in every session. The canonical files stay unchanged.
 GO_ONLY_RULES := ddd-architecture error-handling test-design testing-performance
 
+# TESTDATA_RULES: the subset of GO_ONLY_RULES that also governs fixture files.
+TESTDATA_RULES := test-design testing-performance
+
 # INDEX_ONLY_RULES: rules whose generated copy lists only the rule titles and
 # points at the canonical file for the full text.
 INDEX_ONLY_RULES := copilot-learned-coding
@@ -84,13 +87,18 @@ sync-instructions:
 		if [ "$$base" = "agent-orchestration" ]; then dest=".claude/rules/agents.md"; fi; \
 		: > "$$dest"; \
 		case " $(GO_ONLY_RULES) " in *" $$base "*) \
-			printf '%s\n' '---' 'paths:' '  - "**/*.go"' '---' '' >> "$$dest" ;; \
+			printf '%s\n' '---' 'paths:' '  - "**/*.go"' >> "$$dest"; \
+			case " $(TESTDATA_RULES) " in *" $$base "*) echo '  - "**/testdata/**"' >> "$$dest" ;; esac; \
+			printf '%s\n' '---' '' >> "$$dest" ;; \
 		esac; \
 		echo "<!-- Generated from $$src — DO NOT EDIT DIRECTLY -->" >> "$$dest"; \
 		echo "" >> "$$dest"; \
 		case " $(INDEX_ONLY_RULES) " in \
 		*" $$base "*) \
-			titles=$$(sed -n '/^## Pending/q; s/^- \*\*\([^*]*\)\*\*.*/- \1/p' "$$src" | sed 's/:$$//'); \
+			titles=$$(awk '/^## Pending/ { exit } \
+				/^- / { rest = substr($$0, 5); end = index(rest, "**"); \
+					if (substr($$0, 1, 4) != "- **" || end < 2) { print "ERROR: rule without a bold title: " $$0 > "/dev/stderr"; exit 1 } \
+					title = substr(rest, 1, end - 1); sub(/:$$/, "", title); print "- " title }' "$$src"); \
 			[ -n "$$titles" ] || { echo "ERROR: $$src has no rule titles to index" >&2; exit 1; }; \
 			grep -m1 '^# ' "$$src" >> "$$dest"; \
 			printf '\n%s\n\n' "Index only. Read \`$$src\` in full before reviewing code, and read the matching rule there before working on a topic listed below." >> "$$dest"; \

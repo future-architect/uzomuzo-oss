@@ -41,7 +41,7 @@ Team uses **Go 1.26.1**. The `go 1.25.0` line in `go.mod` is the module's minimu
 ## Rules & Docs
 
 - Coding: `.claude/rules/coding-standards.md`, `.claude/rules/copilot-learned-coding.md`, `.claude/rules/project-conventions.md`
-- Loaded only after a `.go` file is read or edited: `ddd-architecture`, `error-handling`, `test-design`, `testing-performance`. Before reviewing a diff, Read them yourself. `copilot-learned-coding.md` is a title index; the full text is in `.github/instructions/`
+- Loaded only after a `.go` file is read or edited: `ddd-architecture`, `error-handling`, `test-design`, `testing-performance`. Read them yourself before reviewing a diff or planning a change. For any new code, in any language, search for an existing implementation and reuse it. `copilot-learned-coding.md` is a title index; the full text is in `.github/instructions/`
 - Language: English only (source + docs), except `README.ja.md`, a Japanese translation of `README.md`. See `.claude/rules/language-policy.md`
 - Other agents: root `AGENTS.md` (generated from `.github/AGENTS.base.md`) is the Codex CLI entry point — see `.claude/rules/instruction-sync.md`
 - Dev flow: maintainers with the dual-vendor pilot helper follow the `## Devflow pilot` contract in `AGENTS.md` (machine-readable; edit `.github/AGENTS.base.md`)
