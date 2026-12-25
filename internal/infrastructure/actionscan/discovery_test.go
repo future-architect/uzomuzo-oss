@@ -290,19 +290,16 @@ func TestDiscoverFromRepo_ContextCancellation(t *testing.T) {
 		t.Fatalf("timed out waiting for discoverFromRepo workers to finish after cancellation; fetches started=%d", fetchStarted.Load())
 	}
 
-	// Verify: at least one error should be context.Canceled from the cancellation path.
-	cancelledCount := 0
-	for _, e := range resultErrs {
-		if errors.Is(e, context.Canceled) {
-			cancelledCount++
+	// Slots are taken in listing order, so the files after the first
+	// maxFileFetchConcurrency never started. Checking them by name keeps a
+	// canceled in-flight fetch from hiding a missing record.
+	for _, name := range fileNames[maxFileFetchConcurrency:] {
+		key := "testowner/testrepo/.github/workflows/" + name
+		if !errors.Is(resultErrs[key], context.Canceled) {
+			t.Errorf("error for queued %s = %v, want context.Canceled", name, resultErrs[key])
 		}
 	}
-	if cancelledCount == 0 {
-		t.Error("expected at least one context.Canceled error from the semaphore cancellation path")
-	}
 
-	// The total of fetched files + cancelled files should equal fileCount.
-	// (Some in-flight fetches may also fail due to cancelled context, which is acceptable.)
-	t.Logf("fetches started: %d, cancelled errors: %d, total errors: %d, URLs found: %d",
-		fetchStarted.Load(), cancelledCount, len(resultErrs), len(resultURLs))
+	t.Logf("fetches started: %d, total errors: %d, URLs found: %d",
+		fetchStarted.Load(), len(resultErrs), len(resultURLs))
 }
