@@ -86,8 +86,10 @@ func TestSyncInstructions_AcceptsCRLFSource(t *testing.T) {
 		t.Fatalf("make sync-instructions: %v\n%s", err, out)
 	}
 	index := read(t, dir, learnedCopy)
-	if strings.Contains(index, "\r") {
-		t.Errorf("index contains carriage returns: %q", index)
+	for _, name := range []string{learnedCopy, "AGENTS.md"} {
+		if content := read(t, dir, name); strings.Contains(content, "\r") {
+			t.Errorf("%s contains carriage returns: %q", name, content)
+		}
 	}
 	if want := "\n\n- Colon Outside\n- Colon Inside\n"; !strings.HasSuffix(index, want) {
 		t.Errorf("index = %q, want it to end with %q", index, want)
@@ -145,8 +147,10 @@ func TestSyncInstructions_RefusesUnreadableRulesAndKeepsPreviousCopy(t *testing.
 		{"glob in the title", learnedRules + "- **Use `**/testdata/**` here**: text\n"},
 		{"unclosed title", learnedRules + "- **Title: text\n"},
 		{"similar pending heading", learnedRules + "\n## Pending changes\n\n- **Later**: text\n"},
-		{"second pending section", learnedRules + pendingRules + "\n- **Later**: text\n"},
+		{"rule after the pending heading", learnedRules + pendingRules + "\n- **Later**: text\n"},
+		{"rule between differently spaced pending headings", learnedRules + pendingRules + "\n- **Later**: text\n\n##  Pending Copilot Patterns\n"},
 		{"missing heading", strings.TrimPrefix(learnedRules, "# Learned\n")},
+		{"blank heading", strings.Replace(learnedRules, "# Learned", "# ", 1)},
 		{"second heading", learnedRules + "# Another\n"},
 		{"no rules", "# Learned\n"},
 	}

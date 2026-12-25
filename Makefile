@@ -83,9 +83,8 @@ INDEX_ONLY_RULES := copilot-learned-coding
 define RULE_TITLES_AWK
 { sub(/\r$$/, "") } \
 NR == 1 { next } \
-$$0 == "## Pending Copilot Patterns" { \
-	if (pending++) { print "ERROR: second pending section at line " NR > "/dev/stderr"; exit 1 } \
-} \
+$$0 == "## Pending Copilot Patterns" { pending = 1 } \
+pending && /^- \*\*/ { print "ERROR: rule after the pending heading: " $$0 > "/dev/stderr"; exit 1 } \
 pending || /^[ \t]*$$/ { next } \
 /^- \*\*/ { \
 	rest = substr($$0, 5); end = index(rest, "**"); \
@@ -109,7 +108,7 @@ sync-instructions:
 		titles=""; \
 		case " $(INDEX_ONLY_RULES) " in *" $$base "*) \
 			heading=$$(head -n 1 "$$src" | tr -d '\r'); \
-			case "$$heading" in "# "*) ;; *) echo "ERROR: $$src does not start with a '# ' heading" >&2; exit 1 ;; esac; \
+			case "$$heading" in "# "*[![:space:]]*) ;; *) echo "ERROR: $$src does not start with a '# ' heading" >&2; exit 1 ;; esac; \
 			titles=$$(awk '$(RULE_TITLES_AWK)' "$$src"); \
 			[ -n "$$titles" ] || { echo "ERROR: $$src has no rule titles to index" >&2; exit 1; } ;; \
 		esac; \
@@ -142,7 +141,7 @@ sync-instructions:
 			printf '%s\n' "| File | Topic |" "|------|-------|"; \
 			for src in $(INSTRUCTION_SOURCES); do \
 				[ -e "$$src" ] || continue; \
-				title=$$(grep -m1 '^# ' "$$src" | sed 's/^# //; s/|/\\|/g'); \
+				title=$$(grep -m1 '^# ' "$$src" | tr -d '\r' | sed 's/^# //; s/|/\\|/g'); \
 				[ -n "$$title" ] || { echo "ERROR: $$src has no '# ' heading — cannot build the instruction index" >&2; exit 1; }; \
 				printf '| `%s` | %s |\n' "$$src" "$$title"; \
 			done; \
