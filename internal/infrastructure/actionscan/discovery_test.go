@@ -192,7 +192,7 @@ func TestDiscoverActions_EmptyInput(t *testing.T) {
 // records context errors and does not deadlock or leak goroutines.
 func TestDiscoverFromRepo_ContextCancellation(t *testing.T) {
 	// We create more YAML files than maxFileFetchConcurrency (5) so that some
-	// iterations must block on semaphore acquisition, hitting the ctx.Done() branch.
+	// have no semaphore slot when the context is canceled.
 	fileCount := maxFileFetchConcurrency + 3 // 8 files total
 	fileNames := make([]string, fileCount)
 	for i := range fileNames {
@@ -230,7 +230,12 @@ func TestDiscoverFromRepo_ContextCancellation(t *testing.T) {
 		// File content request — signal arrival and block until gate opens.
 		if accept == "application/vnd.github.raw" {
 			fetchStarted.Add(1)
-			<-gate
+			select {
+			case <-gate:
+			case <-r.Context().Done():
+				// Lets srv.Close return when the test fails before opening the gate.
+				return
+			}
 			// Return a minimal valid workflow YAML.
 			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write([]byte("name: CI\non: push\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n"))
@@ -272,7 +277,7 @@ func TestDiscoverFromRepo_ContextCancellation(t *testing.T) {
 	}
 
 	// Cancel the context. The remaining files (fileCount - maxFileFetchConcurrency)
-	// are waiting to acquire the semaphore and should take the ctx.Done() branch.
+	// have no semaphore slot yet.
 	cancel()
 
 	// Unblock the in-flight HTTP handlers so their goroutines can complete.
@@ -291,8 +296,9 @@ func TestDiscoverFromRepo_ContextCancellation(t *testing.T) {
 	}
 
 	// Slots are taken in listing order, so the files after the first
-	// maxFileFetchConcurrency never started. Checking them by name keeps a
-	// canceled in-flight fetch from hiding a missing record.
+	// maxFileFetchConcurrency were still queued at cancellation. Checking them
+	// by name keeps a canceled in-flight fetch from hiding a missing record. The
+	// error can come from any cancellation check, not only the semaphore wait.
 	for _, name := range fileNames[maxFileFetchConcurrency:] {
 		key := "testowner/testrepo/.github/workflows/" + name
 		if !errors.Is(resultErrs[key], context.Canceled) {
