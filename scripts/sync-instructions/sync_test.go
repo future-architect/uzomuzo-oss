@@ -149,14 +149,14 @@ func TestSyncInstructions_RefusesUnreadableRulesAndKeepsPreviousCopy(t *testing.
 		{"similar pending heading", learnedRules + "\n## Pending changes\n\n- **Later**: text\n"},
 		{"rule after the pending heading", learnedRules + pendingRules + "\n- **Later**: text\n"},
 		{"rule between differently spaced pending headings", learnedRules + pendingRules + "\n- **Later**: text\n\n##  Pending Copilot Patterns\n"},
-		{"missing heading", strings.TrimPrefix(learnedRules, "# Learned\n")},
+		{"missing heading", strings.TrimPrefix(learnedRules, "# Learned\n") + pendingRules},
 		{"blank heading", strings.Replace(learnedRules, "# Learned", "# ", 1)},
 		{"second heading", learnedRules + "# Another\n"},
-		{"no rules", "# Learned\n"},
+		{"no rules", "# Learned\n" + pendingRules},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := newRepo(t, tt.learned+pendingRules)
+			dir := newRepo(t, tt.learned)
 			out, err := syncInstructions(dir)
 			if err == nil {
 				t.Errorf("make sync-instructions succeeded, want failure\n%s", out)
