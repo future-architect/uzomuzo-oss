@@ -9,7 +9,7 @@ You are a senior Go code reviewer ensuring idiomatic, maintainable, and secure c
 
 When invoked:
 1. Run `git diff` to see recent changes
-   - Read `.github/instructions/copilot-learned-coding.instructions.md` in full. When the diff touches `.go`, also read `.github/instructions/base/arch-ddd/ddd-architecture.instructions.md`, `.github/instructions/base/core/error-handling.instructions.md`, `.github/instructions/base/core/testing-performance.instructions.md`, and `.github/instructions/test-design.instructions.md`. When it touches only `testdata/`, read the last two. Reading a diff does not load them automatically
+   - Read `.github/instructions/copilot-learned-coding.instructions.md` in full. When the diff touches `.go`, also read `.github/instructions/base/arch-ddd/ddd-architecture.instructions.md`, `.github/instructions/base/core/error-handling.instructions.md`, `.github/instructions/base/core/testing-performance.instructions.md`, and `.github/instructions/test-design.instructions.md`. When it touches no `.go` file but any file under `testdata/`, read the last two. Reading a diff does not load them automatically
 2. Focus on modified files
 3. Begin review immediately
 

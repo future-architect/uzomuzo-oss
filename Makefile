@@ -78,17 +78,22 @@ INDEX_ONLY_RULES := copilot-learned-coding
 
 # RULE_TITLES_AWK: print the title of every adopted rule, up to the pending
 # section. Any other line stops the generator, because a rule or heading in an
-# unexpected form would otherwise drop out of the index unnoticed. Prose is
-# allowed only before the first rule.
+# unexpected form would otherwise drop out of the index unnoticed. Line 1 is the
+# heading, which the recipe checks. Prose is allowed only before the first rule.
 define RULE_TITLES_AWK
-$$0 == "## Pending Copilot Patterns" { exit } \
-/^[ \t]*$$/ { next } \
-/^- \*\*/ { \
-	rest = substr($$0, 5); end = index(rest, "**"); title = substr(rest, 1, end - 1); \
-	if (end > 1 && !sub(/:$$/, "", title) && substr(rest, end + 2, 1) != ":") title = ""; \
-	if (title != "") { print "- " title; seen = 1; next } \
+{ sub(/\r$$/, "") } \
+NR == 1 { next } \
+$$0 == "## Pending Copilot Patterns" { \
+	if (pending++) { print "ERROR: second pending section at line " NR > "/dev/stderr"; exit 1 } \
 } \
-!seen && /^(# )?[A-Za-z]/ { next } \
+pending || /^[ \t]*$$/ { next } \
+/^- \*\*/ { \
+	rest = substr($$0, 5); end = index(rest, "**"); \
+	title = substr(rest, 1, end - 1); text = substr(rest, end + 2); \
+	colon = sub(/:$$/, "", title) || sub(/^:/, "", text); \
+	if (colon && title ~ /[^ \t]/ && text ~ /[^ \t]/) { print "- " title; seen = 1; next } \
+} \
+!seen && /^[A-Za-z]/ { next } \
 { print "ERROR: rule not written as \"- **Title**: text\": " $$0 > "/dev/stderr"; exit 1 }
 endef
 
@@ -103,7 +108,8 @@ sync-instructions:
 		if [ "$$base" = "agent-orchestration" ]; then dest=".claude/rules/agents.md"; fi; \
 		titles=""; \
 		case " $(INDEX_ONLY_RULES) " in *" $$base "*) \
-			heading=$$(grep -m1 '^# ' "$$src") || { echo "ERROR: $$src has no '# ' heading" >&2; exit 1; }; \
+			heading=$$(head -n 1 "$$src" | tr -d '\r'); \
+			case "$$heading" in "# "*) ;; *) echo "ERROR: $$src does not start with a '# ' heading" >&2; exit 1 ;; esac; \
 			titles=$$(awk '$(RULE_TITLES_AWK)' "$$src"); \
 			[ -n "$$titles" ] || { echo "ERROR: $$src has no rule titles to index" >&2; exit 1; } ;; \
 		esac; \

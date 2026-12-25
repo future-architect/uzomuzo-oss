@@ -25,6 +25,8 @@ Rules from reviews.
 ## Pending Copilot Patterns
 
 - pending entry, not a rule
+
+# Example inside the pending section
 `
 )
 
@@ -32,7 +34,7 @@ Rules from reviews.
 func newRepo(t *testing.T, learned string) string {
 	t.Helper()
 	if _, err := exec.LookPath("make"); err != nil {
-		t.Skip("make is not installed")
+		t.Fatalf("this test runs the real recipe and needs make: %v", err)
 	}
 	makefile, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
 	if err != nil {
@@ -76,6 +78,20 @@ func read(t *testing.T, dir, name string) string {
 		t.Fatalf("read %s: %v", name, err)
 	}
 	return string(content)
+}
+
+func TestSyncInstructions_AcceptsCRLFSource(t *testing.T) {
+	dir := newRepo(t, strings.ReplaceAll(learnedRules+pendingRules, "\n", "\r\n"))
+	if out, err := syncInstructions(dir); err != nil {
+		t.Fatalf("make sync-instructions: %v\n%s", err, out)
+	}
+	index := read(t, dir, learnedCopy)
+	if strings.Contains(index, "\r") {
+		t.Errorf("index contains carriage returns: %q", index)
+	}
+	if want := "\n\n- Colon Outside\n- Colon Inside\n"; !strings.HasSuffix(index, want) {
+		t.Errorf("index = %q, want it to end with %q", index, want)
+	}
 }
 
 func TestSyncInstructions_GeneratesCopies(t *testing.T) {
@@ -123,9 +139,15 @@ func TestSyncInstructions_RefusesUnreadableRulesAndKeepsPreviousCopy(t *testing.
 		{"continuation line", learnedRules + "more text\n"},
 		{"title without colon", learnedRules + "- **Next** prose with **Example**: text\n"},
 		{"empty title", learnedRules + "- ****: text\n"},
+		{"blank title", learnedRules + "- ** **: text\n"},
+		{"no text, colon outside", learnedRules + "- **Title**:\n"},
+		{"no text, colon inside", learnedRules + "- **Title:**\n"},
+		{"glob in the title", learnedRules + "- **Use `**/testdata/**` here**: text\n"},
 		{"unclosed title", learnedRules + "- **Title: text\n"},
 		{"similar pending heading", learnedRules + "\n## Pending changes\n\n- **Later**: text\n"},
+		{"second pending section", learnedRules + pendingRules + "\n- **Later**: text\n"},
 		{"missing heading", strings.TrimPrefix(learnedRules, "# Learned\n")},
+		{"second heading", learnedRules + "# Another\n"},
 		{"no rules", "# Learned\n"},
 	}
 	for _, tt := range tests {

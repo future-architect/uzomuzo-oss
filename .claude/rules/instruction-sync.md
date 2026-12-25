@@ -63,7 +63,7 @@ Rename mapping:
 Two lists in the `Makefile` change what the copy contains; the canonical file is never changed:
 
 - `GO_ONLY_RULES` — the copy starts with `paths: ["**/*.go"]` frontmatter, so Claude Code loads it only once a `.go` file is touched. Rules also listed in `TESTDATA_RULES` load for `testdata/` files too.
-- `INDEX_ONLY_RULES` — the copy lists rule titles only and points at the canonical file. Each rule must be one line, `- **Title**: text`; the generator stops on any other line between the first rule and `## Pending Copilot Patterns`.
+- `INDEX_ONLY_RULES` — the copy lists rule titles only and points at the canonical file. The source must start with its `# ` heading. Each rule must be one line, `- **Title**: text` or `- **Title:** text`, and the title cannot contain `**`, even inside inline code. The generator stops on any other line between the first rule and `## Pending Copilot Patterns`, and on a second pending section.
 
 ## AGENTS.md: Generated Entry Point for Codex
 
