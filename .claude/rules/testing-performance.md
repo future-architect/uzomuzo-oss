@@ -1,3 +1,8 @@
+---
+paths:
+  - "**/*.go"
+---
+
 <!-- Generated from .github/instructions/base/core/testing-performance.instructions.md — DO NOT EDIT DIRECTLY -->
 
 # Testing & Performance

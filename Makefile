@@ -64,6 +64,15 @@ AGENTS_MD_MAX_BYTES := 16384
 INSTRUCTION_SOURCES := $(sort $(wildcard .github/instructions/*.instructions.md) \
                               $(wildcard .github/instructions/base/*/*.instructions.md))
 
+# GO_ONLY_RULES: rules that matter only when Go code is touched. Their generated
+# copies carry `paths:` frontmatter, so Claude Code loads them on the first .go
+# file it touches instead of in every session. The canonical files stay unchanged.
+GO_ONLY_RULES := ddd-architecture error-handling test-design testing-performance
+
+# INDEX_ONLY_RULES: rules whose generated copy lists only the rule titles and
+# points at the canonical file for the full text.
+INDEX_ONLY_RULES := copilot-learned-coding
+
 # sync-instructions: .github/ → .claude/rules/ and AGENTS.md generated copies
 sync-instructions:
 	@set -e; \
@@ -73,9 +82,21 @@ sync-instructions:
 		base=$$(basename "$$src" .instructions.md); \
 		dest=".claude/rules/$$base.md"; \
 		if [ "$$base" = "agent-orchestration" ]; then dest=".claude/rules/agents.md"; fi; \
-		echo "<!-- Generated from $$src — DO NOT EDIT DIRECTLY -->" > "$$dest"; \
+		: > "$$dest"; \
+		case " $(GO_ONLY_RULES) " in *" $$base "*) \
+			printf '%s\n' '---' 'paths:' '  - "**/*.go"' '---' '' >> "$$dest" ;; \
+		esac; \
+		echo "<!-- Generated from $$src — DO NOT EDIT DIRECTLY -->" >> "$$dest"; \
 		echo "" >> "$$dest"; \
-		cat "$$src" >> "$$dest"; \
+		case " $(INDEX_ONLY_RULES) " in \
+		*" $$base "*) \
+			titles=$$(sed -n '/^## Pending/q; s/^- \*\*\([^*]*\)\*\*.*/- \1/p' "$$src" | sed 's/:$$//'); \
+			[ -n "$$titles" ] || { echo "ERROR: $$src has no rule titles to index" >&2; exit 1; }; \
+			grep -m1 '^# ' "$$src" >> "$$dest"; \
+			printf '\n%s\n\n' "Index only. Read \`$$src\` in full before reviewing code, and read the matching rule there before working on a topic listed below." >> "$$dest"; \
+			printf '%s\n' "$$titles" >> "$$dest" ;; \
+		*) cat "$$src" >> "$$dest" ;; \
+		esac; \
 		echo "  $$src → $$dest"; \
 	done
 	@set -e; \

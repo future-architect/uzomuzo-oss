@@ -1,3 +1,8 @@
+---
+paths:
+  - "**/*.go"
+---
+
 <!-- Generated from .github/instructions/test-design.instructions.md — DO NOT EDIT DIRECTLY -->
 
 # Test Design — pre-PR lens

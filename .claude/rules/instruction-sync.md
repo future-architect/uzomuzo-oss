@@ -60,6 +60,11 @@ Rename mapping:
 | `copilot-learned-coding.instructions.md` | `copilot-learned-coding.md` |
 | All others | Same base name (strip `.instructions` suffix) |
 
+Two lists in the `Makefile` change what the copy contains; the canonical file is never changed:
+
+- `GO_ONLY_RULES` — the copy starts with `paths: ["**/*.go"]` frontmatter, so Claude Code loads it only once a `.go` file is touched.
+- `INDEX_ONLY_RULES` — the copy lists rule titles only and points at the canonical file. Each rule must start with `- **Title**`.
+
 ## AGENTS.md: Generated Entry Point for Codex
 
 The root `AGENTS.md` is what OpenAI Codex CLI (and compatible tools) read; it is
