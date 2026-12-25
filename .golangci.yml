@@ -33,6 +33,8 @@ linters:
     - ineffassign
     - staticcheck
     - unused
+    - bodyclose
+    - errorlint
 
   settings:
     errcheck:
@@ -45,9 +47,11 @@ linters:
   exclusions:
     rules:
       # Test files use unchecked errors more liberally; tradeoff toward brevity.
+      # bodyclose: test RoundTrippers build responses that the client under test closes.
       - path: _test\.go$
         linters:
           - errcheck
+          - bodyclose
       # Analysis.DependentCount stays populated for one release while deprecated
       # (ADR-0033). Remove this rule together with the field.
       - linters:

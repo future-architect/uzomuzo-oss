@@ -17,7 +17,7 @@ func TestNewErrorTypes(t *testing.T) {
 		if err.Message != "rate limit exceeded" {
 			t.Errorf("Expected message 'rate limit exceeded', got '%s'", err.Message)
 		}
-		if err.Cause != originalErr {
+		if !errors.Is(err.Cause, originalErr) {
 			t.Errorf("Expected cause to be originalErr, got %v", err.Cause)
 		}
 	})

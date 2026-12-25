@@ -334,7 +334,7 @@ func TestSetHTTPClient(t *testing.T) {
 	}
 	own := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	c.SetHTTPClient(&http.Client{CheckRedirect: own})
-	if c.http.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+	if !errors.Is(c.http.CheckRedirect(nil, nil), http.ErrUseLastResponse) {
 		t.Errorf("caller redirect policy replaced")
 	}
 }

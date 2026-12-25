@@ -2,6 +2,7 @@ package actionscan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -292,7 +293,7 @@ func TestDiscoverFromRepo_ContextCancellation(t *testing.T) {
 	// Verify: at least one error should be context.Canceled from the cancellation path.
 	cancelledCount := 0
 	for _, e := range resultErrs {
-		if e == context.Canceled {
+		if errors.Is(e, context.Canceled) {
 			cancelledCount++
 		}
 	}

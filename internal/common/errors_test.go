@@ -218,7 +218,7 @@ func TestNewFetchError(t *testing.T) {
 			if err.Message != tt.message {
 				t.Errorf("Message = %q, want %q", err.Message, tt.message)
 			}
-			if err.Cause != tt.cause {
+			if !errors.Is(err.Cause, tt.cause) {
 				t.Errorf("Cause = %v, want %v", err.Cause, tt.cause)
 			}
 			if err.Context == nil {
@@ -291,7 +291,7 @@ func TestNewIOError(t *testing.T) {
 			if err.Message != tt.message {
 				t.Errorf("Message = %q, want %q", err.Message, tt.message)
 			}
-			if err.Cause != tt.cause {
+			if !errors.Is(err.Cause, tt.cause) {
 				t.Errorf("Cause = %v, want %v", err.Cause, tt.cause)
 			}
 			if err.Context == nil {
@@ -329,7 +329,7 @@ func TestNewAuthenticationError(t *testing.T) {
 			if err.Message != tt.message {
 				t.Errorf("Message = %q, want %q", err.Message, tt.message)
 			}
-			if err.Cause != tt.cause {
+			if !errors.Is(err.Cause, tt.cause) {
 				t.Errorf("Cause = %v, want %v", err.Cause, tt.cause)
 			}
 			if err.Context == nil {
