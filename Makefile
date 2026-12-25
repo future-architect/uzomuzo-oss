@@ -76,6 +76,22 @@ TESTDATA_RULES := test-design testing-performance
 # points at the canonical file for the full text.
 INDEX_ONLY_RULES := copilot-learned-coding
 
+# RULE_TITLES_AWK: print the title of every adopted rule, up to the pending
+# section. Any other line stops the generator, because a rule or heading in an
+# unexpected form would otherwise drop out of the index unnoticed. Prose is
+# allowed only before the first rule.
+define RULE_TITLES_AWK
+$$0 == "## Pending Copilot Patterns" { exit } \
+/^[ \t]*$$/ { next } \
+/^- \*\*/ { \
+	rest = substr($$0, 5); end = index(rest, "**"); title = substr(rest, 1, end - 1); \
+	if (end > 1 && !sub(/:$$/, "", title) && substr(rest, end + 2, 1) != ":") title = ""; \
+	if (title != "") { print "- " title; seen = 1; next } \
+} \
+!seen && /^(# )?[A-Za-z]/ { next } \
+{ print "ERROR: rule not written as \"- **Title**: text\": " $$0 > "/dev/stderr"; exit 1 }
+endef
+
 # sync-instructions: .github/ → .claude/rules/ and AGENTS.md generated copies
 sync-instructions:
 	@set -e; \
@@ -87,10 +103,8 @@ sync-instructions:
 		if [ "$$base" = "agent-orchestration" ]; then dest=".claude/rules/agents.md"; fi; \
 		titles=""; \
 		case " $(INDEX_ONLY_RULES) " in *" $$base "*) \
-			titles=$$(awk '/^## Pending/ { exit } \
-				/^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ { if (!match($$0, /^- \*\*.+(:\*\*|\*\*:)/)) { print "ERROR: rule not written as \"- **Title**: text\": " $$0 > "/dev/stderr"; exit 1 } \
-					rest = substr($$0, 5); a = index(rest, "**:"); b = index(rest, ":**"); \
-					end = (a && (!b || a < b)) ? a : b; print "- " substr(rest, 1, end - 1) }' "$$src"); \
+			heading=$$(grep -m1 '^# ' "$$src") || { echo "ERROR: $$src has no '# ' heading" >&2; exit 1; }; \
+			titles=$$(awk '$(RULE_TITLES_AWK)' "$$src"); \
 			[ -n "$$titles" ] || { echo "ERROR: $$src has no rule titles to index" >&2; exit 1; } ;; \
 		esac; \
 		: > "$$dest"; \
@@ -103,8 +117,7 @@ sync-instructions:
 		echo "" >> "$$dest"; \
 		case " $(INDEX_ONLY_RULES) " in \
 		*" $$base "*) \
-			grep -m1 '^# ' "$$src" >> "$$dest"; \
-			printf '\n%s\n\n' "Index only. Read \`$$src\` in full before reviewing code, and read the matching rule there before working on a topic listed below." >> "$$dest"; \
+			printf '%s\n\n%s\n\n' "$$heading" "Index only. Read \`$$src\` in full before reviewing code, and read the matching rule there before working on a topic listed below." >> "$$dest"; \
 			printf '%s\n' "$$titles" >> "$$dest" ;; \
 		*) cat "$$src" >> "$$dest" ;; \
 		esac; \
