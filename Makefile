@@ -88,7 +88,7 @@ sync-instructions:
 		titles=""; \
 		case " $(INDEX_ONLY_RULES) " in *" $$base "*) \
 			titles=$$(awk '/^## Pending/ { exit } \
-				/^[-*+] / { if (!match($$0, /^- \*\*.+(:\*\*|\*\*:)/)) { print "ERROR: rule not written as \"- **Title**: text\": " $$0 > "/dev/stderr"; exit 1 } \
+				/^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ { if (!match($$0, /^- \*\*.+(:\*\*|\*\*:)/)) { print "ERROR: rule not written as \"- **Title**: text\": " $$0 > "/dev/stderr"; exit 1 } \
 					rest = substr($$0, 5); a = index(rest, "**:"); b = index(rest, ":**"); \
 					end = (a && (!b || a < b)) ? a : b; print "- " substr(rest, 1, end - 1) }' "$$src"); \
 			[ -n "$$titles" ] || { echo "ERROR: $$src has no rule titles to index" >&2; exit 1; } ;; \

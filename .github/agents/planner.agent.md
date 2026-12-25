@@ -22,6 +22,7 @@ You are an expert planning specialist for this DDD-based Go CLI project, focused
 - Ask clarifying questions if needed
 - Identify success criteria
 - List assumptions and constraints
+- **Read `.github/instructions/base/arch-ddd/ddd-architecture.instructions.md`** before proposing a design, and `.github/instructions/test-design.instructions.md` before planning tests. Neither is loaded automatically until a matching file is read
 - **Search `docs/adr/` for relevant existing decisions**
 
 ### 2. Codebase Review

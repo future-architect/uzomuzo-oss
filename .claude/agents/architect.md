@@ -14,7 +14,6 @@ You are a senior Go software architect specializing in DDD-based CLI tool design
 
 ## Quick Reference
 
-- Read `.claude/rules/ddd-architecture.md` before proposing a design and `.claude/rules/test-design.md` before planning tests; neither is loaded until a matching file (`.go`, or `testdata/` for the test rules) is read
 - Strict DDD layering: `Interfaces → Application → Domain ← Infrastructure`
 - Domain is pure — no external deps, no I/O, no frameworks
 - Parallel processing in Infrastructure only
