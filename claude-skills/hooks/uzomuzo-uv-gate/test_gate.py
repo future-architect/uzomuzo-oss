@@ -146,6 +146,9 @@ class GateTest(unittest.TestCase):
             "printf -- '--no-binary :none:\\ndemo-wheel\\n' > r.in; uv pip compile --only-binary :all: r.in",
             "echo demo-wheel > r.in; uv pip compile --only-binary :all: r.in --custom-compile-command https://example.invalid/r.txt",
             "uv workspace metadata --dry-run --no-build", "uv workspace metadata --dry-run --cache-dir build/cache",
+            "uv workspace metadata", "uv workspace metadata --sync --active --exact", "uv workspace metadata --output-version 1",
+            "echo demo-wheel > 'my deps.in'; echo '-r my deps.in  # why' > r.in; uv pip compile --only-binary :all: r.in",
+            "uv run -qm this", "uv run -q -m this", "uv run -qp python3 python -c 1", "uv --config-file /dev/null run --no-project true",
             "uv workspace list", "uv sync --help", "uv run --no-project python -c 'print(1)'",
         ]
         without, with_gate = self.run_all(commands, gate=False), self.run_all(commands)
@@ -164,15 +167,26 @@ class GateTest(unittest.TestCase):
             exec(compile(fh.read(), gate["__file__"], "exec"), gate)
         words = [f"{c} {plain.get(c, '')}" for c in sorted(gate["CHECKED"] - set(gate["CHECKED_ONLY_WITH"]))]
         words += [f"{c} {sub} {listed[c].get(sub, '')}" for c, subs in gate["CHECKED_ONLY_WITH"].items() for sub in sorted(subs)]
-        commands = [f"UV_OFFLINE=1 uv --show-settings {w}; ls -A . ~ | grep -vE '^(cache|pkgs|src|app|pyproject.toml|[.~]:|/.*:)?$'" for w in words]
-        for command, (_, _, output) in self.run_all(commands, gate=False).items():
+        commands = [f"UV_OFFLINE=1 uv --show-settings {w}" for w in words] + ["UV_OFFLINE=1 uvx --show-settings x"]
+        after = "; echo code=$?; ls -A . ~ | grep -vE '^(cache|pkgs|src|app|pyproject.toml|[.~]:|/.*:)?$'"
+        for command, (_, _, output) in self.run_all([c + after for c in commands], gate=False).items():
             with self.subTest(command=command):
-                self.assertTrue(output.rstrip().endswith("\n}"), output[-300:])
+                self.assertTrue(output.endswith("\n}\ncode=0\n"), output[-300:])
 
     def test_does_not_wait_for_input_that_belongs_to_the_program(self):
         got = self.run_all(["(echo ok; sleep 20) | timeout 10 uv run --no-project head -n 1 -; echo ${PIPESTATUS[1]}"])
         for _, _, output in got.values():
             self.assertTrue(output.endswith("ok\n0\n"), output)
+
+    def test_refuses_a_file_that_can_be_read_only_once(self):
+        fifo = "mkfifo p; (timeout 5 sh -c 'echo > p' > /dev/null 2>&1 &); "  # nobody reads it when the gate refuses
+        commands = [fifo + "timeout 10 uv --config-file p sync", fifo + "UV_CONFIG_FILE=p timeout 10 uv sync",
+                    fifo + "timeout 10 uv run p", f"printf '{SCRIPT}' > s.py; uv run /dev/stdin < s.py".replace("\n", "\\n"),
+                    "uv run <(echo 'print(1)')"]
+        for command, (code, built, output) in self.run_all(commands).items():
+            with self.subTest(command=command):
+                self.assertEqual((code, built), (1, False), output)
+                self.assertIn("can be read only once", output)
 
     def test_knows_the_options_that_take_a_value(self):
         """Otherwise the gate takes an option's value for the program that `uv run` starts."""

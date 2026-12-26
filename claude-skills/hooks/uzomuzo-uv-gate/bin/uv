@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,19 @@ def real_program(name: str) -> str | None:
     return None
 
 
+def split_short(arg: str) -> tuple[str, str]:
+    """`-nqp3.12` as the flags (`nq`) and the rest from the first option that takes a value (`p3.12`)."""
+    if not re.fullmatch("-[a-zA-Z].*", arg):
+        return "", ""
+    end = next((i for i in range(1, len(arg)) if f"-{arg[i]}" in VALUE_OPTIONS or not arg[i].isalpha()), len(arg))
+    return arg[1:end], arg[end:]
+
+
+def takes_next(arg: str) -> bool:
+    """True when the next word is this option's value."""
+    return arg in VALUE_OPTIONS or len(split_short(arg)[1]) == 1
+
+
 def next_word(args: list[str], i: int = 0) -> int:
     """The index of the first word at or after `i` that is not an option or an option's value."""
     while i < len(args):
@@ -57,7 +71,7 @@ def next_word(args: list[str], i: int = 0) -> int:
             return i + 1
         if args[i] == "-" or not args[i].startswith("-"):
             return i
-        i += 2 if args[i] in VALUE_OPTIONS else 1
+        i += 2 if takes_next(args[i]) else 1
     return len(args)
 
 
@@ -91,13 +105,20 @@ def question(name: str, command: Command) -> list[str] | str | None:
         if word in CHECKED_ONLY_WITH and sub not in CHECKED_ONLY_WITH[word]:
             return None  # `uv tool list`, `uv pip freeze`, `uv pip uninstall`: they install nothing
         if word == "workspace":
-            # It has no settings to show; `uv lock` takes the same options and reads the same project.
+            # It has no settings to show. `uv lock` reads the same project and takes the options that both have.
             own[command.at[0]], own[command.at[1]] = "lock", ""
+            for i in range(command.at[1] + 1, len(own)):
+                if own[i] == "--output-version":
+                    own[i:i + 2] = [""] * len(own[i:i + 2])
+                elif own[i] in ("--active", "--exact", "--sync") or own[i].startswith("--output-version="):
+                    own[i] = ""
     asked = []
-    for i, a in enumerate(own):
-        if re.fullmatch("-[nqvU]+", a):
-            a = a.replace("q", "")  # it hides the settings
-        if a not in ("--quiet", "--show-settings") and not (a in ("-", "") and a != command.own[i]):
+    for a in own:
+        flags, rest = split_short(a)
+        if "q" in flags:  # it hides the settings
+            a = "-" + flags.replace("q", "") + rest
+            a = "" if a == "-" else a
+        if a not in ("", "--quiet", "--show-settings"):
             asked.append(a)
     return [*asked, *command.program]
 
@@ -188,21 +209,29 @@ def _requirements_objection(out: str, stdin: Stdin, base: str) -> str:
             exempt = re.match(r"\s*--no-binary(?:[ =]+(.*))?$", line)
             if exempt and (exempt[1] or "").split("#")[0].strip() != ":none:":
                 return f"the requirements file {path} makes uv build packages from source (--no-binary)"
-            nested = re.match(r"\s*(?:-[rc]|--requirements?|--constraints?)[ =]*([^\s#]+)", line)
+            nested = re.match(r"\s*(?:-[rc]|--requirements?|--constraints?)[ =]*(\S.*?)\s*(?:\s#.*)?$", line)
             if nested:
                 here = base if path == "-" else os.path.dirname(path)
                 todo.append(nested[1] if "://" in nested[1] else os.path.join(here, nested[1]))
     return ""
 
 
-def _directory(own: list[str]) -> str:
-    """Where uv resolves relative paths: `--directory`, or the current directory."""
+def _read_once(path: str) -> bool:
+    """True for a pipe or /dev/stdin: the check would take what the command needs, or see nothing."""
+    try:
+        return path.startswith(("/dev/", "/proc/")) or stat.S_ISFIFO(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _option(own: list[str], name: str) -> str:
+    """The value of a long option, or an empty string."""
     for i, a in enumerate(own):
-        if a.startswith("--directory="):
+        if a.startswith(name + "="):
             return a.split("=", 1)[1]
-        if a == "--directory" and i + 1 < len(own):
+        if a == name and i + 1 < len(own):
             return own[i + 1]
-    return "."
+    return ""
 
 
 def refuse(reason: str) -> int:
@@ -225,8 +254,10 @@ def main() -> int:
     if isinstance(ask, str):
         return refuse(ask)
     if ask is not None:
-        if command.script.startswith(("/dev/", "/proc/")):
-            return refuse("it reads the script from a pipe; save the script to disk first")
+        config = _option(command.own, "--config-file") or os.environ.get("UV_CONFIG_FILE", "")
+        for path in (command.script, config):
+            if _read_once(path) and path != os.devnull:
+                return refuse(f"it reads {path}, which can be read only once; save it to disk first")
         stdin = Stdin()
         try:
             check = subprocess.run([real, "--show-settings", *ask], capture_output=True, text=True, errors="replace",
@@ -235,7 +266,7 @@ def main() -> int:
             if check.returncode != 0 and "show-settings" not in check.stderr:
                 sys.stderr.write(check.stderr)  # uv does not accept the command
                 return check.returncode
-            reason = objection(check.stdout, stdin, _directory(command.own))
+            reason = objection(check.stdout, stdin, _option(command.own, "--directory") or ".")
         except Exception as exc:  # an unread command must not run
             reason = f"the check failed ({type(exc).__name__})"
         if reason:
