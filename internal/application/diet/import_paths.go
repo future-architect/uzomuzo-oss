@@ -169,7 +169,8 @@ func isPythonDottedIdentifierSafe(s string) bool {
 
 // mavenPackageOverrides maps "groupId/artifactId" to known Java package
 // prefixes for libraries where the Maven groupId does not match the actual
-// Java package name.  Add entries as real-world mismatches are discovered.
+// Java package name.  Add new entries to mavenJarPackages instead: a row here
+// takes imports away from dependencies that match through a shorter prefix.
 var mavenPackageOverrides = map[string][]string{
 	"cglib/cglib":                             {"net.sf.cglib"},
 	"com.google.code.gson/gson":               {"com.google.gson"},
@@ -251,6 +252,264 @@ var mavenPackageOverrides = map[string][]string{
 	"org.springframework/spring-test":    {"org.springframework.test"},
 }
 
+// mavenJarPackages maps "groupId/artifactId" to Java packages (or, where a
+// package is shared, class names) of artifacts whose package is not under the
+// groupId (#547). Each entry was read from the class list of published jars.
+//
+// The table is used only for dependencies that matched no import otherwise; see
+// addMavenJarCoupling. The longest match wins, ignoring case, so give sibling
+// jars the packages each one contains.
+var mavenJarPackages = map[string][]string{
+	// Annotations and code generation.
+	"org.projectlombok/lombok": {"lombok"},
+	// jsr305 shares javax.annotation with javax.annotation-api and the JDK, so it
+	// is listed by class name.
+	"com.google.code.findbugs/jsr305":          jsr305Types,
+	"com.google.code.findbugs/annotations":     append([]string{"edu.umd.cs.findbugs", "net.jcip.annotations"}, jsr305Types...),
+	"com.github.spotbugs/spotbugs-annotations": {"edu.umd.cs.findbugs"},
+
+	// Apache Commons libraries that kept their pre-"org.apache.commons" groupId.
+	"commons-cli/commons-cli":                     {"org.apache.commons.cli"},
+	"commons-configuration/commons-configuration": {"org.apache.commons.configuration"},
+	"commons-dbcp/commons-dbcp":                   {"org.apache.commons.dbcp", "org.apache.commons.jocl"},
+	"commons-dbutils/commons-dbutils":             {"org.apache.commons.dbutils"},
+	"commons-digester/commons-digester":           {"org.apache.commons.digester"},
+	"commons-fileupload/commons-fileupload":       {"org.apache.commons.fileupload"},
+	"commons-httpclient/commons-httpclient":       {"org.apache.commons.httpclient"},
+	"commons-lang/commons-lang":                   {"org.apache.commons.lang"},
+	"commons-net/commons-net":                     {"org.apache.commons.net"},
+	"commons-pool/commons-pool":                   {"org.apache.commons.pool"},
+	"commons-validator/commons-validator":         {"org.apache.commons.validator"},
+
+	// Hibernate ORM 6+.
+	"org.hibernate.orm/hibernate-core":               {"org.hibernate"},
+	"org.hibernate.orm/hibernate-envers":             {"org.hibernate.envers"},
+	"org.hibernate.orm/hibernate-spatial":            {"org.hibernate.spatial"},
+	"org.hibernate.orm/hibernate-community-dialects": {"org.hibernate.community.dialect"},
+	"org.hibernate.orm/hibernate-jcache":             {"org.hibernate.cache.jcache"},
+
+	// SQL mapping, search and scheduling.
+	"org.mybatis/mybatis":                         {"org.apache.ibatis", "com.ibatis"},
+	"org.mybatis.dynamic-sql/mybatis-dynamic-sql": {"org.mybatis.dynamic.sql"},
+	"com.github.jsqlparser/jsqlparser":            {"net.sf.jsqlparser"},
+	"org.liquibase/liquibase-core":                {"liquibase"},
+	"org.quartz-scheduler/quartz":                 {"org.quartz"},
+
+	// MongoDB: driver-core and driver-sync split com.mongodb.client between them.
+	"org.mongodb/bson":                           {"org.bson"},
+	"org.mongodb/mongodb-driver-core":            {"com.mongodb", "com.mongodb.client.cursor", "com.mongodb.client.gridfs.codecs", "com.mongodb.client.gridfs.model", "com.mongodb.client.model", "com.mongodb.client.result"},
+	"org.mongodb/mongodb-driver-sync":            {"com.mongodb.client"},
+	"org.mongodb/mongodb-driver-legacy":          {"com.mongodb"},
+	"org.mongodb/mongodb-driver-reactivestreams": {"com.mongodb.reactivestreams"},
+	"org.mongodb/mongo-java-driver":              {"com.mongodb", "com.mongodb.client", "com.mongodb.client.gridfs.codecs", "com.mongodb.client.gridfs.model", "com.mongodb.client.model", "com.mongodb.client.result", "org.bson"},
+
+	// HTTP clients.
+	"com.squareup.okhttp3/okhttp":                {"okhttp3"},
+	"com.squareup.okhttp3/okhttp-jvm":            {"okhttp3"},
+	"com.squareup.okhttp3/okhttp-sse":            {"okhttp3.sse"},
+	"com.squareup.okhttp3/okhttp-tls":            {"okhttp3.tls"},
+	"com.squareup.okhttp3/okhttp-urlconnection":  {"okhttp3.JavaNetAuthenticator", "okhttp3.JavaNetCookieJar"},
+	"com.squareup.okhttp3/logging-interceptor":   {"okhttp3.logging"},
+	"com.squareup.okhttp3/mockwebserver":         {"okhttp3.mockwebserver"},
+	"com.squareup.okhttp3/mockwebserver3":        {"mockwebserver3"},
+	"com.squareup.okio/okio":                     {"okio"},
+	"com.squareup.okio/okio-jvm":                 {"okio"},
+	"com.squareup.retrofit2/retrofit":            {"retrofit2"},
+	"com.squareup.retrofit2/converter-gson":      {"retrofit2.converter.gson"},
+	"com.squareup.retrofit2/converter-jackson":   {"retrofit2.converter.jackson"},
+	"com.squareup.retrofit2/converter-scalars":   {"retrofit2.converter.scalars"},
+	"io.github.openfeign/feign-core":             {"feign"},
+	"io.github.openfeign/feign-gson":             {"feign.gson"},
+	"io.github.openfeign/feign-httpclient":       {"feign.httpclient"},
+	"io.github.openfeign/feign-jackson":          {"feign.jackson"},
+	"io.github.openfeign/feign-okhttp":           {"feign.okhttp"},
+	"io.github.openfeign/feign-slf4j":            {"feign.slf4j"},
+	"io.github.openfeign.form/feign-form":        {"feign.form"},
+	"io.github.openfeign.form/feign-form-spring": {"feign.form.spring"},
+	"com.konghq/unirest-java":                    {"kong.unirest"},
+
+	// Apache HttpComponents 4: httpcore owns org.apache.http itself.
+	"org.apache.httpcomponents/httpcore":         {"org.apache.http"},
+	"org.apache.httpcomponents/httpclient":       {"org.apache.http.auth", "org.apache.http.client", "org.apache.http.conn", "org.apache.http.cookie", "org.apache.http.impl.auth", "org.apache.http.impl.client", "org.apache.http.impl.conn", "org.apache.http.impl.cookie", "org.apache.http.impl.execchain"},
+	"org.apache.httpcomponents/httpmime":         {"org.apache.http.entity.mime"},
+	"org.apache.httpcomponents/fluent-hc":        {"org.apache.http.client.fluent"},
+	"org.apache.httpcomponents/httpclient-cache": {"org.apache.http.client.cache", "org.apache.http.impl.client.cache"},
+	"org.apache.httpcomponents/httpcore-nio":     {"org.apache.http.nio", "org.apache.http.impl.nio"},
+	"org.apache.httpcomponents/httpasyncclient":  {"org.apache.http.nio.client", "org.apache.http.nio.conn", "org.apache.http.impl.nio.client", "org.apache.http.impl.nio.conn"},
+
+	// Apache HttpComponents 5.
+	"org.apache.httpcomponents.client5/httpclient5":        {"org.apache.hc.client5"},
+	"org.apache.httpcomponents.client5/httpclient5-fluent": {"org.apache.hc.client5.http.fluent"},
+	"org.apache.httpcomponents.client5/httpclient5-cache":  {"org.apache.hc.client5.http.cache", "org.apache.hc.client5.http.impl.cache", "org.apache.hc.client5.http.schedule"},
+	"org.apache.httpcomponents.core5/httpcore5":            {"org.apache.hc.core5"},
+	"org.apache.httpcomponents.core5/httpcore5-h2":         {"org.apache.hc.core5.http2"},
+
+	// Reactive libraries. The reactor-netty jar is empty; its classes come from
+	// reactor-netty-core and reactor-netty-http.
+	"io.projectreactor/reactor-core":             {"reactor.adapter", "reactor.core", "reactor.util"},
+	"io.projectreactor/reactor-test":             {"reactor.test"},
+	"io.projectreactor.addons/reactor-extra":     {"reactor.bool", "reactor.cache", "reactor.extra", "reactor.function", "reactor.math", "reactor.retry", "reactor.scheduler", "reactor.swing"},
+	"io.projectreactor.kafka/reactor-kafka":      {"reactor.kafka"},
+	"io.projectreactor.netty/reactor-netty":      {"reactor.netty", "reactor.netty.http"},
+	"io.projectreactor.netty/reactor-netty-core": {"reactor.netty"},
+	"io.projectreactor.netty/reactor-netty-http": {"reactor.netty.http"},
+	"io.reactivex/rxjava":                        {"rx"},
+	"io.reactivex.rxjava2/rxjava":                {"io.reactivex"},
+
+	// API documentation and GraphQL.
+	"io.swagger.core.v3/swagger-annotations":         {"io.swagger.v3.oas.annotations"},
+	"io.swagger.core.v3/swagger-annotations-jakarta": {"io.swagger.v3.oas.annotations"},
+	"io.swagger.core.v3/swagger-core":                {"io.swagger.v3.core"},
+	"io.swagger.core.v3/swagger-core-jakarta":        {"io.swagger.v3.core"},
+	"io.swagger.core.v3/swagger-models":              {"io.swagger.v3.oas.models"},
+	"io.swagger.core.v3/swagger-models-jakarta":      {"io.swagger.v3.oas.models"},
+	"io.springfox/springfox-swagger2":                {"springfox.documentation.swagger2"},
+	"com.graphql-java/graphql-java":                  {"graphql", "graphql.Scalars"},
+	"com.graphql-java/graphql-java-extended-scalars": {"graphql.scalars"},
+	"com.graphql-java-kickstart/graphql-java-tools":  {"graphql.kickstart.tools", "com.coxautodev.graphql.tools"},
+
+	// JSON, XML, CSV and office documents.
+	"com.fasterxml.woodstox/woodstox-core":   {"com.ctc.wstx"},
+	"org.codehaus.woodstox/stax2-api":        {"org.codehaus.stax2"},
+	"com.googlecode.json-simple/json-simple": {"org.json.simple"},
+	"net.sf.json-lib/json-lib":               {"net.sf.json"},
+	"dom4j/dom4j":                            {"org.dom4j"},
+	"jaxen/jaxen":                            {"org.jaxen"},
+	"org.jdom/jdom2":                         {"org.jdom2"},
+	"xerces/xercesimpl":                      {"org.apache.xerces", "org.apache.xml.serialize", "org.apache.html", "org.apache.wml"},
+	"wsdl4j/wsdl4j":                          {"javax.wsdl", "com.ibm.wsdl"},
+	"axis/axis":                              {"org.apache.axis"},
+	"net.sf.opencsv/opencsv":                 {"au.com.bytecode.opencsv"},
+	"net.sf.supercsv/super-csv":              {"org.supercsv"},
+	"net.sourceforge.jexcelapi/jxl":          {"jxl"},
+	"org.apache.poi/poi-ooxml-schemas":       {"org.openxmlformats.schemas", "com.microsoft.schemas", "org.etsi.uri", "org.w3.x2000"},
+	"org.apache.poi/poi-ooxml-lite":          {"org.openxmlformats.schemas", "com.microsoft.schemas", "org.etsi.uri", "org.w3.x2000"},
+	"org.apache.poi/poi-ooxml-full":          {"org.openxmlformats.schemas", "com.microsoft.schemas", "org.etsi.uri", "org.w3.x2000"},
+	"org.apache.poi/ooxml-schemas":           {"org.openxmlformats.schemas", "com.microsoft.schemas"},
+	"org.apache.pdfbox/fontbox":              {"org.apache.fontbox"},
+	"com.github.librepdf/openpdf":            {"com.lowagie"},
+
+	// Web frameworks and templates. struts2-core bundled XWork from 2.5 to 6.
+	"org.apache.struts/struts2-core":              {"org.apache.struts2", "com.opensymphony.xwork2"},
+	"org.apache.struts/struts2-convention-plugin": {"org.apache.struts2.convention"},
+	"org.apache.struts/struts2-json-plugin":       {"org.apache.struts2.json"},
+	"org.apache.struts.xwork/xwork-core":          {"com.opensymphony.xwork2"},
+	"org.freemarker/freemarker":                   {"freemarker"},
+	"velocity/velocity":                           {"org.apache.velocity"},
+
+	// Security.
+	"org.bitbucket.b_c/jose4j":   {"org.jose4j"},
+	"com.microsoft.azure/msal4j": {"com.microsoft.aad.msal4j"},
+	"com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer": {"org.owasp.html"},
+	"org.apache.santuario/xmlsec":                                        {"org.apache.xml.security"},
+	"com.github.mwiede/jsch":                                             {"com.jcraft.jsch"},
+	"com.sun.mail/javax.mail":                                            {"javax.mail"},
+
+	// Logging and metrics.
+	"ch.qos.reload4j/reload4j":                   {"org.apache.log4j"},
+	"org.apache.logging.log4j/log4j-1.2-api":     {"org.apache.log4j"},
+	"io.dropwizard.metrics/metrics-core":         {"com.codahale.metrics"},
+	"io.dropwizard.metrics/metrics-annotation":   {"com.codahale.metrics.annotation"},
+	"io.dropwizard.metrics/metrics-healthchecks": {"com.codahale.metrics.health"},
+	"io.dropwizard.metrics/metrics-jmx":          {"com.codahale.metrics.jmx"},
+	"io.dropwizard.metrics/metrics-json":         {"com.codahale.metrics.json"},
+	"io.dropwizard.metrics/metrics-jvm":          {"com.codahale.metrics.jvm"},
+	"io.zipkin.brave/brave":                      {"brave"},
+	"com.newrelic.agent.java/newrelic-api":       {"com.newrelic.api.agent"},
+
+	// Utilities.
+	"joda-time/joda-time":                                {"org.joda.time"},
+	"com.github.ben-manes.caffeine/caffeine":             {"com.github.benmanes.caffeine"},
+	"com.github.ben-manes.caffeine/guava":                {"com.github.benmanes.caffeine.guava"},
+	"com.github.ben-manes.caffeine/jcache":               {"com.github.benmanes.caffeine.jcache"},
+	"com.googlecode.libphonenumber/libphonenumber":       {"com.google.i18n.phonenumbers"},
+	"com.googlecode.juniversalchardet/juniversalchardet": {"org.mozilla.universalchardet"},
+	"com.github.albfernandez/juniversalchardet":          {"org.mozilla.universalchardet"},
+	"com.googlecode.xmemcached/xmemcached":               {"net.rubyeye.xmemcached", "com.google.code.yanf4j"},
+	"com.drewnoakes/metadata-extractor":                  {"com.drew"},
+	"com.bucket4j/bucket4j-core":                         {"io.github.bucket4j"},
+	"io.github.java-diff-utils/java-diff-utils":          {"com.github.difflib", "difflib"},
+	"com.github.oshi/oshi-core":                          {"oshi"},
+	"com.netflix.eureka/eureka-client":                   {"com.netflix.appinfo", "com.netflix.discovery"},
+	"info.picocli/picocli":                               {"picocli"},
+	"args4j/args4j":                                      {"org.kohsuke.args4j"},
+	"net.sf.jopt-simple/jopt-simple":                     {"joptsimple"},
+	"net.java.dev.jna/jna":                               {"com.sun.jna", "com.sun.jna.Platform"},
+	"net.java.dev.jna/jna-platform":                      {"com.sun.jna.platform"},
+	"net.sf.dozer/dozer":                                 {"org.dozer"},
+	"org.java-websocket/java-websocket":                  {"org.java_websocket"},
+	"aopalliance/aopalliance":                            {"org.aopalliance"},
+	"oro/oro":                                            {"org.apache.oro"},
+	"org.apache.ant/ant":                                 {"org.apache.tools"},
+	"org.javassist/javassist":                            {"javassist"},
+	"org.ow2.asm/asm":                                    {"org.objectweb.asm"},
+	"org.ow2.asm/asm-commons":                            {"org.objectweb.asm.commons"},
+	"org.ow2.asm/asm-tree":                               {"org.objectweb.asm.tree"},
+	"org.ow2.asm/asm-util":                               {"org.objectweb.asm.util"},
+	"org.codehaus.groovy/groovy":                         {"groovy"},
+	"org.codehaus.groovy/groovy-all":                     {"groovy", "groovy.json"},
+	"org.codehaus.groovy/groovy-json":                    {"groovy.json"},
+	"org.apache.groovy/groovy":                           {"groovy", "org.codehaus.groovy"},
+	"org.apache.groovy/groovy-json":                      {"groovy.json"},
+
+	// Testing. The selenium-java jar is empty since 3.x; it pulls in
+	// the other selenium-* jars.
+	"io.rest-assured/rest-assured":             {"io.restassured"},
+	"io.rest-assured/json-path":                {"io.restassured.path.json"},
+	"io.rest-assured/json-schema-validator":    {"io.restassured.module.jsv"},
+	"io.rest-assured/spring-mock-mvc":          {"io.restassured.module.mockmvc"},
+	"org.wiremock/wiremock":                    {"com.github.tomakehurst.wiremock"},
+	"org.wiremock/wiremock-standalone":         {"com.github.tomakehurst.wiremock"},
+	"org.mock-server/mockserver-netty":         {"org.mockserver"},
+	"org.mock-server/mockserver-client-java":   {"org.mockserver.client"},
+	"org.seleniumhq.selenium/selenium-java":    {"org.openqa.selenium", "org.openqa.selenium.support", "com.thoughtworks.selenium"},
+	"org.seleniumhq.selenium/selenium-api":     {"org.openqa.selenium", "com.thoughtworks.selenium"},
+	"org.seleniumhq.selenium/selenium-support": {"org.openqa.selenium.support"},
+	"net.sourceforge.htmlunit/htmlunit":        {"com.gargoylesoftware.htmlunit"},
+	"org.easytesting/fest-assert":              {"org.fest.assertions"},
+	"org.junit-pioneer/junit-pioneer":          {"org.junitpioneer"},
+	"org.jmockit/jmockit":                      {"mockit"},
+	"pl.pragmatists/junitparams":               {"junitparams"},
+	"xmlunit/xmlunit":                          {"org.custommonkey.xmlunit"},
+	"it.ozimov/embedded-redis":                 {"redis.embedded"},
+	"com.github.codemonstur/embedded-redis":    {"redis.embedded"},
+}
+
+// jsr305Types lists every top-level type in the jsr305 jar.
+var jsr305Types = []string{
+	"javax.annotation.CheckForNull",
+	"javax.annotation.CheckForSigned",
+	"javax.annotation.CheckReturnValue",
+	"javax.annotation.Detainted",
+	"javax.annotation.MatchesPattern",
+	"javax.annotation.Nonnegative",
+	"javax.annotation.Nonnull",
+	"javax.annotation.Nullable",
+	"javax.annotation.OverridingMethodsMustInvokeSuper",
+	"javax.annotation.ParametersAreNonnullByDefault",
+	"javax.annotation.ParametersAreNullableByDefault",
+	"javax.annotation.PropertyKey",
+	"javax.annotation.RegEx",
+	"javax.annotation.Signed",
+	"javax.annotation.Syntax",
+	"javax.annotation.Tainted",
+	"javax.annotation.Untainted",
+	"javax.annotation.WillClose",
+	"javax.annotation.WillCloseWhenClosed",
+	"javax.annotation.WillNotClose",
+	"javax.annotation.concurrent.GuardedBy",
+	"javax.annotation.concurrent.Immutable",
+	"javax.annotation.concurrent.NotThreadSafe",
+	"javax.annotation.concurrent.ThreadSafe",
+	"javax.annotation.meta.Exclusive",
+	"javax.annotation.meta.Exhaustive",
+	"javax.annotation.meta.TypeQualifier",
+	"javax.annotation.meta.TypeQualifierDefault",
+	"javax.annotation.meta.TypeQualifierNickname",
+	"javax.annotation.meta.TypeQualifierValidator",
+	"javax.annotation.meta.When",
+}
+
 // mavenRuntimeDeps is a set of Maven "groupId/artifactId" coordinates for
 // dependencies that are loaded via runtime mechanisms (reflection, ServiceLoader,
 // classpath scanning) rather than static imports. Static source analysis cannot
@@ -260,10 +519,15 @@ var mavenRuntimeDeps = map[string]struct{}{
 	// JDBC drivers — loaded via java.sql.DriverManager / ServiceLoader.
 	"mysql/mysql-connector-java":           {},
 	"mysql/mysql-connector-j":              {},
+	"com.mysql/mysql-connector-j":          {},
 	"org.postgresql/postgresql":            {},
 	"com.h2database/h2":                    {},
 	"org.mariadb.jdbc/mariadb-java-client": {},
+	"com.oracle.database.jdbc/ojdbc6":      {},
+	"com.oracle.database.jdbc/ojdbc8":      {},
+	"com.oracle.database.jdbc/ojdbc10":     {},
 	"com.oracle.database.jdbc/ojdbc11":     {},
+	"com.oracle.database.jdbc/ojdbc17":     {},
 	"com.microsoft.sqlserver/mssql-jdbc":   {},
 	"org.xerial/sqlite-jdbc":               {},
 	"com.amazon.redshift/redshift-jdbc42":  {},

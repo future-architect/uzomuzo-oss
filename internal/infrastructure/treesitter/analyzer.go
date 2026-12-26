@@ -284,10 +284,38 @@ func (a *Analyzer) AnalyzePythonModuleCoupling(
 			}
 		}
 	}
-	return a.analyzeCoupling(ctx, sourceRoot, importPaths, func(path string) bool {
+	return a.analyzeCoupling(ctx, sourceRoot, importPaths, onlyLang(langPython))
+}
+
+// AnalyzeJavaPackageCoupling is AnalyzeCoupling for Java files only. packages
+// maps PURL to package or class names. A class name "a.B" also matches
+// "import a.*", because that import can be how B is used.
+// "import lombok.*", a one-word package, is matched only here.
+func (a *Analyzer) AnalyzeJavaPackageCoupling(
+	ctx context.Context,
+	sourceRoot string,
+	packages map[string][]string,
+) (map[string]*domaindiet.CouplingAnalysis, error) {
+	importPaths := make(map[string][]string, len(packages))
+	for purl, names := range packages {
+		for _, name := range names {
+			importPaths[purl] = append(importPaths[purl], name)
+			if i := strings.LastIndexByte(name, '.'); i < 0 {
+				importPaths[purl] = append(importPaths[purl], javaWildcardKey(name))
+			} else if isJavaClassName(name[i+1:]) {
+				importPaths[purl] = append(importPaths[purl], javaWildcardKey(name[:i]))
+			}
+		}
+	}
+	return a.analyzeCoupling(ctx, sourceRoot, importPaths, onlyLang(langJava))
+}
+
+// onlyLang returns a file filter that accepts source files of one language.
+func onlyLang(want langID) func(path string) bool {
+	return func(path string) bool {
 		lid, ok := extToLang(filepath.Ext(path))
-		return ok && lid == langPython
-	})
+		return ok && lid == want
+	}
 }
 
 // analyzeCoupling implements AnalyzeCoupling for the files that include accepts.

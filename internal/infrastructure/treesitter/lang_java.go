@@ -3,6 +3,7 @@
 package treesitter
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -15,7 +16,7 @@ import (
 func registerJavaConfig(a *Analyzer) {
 	a.configs[langJava] = &langConfig{
 		language:    loadLanguage(tree_sitter_java.Language()),
-		importQuery: `(import_declaration (scoped_identifier) @import)`,
+		importQuery: `(import_declaration [(scoped_identifier) (identifier)] @import)`,
 		callQuery: strings.Join([]string{
 			// --- Method calls ---
 			`(method_invocation object: (identifier) @obj name: (identifier) @method)`,
@@ -168,7 +169,18 @@ func (a *Analyzer) handleJavaImport(
 			bestPURLs = purls
 		}
 	}
-	if bestIP == "" {
+	// The package of "import lombok.*" is a plain identifier. Only
+	// javaWildcardKey may match it, so that AnalyzeCoupling, which has no such
+	// keys, keeps ignoring these imports.
+	if node.Kind() == "identifier" {
+		bestPURLs = nil
+	}
+
+	isWildcard := isJavaWildcardImport(node)
+	if isWildcard {
+		bestPURLs = appendUniquePURLs(slices.Clone(bestPURLs), importToPURL[strings.ToLower(javaWildcardKey(importPath))])
+	}
+	if len(bestPURLs) == 0 {
 		return
 	}
 
@@ -176,7 +188,7 @@ func (a *Analyzer) handleJavaImport(
 	// cannot track individual names. In tree-sitter-java, the asterisk is a
 	// separate child of import_declaration (not part of scoped_identifier),
 	// so the captured import path does not include "*".
-	if isJavaWildcardImport(node) {
+	if isWildcard {
 		key := wildcardImportAlias + importPath
 		aliasMap[key] = appendUniquePURLs(aliasMap[key], bestPURLs)
 		return
@@ -205,6 +217,18 @@ func (a *Analyzer) handleJavaImport(
 	if lower != alias {
 		aliasMap[lower] = appendUniquePURLs(aliasMap[lower], bestPURLs)
 	}
+}
+
+// javaWildcardKey is the import path that matches only "import pkg.*".
+func javaWildcardKey(pkg string) string {
+	return pkg + ".*"
+}
+
+// isJavaClassName reports whether the last segment of an import names a class:
+// by convention classes start with an upper-case letter and packages do not.
+func isJavaClassName(segment string) bool {
+	r, _ := utf8.DecodeRuneInString(segment)
+	return unicode.IsUpper(r)
 }
 
 // isJavaWildcardImport checks whether a scoped_identifier node is part of a wildcard import
