@@ -378,7 +378,7 @@ func (c *Client) executeGraphQLQuery(ctx context.Context, query string, variable
 
 // ErrRepositoryLookupInconclusive marks a "not found" response that does not prove the
 // repository is missing: it reports another error too, does not name what is missing, or
-// says so only in the message text.
+// has only a message that saysRepositoryNotFound recognizes.
 var ErrRepositoryLookupInconclusive = errors.New("the response does not tell whether the repository exists")
 
 // classifyGraphQLErrors turns the errors of a GraphQL response into a typed error.
@@ -407,8 +407,10 @@ func classifyGraphQLErrors(errs []GraphQLError) error {
 	}
 }
 
-// saysRepositoryNotFound reports whether the message text says that a repository was not
-// found. The text alone never proves it; it only makes the answer inconclusive.
+// saysRepositoryNotFound reports whether the message contains one of two known wordings,
+// ignoring case. Other wordings, such as "Repository not found", are not recognized. The
+// text alone never proves that a repository is missing; it only makes the answer
+// inconclusive.
 func saysRepositoryNotFound(message string) bool {
 	m := strings.ToLower(message)
 	return strings.Contains(m, "could not resolve to a repository") || strings.Contains(m, "not_found")

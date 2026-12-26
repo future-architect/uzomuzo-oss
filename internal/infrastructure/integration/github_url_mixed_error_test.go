@@ -54,9 +54,10 @@ func analyzeExampleRepo(t *testing.T, dd *entryPathDepsDevClient, replies map[st
 	return err
 }
 
-// A GitHub URL whose repository lookup was rate limited, or whose answer says "not
-// found" in any form, must fail. Guessing a package from the repository's language or
-// name could hide the failure behind a clean verdict.
+// A GitHub URL must fail when its repository lookup was rate limited, when a NOT_FOUND
+// error names the repository or has no usable path, or when a message contains "Could not
+// resolve to a Repository" or "NOT_FOUND", ignoring case. Guessing a package from the
+// repository's language or name could hide the failure behind a clean verdict.
 func TestAnalyzeFromGitHubURL_UnresolvedRepositoryDoesNotGuessPackage(t *testing.T) {
 	tests := []struct {
 		response      string
@@ -92,7 +93,7 @@ func TestAnalyzeFromGitHubURL_UnresolvedRepositoryDoesNotGuessPackage(t *testing
 	}
 }
 
-// Errors that say nothing about a missing repository still allow the fallback.
+// Other errors, such as one on a nested field, still allow the fallback.
 func TestAnalyzeFromGitHubURL_OtherGraphQLErrorsStillGuessPackage(t *testing.T) {
 	for _, response := range []string{"not_found_nested_field", "internal_error"} {
 		t.Run(response, func(t *testing.T) {
