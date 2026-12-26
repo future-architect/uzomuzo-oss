@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import io
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -976,6 +978,245 @@ def run_hook(command: str, data: dict):
                               capture_output=True, text=True, env=env, check=True)
         out = json.loads(proc.stdout) if proc.stdout.strip() else None
         return out, read_jsonl(calls), read_jsonl(log)
+
+
+class BuildBanTest(unittest.TestCase):
+    """A session that sets UV_NO_BUILD blocks source builds; lifting it in a command asks."""
+
+    BAN = {"UV_NO_BUILD": "1"}
+
+    def lifts(self, command: str, env: dict | None = None) -> list[str]:
+        return guard.extract(command, self.BAN if env is None else env, "/nonexistent", "/nonexistent").asks
+
+    def test_lifting_the_ban_asks(self):
+        cases = [
+            "UV_NO_BUILD=false uv add extract-msg",
+            "UV_NO_BUILD=0 uv add extract-msg==0.55.0",
+            "UV_NO_BUILD=OFF uv sync",
+            "UV_NO_BUILD=n uv lock",
+            "UV_NO_BUILD=no uv run python x.py",
+            "UV_NO_BUILD=f uv export",
+            "UV_NO_BUILD=false uv tree",
+            "UV_NO_BUILD=false uv remove six",
+            "UV_NO_BUILD=false uv audit",
+            "UV_NO_BUILD=false uv check",
+            "UV_NO_BUILD=false uv version --bump patch",
+            "UV_NO_BUILD=false uv workspace metadata",
+            "UV_NO_BUILD=false uv tool install ruff",
+            "UV_NO_BUILD=false uvx ruff",
+            "UV_NO_BUILD=false uv --directory app sync",
+            "UV_NO_BUILD=false uv --quiet sync",
+            "UV_NO_BUILD=false timeout 60 uv sync",
+            "UV_NO_BUILD=false /usr/bin/uv sync",
+            "export UV_NO_BUILD=false && uv sync",
+            "export UV_NO_BUILD=false; uv sync",
+            "UV_NO_BUILD=false; uv sync",
+            "unset UV_NO_BUILD; uv sync",
+            "unset UV_NO_BUILD && uv add six",
+            "(export UV_NO_BUILD=0; uv sync)",
+            "cd app && UV_NO_BUILD=false uv sync",
+            "if true; then UV_NO_BUILD=false uv sync; fi",
+            "env UV_NO_BUILD=false uv add six",
+            "env -u UV_NO_BUILD uv sync",
+            "env --unset=UV_NO_BUILD uv sync",
+            "env --unset UV_NO_BUILD uv sync",
+            "env -uUV_NO_BUILD uv sync",
+            "env -i PATH=/bin uv sync",
+            "env - uv sync",
+            "timeout 60 env UV_NO_BUILD=false uv sync",
+            "UV_NO_BUILD=false uv --color never sync",
+            "UV_NO_BUILD=false uv tool --quiet run ruff",
+            "UV_NO_BUILD=0 uv tool --color never install ruff",
+            "UV_NO_BUILD=0 uv tool --directory list install ruff",
+            "UV_NO_BUILD=false uv tool upgrade ruff",
+            "unset -v UV_NO_BUILD; uv sync",
+            "{ unset UV_NO_BUILD; }; uv sync",
+            "{ unset UV_NO_BUILD; uv sync; } | cat",
+            "unset UV_NO_BUILD; { true; } | cat; uv sync",
+            "unset UV_NO_BUILD; UV_NO_BUILD=$UV_NO_BUILD uv pip list; uv sync",
+        ]
+        for command in cases:
+            with self.subTest(command=command):
+                got = self.lifts(command)
+                self.assertEqual(len(got), 1, got)
+                self.assertIn("UV_NO_BUILD", got[0])
+
+    def test_a_value_the_hook_cannot_read_asks(self):
+        """The ban may still be in place here: the hook does not know what the variable holds."""
+        for command in ("UV_NO_BUILD=$FLAG uv sync", "UV_NO_BUILD=${FLAG:-1} uv sync", "export UV_NO_BUILD=$FLAG; uv sync",
+                        "env UV_NO_BUILD=$FLAG uv sync"):
+            for env in (self.BAN, {**self.BAN, "FLAG": "1"}):
+                with self.subTest(command=command, env=env):
+                    self.assertEqual(len(self.lifts(command, env)), 1)
+
+    def test_both_sides_of_a_condition_are_read(self):
+        """A lift asks even when the shell would skip it: the hook does not evaluate conditions."""
+        for condition in ("make ||", "make &&", "true ||", "false &&"):
+            with self.subTest(condition=condition):
+                self.assertEqual(len(self.lifts(f"{condition} UV_NO_BUILD=0 uv sync")), 1)
+                self.assertEqual(self.lifts(f"{condition} uv sync"), [])
+
+    def test_a_change_asks_wherever_it_is_written(self):
+        """By design: the hook does not work out how far a change reaches, so these ask although the ban holds."""
+        for command in ("(unset UV_NO_BUILD); uv sync", "{ unset UV_NO_BUILD; } | cat; uv sync", "uv sync; unset UV_NO_BUILD",
+                        "f() { unset UV_NO_BUILD; }; uv sync", "unset UV_NO_BUILD; export UV_NO_BUILD=1; uv sync"):
+            with self.subTest(command=command):
+                self.assertEqual(len(self.lifts(command)), 1)
+
+    def test_commands_that_keep_the_ban_do_not_ask(self):
+        cases = [
+            "uv add extract-msg",
+            "uv sync",
+            "UV_NO_BUILD=1 uv sync",
+            "UV_NO_BUILD=true uv sync",
+            "UV_NO_BUILD= uv sync",  # uv 0.12.16 reads an empty value as set
+            "UV_NO_BUILD=maybe uv sync",
+            "env FOO=1 uv sync",
+            "UV_NO_BUILD=false npm install",
+            "UV_NO_BUILD=false echo uv sync",
+            "UV_NO_BUILD=false uv --version",
+            "UV_NO_BUILD=false uv python list",
+            "UV_NO_BUILD=false uv build",  # uv 0.12.16 builds the project itself with the ban set
+            "UV_NO_BUILD=false uv pip install six==1.16.0",  # `uv pip` does not read UV_NO_BUILD
+            "UV_NO_BUILD=false",
+            "env UV_NO_BUILD=false",
+            "echo 'UV_NO_BUILD=false uv sync'",
+            'UV_NO_BUILD="$UV_NO_BUILD" uv sync',
+            "export UV_NO_BUILD=${UV_NO_BUILD}; uv sync",
+            'env -i PATH="$PATH" UV_NO_BUILD="$UV_NO_BUILD" uv sync',
+            "unset -f UV_NO_BUILD; uv sync",
+            'env -i PATH="$PATH" uv tool dir',
+            "UV_NO_BUILD=false uv tool list",
+            "UV_NO_BUILD=0 uv tool --directory install list",
+            "echo unset UV_NO_BUILD; uv sync",
+            "echo 'unset UV_NO_BUILD'; uv sync",
+            "grep -rn 'UV_NO_BUILD=0' . ; uv sync",
+            "UV_NO_BUILD=0 make; uv sync",
+            "UV_NO_BUILD=0 true && (uv sync)",
+            "f() { :; }; UV_NO_BUILD=0 f; uv sync",
+            "env -u UV_NO_BUILD make && uv sync",
+            "unset UV_NO_BUILD; make",
+            "unset UV_NO_BUILD; uv pip list",
+            "unset UV_NO_BUILD; UV_NO_BUILD=1 uv sync",
+            "unset UV_NO_BUILD; env UV_NO_BUILD=1 uv sync",
+            "export UV_NO_BUILD=1; uv sync",
+            "export UV_NO_BUILD; uv sync",
+            "declare -p UV_NO_BUILD; uv sync",
+            "f() { unset OTHER; }; f; uv sync",
+        ]
+        for command in cases:
+            with self.subTest(command=command):
+                self.assertEqual(self.lifts(command), [])
+
+    def test_a_session_without_the_ban_never_asks(self):
+        for env in ({}, {"UV_NO_BUILD": "0"}, {"UV_NO_BUILD": "False"}):
+            for command in ("UV_NO_BUILD=false uv sync", "unset UV_NO_BUILD; uv sync", "env -i uv sync",
+                            "UV_NO_BUILD=1 uv sync; UV_NO_BUILD=0 uv sync"):
+                with self.subTest(env=env, command=command):
+                    self.assertEqual(self.lifts(command, env), [])
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_a_lift_that_reaches_uv_in_bash_asks(self):
+        """Run each form in bash with a stand-in `uv`: when uv runs without the ban, the hook must ask.
+
+        The other direction is not checked: see test_a_change_asks_wherever_it_is_written.
+        """
+        changes = ["unset UV_NO_BUILD", "unset -v UV_NO_BUILD", "export UV_NO_BUILD=0", "UV_NO_BUILD=false",
+                   "export -n UV_NO_BUILD", "declare -x UV_NO_BUILD=false", "typeset UV_NO_BUILD=0",
+                   "declare +x UV_NO_BUILD", "readonly UV_NO_BUILD=0", "time unset UV_NO_BUILD",
+                   "time -p export UV_NO_BUILD=0", "command unset UV_NO_BUILD", "UV_NO_BUILD=0 export UV_NO_BUILD",
+                   "! unset UV_NO_BUILD", "UV_NO_BUILD=; UV_NO_BUILD+=0"]
+        forms = ["X; uv sync", "X && uv sync", "X || uv sync", "X\nuv sync", "( X; uv sync )", "( X ); uv sync",
+                 "{ X; }; uv sync", "{ X; uv sync; } | cat", "{ X; } | (cat); uv sync", "X; uv sync &\nwait",
+                 "true | { X; uv sync; }", "time { X; }; uv sync", "time -p { X; }; uv sync", "! { X; }; uv sync",
+                 "if true; then X; fi; uv sync", "if X; then uv sync; fi", "if true; then { X; } | cat; fi; uv sync",
+                 "for i in 1; do X; done; uv sync", "for i in 1; { X; uv sync; }", "for i in 1 2; do uv sync; X; done",
+                 "while true; do X; uv sync; break; done", "case a in a) X;; esac; uv sync",
+                 "(X; case a in a) uv sync;; esac)", "(X; case a in a) true;; esac; uv sync)",
+                 "(X; case $x in *) uv add six;; esac)", "{ X; case a in done) true;; esac; uv sync; }",
+                 "f() { X; }; f; uv sync", "f() { X; uv sync; }; f", "function f { X; uv sync; }; f",
+                 "f() { uv sync; }; X; f", "X; env uv sync", "X; time uv sync",
+                 "X; command uv sync", "X; timeout 5 env A=1 uv sync", "X; exec uv sync",
+                 "X; UV_NO_BUILD=$UV_NO_BUILD uv sync", "X; env UV_NO_BUILD=$UV_NO_BUILD uv sync"]
+        with tempfile.TemporaryDirectory() as d:
+            fake = os.path.join(d, "uv")
+            with open(fake, "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\necho "ban=${UV_NO_BUILD-gone}" >&9\n')
+            os.chmod(fake, 0o755)
+            env = {"PATH": f"{d}:{os.environ.get('PATH', '/usr/bin:/bin')}", "HOME": d, **self.BAN}
+            commands = [form.replace("X", change) for form in forms for change in changes]
+
+            def lifted(item: tuple[int, str]) -> bool:
+                """True when uv ran without the ban; what uv saw goes to a file, past any pipe in the command."""
+                seen = os.path.join(d, f"seen{item[0]}")
+                subprocess.run(["bash", "-c", f"exec 9>'{seen}'\n{item[1]}"], env=env, capture_output=True, timeout=30)
+                with open(seen, encoding="utf-8") as fh:
+                    return any(line.strip() in ("ban=gone", "ban=0", "ban=false") for line in fh)
+
+            with concurrent.futures.ThreadPoolExecutor(8) as pool:
+                results = list(pool.map(lifted, enumerate(commands)))
+        self.assertGreater(sum(results), len(commands) // 2)  # the forms do lift the ban
+        for command, was_lifted in zip(commands, results):
+            if was_lifted:
+                with self.subTest(command=command):
+                    self.assertEqual(len(self.lifts(command)), 1)
+
+    def test_a_repeated_lift_is_reported_once(self):
+        self.assertEqual(len(self.lifts("UV_NO_BUILD=false uv lock && UV_NO_BUILD=false uv sync")), 1)
+
+    def run_guard(self, command: str, entries: dict) -> tuple[dict | None, list[dict]]:
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "log.jsonl")
+            env = {**self.BAN, "UZOMUZO_INSTALL_GUARD_LOG": log, "HOME": d}
+            payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": d}
+            with mock.patch.object(guard, "run_scan", return_value=(entries, "")):
+                output = guard.run(payload, env)
+            rows = []
+            if os.path.exists(log):
+                with open(log, encoding="utf-8") as fh:
+                    rows = [json.loads(line) for line in fh]
+            return output, rows
+
+    def test_a_command_without_package_names_asks_and_is_logged(self):
+        output, rows = self.run_guard("UV_NO_BUILD=false uv sync", {})
+        self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], guard.ASK)
+        self.assertEqual([(r["decision"], r["command_decision"]) for r in rows], [(guard.ASK, guard.ASK)])
+        self.assertIn("UV_NO_BUILD", rows[0]["reason"])
+
+    def test_a_clean_package_does_not_hide_the_lift(self):
+        clean = {"pkg:pypi/six@1.16.0": {"package_age": {"new_package": False, "days": 900}}}
+        output, rows = self.run_guard("UV_NO_BUILD=false uv add six==1.16.0", clean)
+        self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], guard.ASK)
+        self.assertEqual([(r["name"], r.get("scanned"), r["decision"], r["command_decision"]) for r in rows],
+                         [("six", ["pkg:pypi/six@1.16.0", "pkg:pypi/six@1.16"], "none", guard.ASK),
+                          ("", None, guard.ASK, guard.ASK)])
+
+    def test_a_malicious_record_still_refuses(self):
+        output, _ = self.run_guard("UV_NO_BUILD=false uv add six==1.16.0", {"pkg:pypi/six@1.16.0": {"malicious": MAL_VER}})
+        self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], guard.DENY)
+        self.assertIn("UV_NO_BUILD", output["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_ask_becomes_deny_only_when_configured(self):
+        payload = {"tool_name": "Bash", "tool_input": {"command": "UV_NO_BUILD=false uv sync"}, "cwd": "/"}
+        for value, want in (("deny", guard.DENY), ("ask", guard.ASK), ("", guard.ASK)):
+            with self.subTest(value=value):
+                env = {**self.BAN, "UZOMUZO_INSTALL_GUARD_LOG": os.devnull, "UZOMUZO_INSTALL_GUARD_ASK": value}
+                self.assertEqual(guard.run(payload, env)["hookSpecificOutput"]["permissionDecision"], want)
+        env = {"UZOMUZO_INSTALL_GUARD_LOG": os.devnull, "UZOMUZO_INSTALL_GUARD_ASK": "deny"}
+        self.assertIsNone(guard.run(payload, env))  # nothing to ask about: still no decision
+
+    def test_a_failure_in_the_ban_check_keeps_the_packages(self):
+        with mock.patch.object(guard, "_lifts_build_ban", side_effect=RuntimeError("boom")):
+            got = guard.extract("uv add six==1.16.0", self.BAN, "/nonexistent", "/nonexistent")
+        self.assertEqual([p.name for p in got.packages], ["six"])
+        self.assertIn("RuntimeError", got.notes[0])
+
+    def test_the_lift_is_reported_when_the_scan_step_fails(self):
+        with mock.patch.object(guard, "evaluate", side_effect=RuntimeError("boom")):
+            output = guard.run({"tool_name": "Bash", "tool_input": {"command": "UV_NO_BUILD=false uv add six"}, "cwd": "/"},
+                               {**self.BAN, "UZOMUZO_INSTALL_GUARD_LOG": os.devnull})
+        self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], guard.ASK)
+        self.assertIn("nothing was checked", output["hookSpecificOutput"]["additionalContext"])
 
 
 class MainTest(unittest.TestCase):

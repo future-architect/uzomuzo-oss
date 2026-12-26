@@ -5,7 +5,8 @@ install command with `uzomuzo scan` before the command runs. It refuses a
 version that has a malicious-package record, asks you about version ranges,
 about a current release with a malicious record, and about packages first
 published in the last 45 days, and otherwise leaves the decision to Claude
-Code's normal permission rules.
+Code's normal permission rules. It also asks before a command turns off
+`UV_NO_BUILD`, if the session set it (see [Source-build ban](#source-build-ban)).
 
 It needs Python 3.11 or later (standard library only; 3.11 adds `tomllib`,
 which the hook uses to read uv's TOML settings) and `uzomuzo` on `PATH`; see
@@ -38,8 +39,10 @@ Hooks are read when Claude Code starts, so restart the session after editing.
 A scan of one package usually takes 2–5 seconds; a command without a version
 usually scans twice (see below), and an occasional scan takes 20–30 seconds.
 After 50 seconds in total the hook stops waiting and tells Claude what was not
-checked. If the first scan did not finish, it makes no decision (Claude Code's
-normal permission rules apply). If only the second scan (the current release)
+checked. If the first scan did not finish, it makes no decision about the
+packages (Claude Code's normal permission rules apply); the question about the
+[source-build ban](#source-build-ban) does not need a scan and is still asked.
+If only the second scan (the current release)
 did not finish, the first scan's result still decides: an `ask` from the
 `package_age` the first scan reported still stands.
 
@@ -71,6 +74,66 @@ Rows are checked from the top; the first that applies to a package decides it.
 - **`ask` in non-interactive runs.** With `claude -p`, Claude Code treats an
   `ask` from a hook as a refusal, and the reason is passed to Claude (checked
   with Claude Code 2.1.351).
+
+### Source-build ban
+
+Building a Python package from source runs the package's own code. uv refuses
+to do that while `UV_NO_BUILD` is set, but the variable is not a security
+boundary: whoever types the command can turn it off, including an AI agent that
+wants to get past the error.
+
+When the session that starts the hook has `UV_NO_BUILD` set, the hook returns
+`ask` for a command line that turns it off and runs uv, whether or not it names
+a package:
+
+- For one uv command: `UV_NO_BUILD=false uv add x`,
+  `env UV_NO_BUILD=0 uv sync`, `env -u UV_NO_BUILD uv sync`, `env -i uv sync`
+- For the shell: `unset`, `export`, `export -n`, `declare`, `typeset`,
+  `readonly`, `local` or a bare assignment, together with a uv command
+  anywhere in the same command line: `unset UV_NO_BUILD; uv sync`
+
+If the session does not set `UV_NO_BUILD`, this check never asks. It covers the
+uv commands that honor the variable (`add`, `audit`, `check`, `export`, `lock`,
+`remove`, `run`, `sync`, `tree`, `version`, `workspace`, `tool install`,
+`tool run`, `tool upgrade`, `uvx`) and reads the value as uv 0.12.16 does: only
+`0`, `false`, `no`, `off`, `n` and `f`, in any case, turn it off.
+
+The hook reads the command line without running it, and does not work out how
+far a change reaches. So it also asks for some commands that keep the ban:
+
+- A change in a subshell or a pipe, or after the uv command:
+  `(unset UV_NO_BUILD); uv sync`, `{ unset UV_NO_BUILD; } | cat; uv sync`
+- A change in a function that is not called, or a `declare`, `typeset` or
+  `local` that ends with the function: `f() { local UV_NO_BUILD=0; }; f; uv sync`
+- A side of `&&` or `||` that does not run: `true || UV_NO_BUILD=0 uv sync`
+- A value the hook cannot read: `UV_NO_BUILD=$FLAG uv sync`
+- Rare forms that change nothing: `unset -n UV_NO_BUILD`,
+  `UV_NO_BUILD=0 command` or `builtin` without a command to run, a `case`
+  pattern spelled like a uv command or an assignment, and a change next to the
+  definition of a function named `uvx` (`uvx() { :; }; unset UV_NO_BUILD`)
+
+A change made for another command only does not ask: `UV_NO_BUILD=0 make; uv sync`.
+
+It makes a lifted ban visible; it does not enforce the ban. These still build
+from source without a question:
+
+- `uv pip install`, which does not read `UV_NO_BUILD`, and `pip install`
+- uv started by something the hook does not read into: a script, `sh -c`,
+  `eval`, `source`, `sudo`, `xargs`, `stdbuf`, `setsid`, `python -m uv`, `env`
+  with options other than `-i`, `-u` and `-C` (such as `-S` or `-vu`), or a
+  command that uses `$(...)`
+- a change written for a function that runs uv:
+  `f() { uv sync; }; UV_NO_BUILD=0 f`
+- the variable changed in a way the hook does not look for, because agents
+  rarely write it: `read`, `printf -v`, `let`, a `for` loop variable, a name
+  held in another variable (`unset "$name"`), or an assignment that bash
+  ignores because the variable is already read-only
+  (`readonly UV_NO_BUILD=0; UV_NO_BUILD=1 uv sync`)
+- a session that starts without the variable, or an agent that edits the hook
+
+To enforce it, put the limit where the agent cannot change it, for example a
+package index that serves only wheels, and keep credentials out of the
+environment that installs packages.
 
 ### Which version is checked
 
@@ -156,7 +219,7 @@ backticks, globs and braces make the registry unknown. A missing `--userconfig`,
 `PIP_CONFIG_FILE` or similar file is ignored, as npm and pip do; a missing
 `uv --config-file` or `UV_CONFIG_FILE` file makes the registry unknown, as uv
 stops with an error.
-`env VAR=x cmd` is not read. A `cd` or `export` with leading assignments
+`env VAR=x cmd` is read only for the [source-build ban](#source-build-ban). A `cd` or `export` with leading assignments
 (`FOO=1 cd dir`) is treated like a plain one. When `CDPATH` is set (inherited or assigned), a
 relative `cd` target that does not start with `./` or `../` makes the
 directory unknown, because the shell may pick another directory. `set -a`,
@@ -250,8 +313,8 @@ are never shown with credentials.
 ## Decision log
 
 Every run that sees an install command appends one JSON line per package,
-including packages it did not send to uzomuzo, plus one line per form it could
-not read, to `$UZOMUZO_INSTALL_GUARD_LOG`, or
+including packages it did not send to uzomuzo, plus one line for a lifted
+source-build ban and one per form it could not read, to `$UZOMUZO_INSTALL_GUARD_LOG`, or
 `$XDG_CACHE_HOME/uzomuzo/install-guard.jsonl` (default
 `~/.cache/uzomuzo/install-guard.jsonl`). Each line has the time, session id,
 working directory, the command (first 500 characters, with credentials in
@@ -275,7 +338,38 @@ logged as `pip install pyotp ***`); the per-package rows still have the names.
 | Variable | Default | Purpose |
 |---|---|---|
 | `UZOMUZO_BIN` | `uzomuzo` | the uzomuzo binary to run |
+| `UZOMUZO_INSTALL_GUARD_ASK` | `ask` | set to `deny` to refuse instead of asking, for agents that cannot ask (see [Codex CLI](#codex-cli)); any other value means `ask` |
 | `UZOMUZO_INSTALL_GUARD_LOG` | `$XDG_CACHE_HOME/uzomuzo/install-guard.jsonl` | decision log path |
+
+## Codex CLI
+
+Codex CLI has a `PreToolUse` hook with the same input, but it does not support
+`ask`: it reports an error and runs the command. Set
+`UZOMUZO_INSTALL_GUARD_ASK=deny` so that everything this hook would ask about is
+refused instead, with the reason passed to the agent. In
+`~/.codex/hooks.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "UZOMUZO_INSTALL_GUARD_ASK=deny python3 /path/to/guard.py", "timeout": 60 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Codex skips a new or changed hook until you review and trust it. Version ranges
+(`uv add 'x>=1'`) are among the things the hook asks about, so they are refused
+too. A bare name (`uv add x`) and an exact version (`uv add x==1.2.3`) are not
+refused for how they are written; an exact version is the clearer choice,
+because that version is the one the hook checks. Checked with Codex CLI 0.178.0,
+for `uv` commands only.
 
 ## Tests
 
