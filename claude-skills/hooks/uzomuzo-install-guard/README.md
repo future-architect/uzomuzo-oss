@@ -92,6 +92,10 @@ a package:
   `readonly`, `local` or a bare assignment, together with a uv command
   anywhere in the same command line: `unset UV_NO_BUILD; uv sync`
 
+It also asks when a uv command names a package that uv must build:
+`uv sync --no-binary-package x`, `UV_NO_BINARY_PACKAGE=x uv sync`. uv builds that
+package although `UV_NO_BUILD` is set, even if the command sets it again.
+
 If the session does not set `UV_NO_BUILD`, this check never asks. It covers the
 uv commands that honor the variable (`add`, `audit`, `check`, `export`, `lock`,
 `remove`, `run`, `sync`, `tree`, `version`, `workspace`, `tool install`,
@@ -107,6 +111,8 @@ far a change reaches. So it also asks for some commands that keep the ban:
   `local` that ends with the function: `f() { local UV_NO_BUILD=0; }; f; uv sync`
 - A side of `&&` or `||` that does not run: `true || UV_NO_BUILD=0 uv sync`
 - A value the hook cannot read: `UV_NO_BUILD=$FLAG uv sync`
+- `--no-binary-package` written for the program that `uv run` starts:
+  `uv run tool.py --no-binary-package x`
 - Rare forms that change nothing: `unset -n UV_NO_BUILD`,
   `UV_NO_BUILD=0 command` or `builtin` without a command to run, a `case`
   pattern spelled like a uv command or an assignment, and a change next to the
@@ -117,7 +123,13 @@ A change made for another command only does not ask: `UV_NO_BUILD=0 make; uv syn
 It makes a lifted ban visible; it does not enforce the ban. These still build
 from source without a question:
 
-- `uv pip install`, which does not read `UV_NO_BUILD`, and `pip install`
+- `uv pip install`, which does not read `UV_NO_BUILD`, `pip install`, and
+  `uv build`
+- your own project and its workspace members, which uv builds in spite of the
+  setting
+- a package named with `no-binary-package` in `pyproject.toml`, `uv.toml`, the
+  user's uv configuration or a script's own metadata: the hook does not read
+  these files for this check
 - uv started by something the hook does not read into: a script, `sh -c`,
   `eval`, `source`, `sudo`, `xargs`, `stdbuf`, `setsid`, `python -m uv`, `env`
   with options other than `-i`, `-u` and `-C` (such as `-S` or `-vu`), or a

@@ -1108,9 +1108,73 @@ class BuildBanTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.lifts(command), [])
 
+    def test_naming_a_package_to_build_asks(self):
+        """uv 0.12.16 builds a package named this way although UV_NO_BUILD is set."""
+        for command in (
+            "uv sync --no-binary-package demo",
+            "uv sync --no-binary-package=demo",
+            "uv --no-binary-package demo sync",
+            "uv add --no-binary-package demo six",
+            "uv run --no-binary-package demo python x.py",
+            "uvx --no-binary-package demo ruff",
+            "uv tool install --no-binary-package demo ruff",
+            "timeout 60 uv lock --no-binary-package demo",
+            "cd app && uv sync --no-binary-package demo",
+            "UV_NO_BUILD=1 uv sync --no-binary-package demo",
+            "uv sync --no-build --no-binary-package demo",
+            "UV_NO_BINARY_PACKAGE=demo uv sync",
+            "UV_NO_BINARY_PACKAGE=demo UV_NO_BUILD=1 uv sync",
+            "UV_NO_BINARY_PACKAGE='a b' uvx ruff",
+            "env UV_NO_BINARY_PACKAGE=demo uv sync",
+            "timeout 60 env UV_NO_BINARY_PACKAGE=demo uv sync",
+            "export UV_NO_BINARY_PACKAGE=demo; uv sync",
+            "export UV_NO_BINARY_PACKAGE=demo && uv sync",
+            "UV_NO_BINARY_PACKAGE=demo; export UV_NO_BINARY_PACKAGE; uv sync",
+            "UV_NO_BINARY_PACKAGE=demo export UV_NO_BINARY_PACKAGE; uv sync",
+            "declare -x UV_NO_BINARY_PACKAGE=demo; uv sync",
+            "export UV_NO_BINARY_PACKAGE+=' demo'; uv sync",
+            # By design, as for UV_NO_BUILD: the reach and the value are not worked out.
+            "(export UV_NO_BINARY_PACKAGE=demo); uv sync",
+            "UV_NO_BINARY_PACKAGE=$NAME uv sync",
+            "uv run tool.py --no-binary-package demo",
+        ):
+            with self.subTest(command=command):
+                got = self.lifts(command)
+                self.assertEqual(len(got), 1, got)
+                self.assertIn("--no-binary-package", got[0])
+
+    def test_naming_no_package_does_not_ask(self):
+        for command in (
+            "uv sync --no-binary",  # stays blocked: uv has neither a wheel nor a build to use
+            "uv sync --no-build-package demo",
+            "uv sync --no-build-isolation-package demo",
+            "UV_NO_BINARY_PACKAGE= uv sync",
+            "UV_NO_BINARY_PACKAGE=' ' uv sync",
+            'UV_NO_BINARY_PACKAGE="$UV_NO_BINARY_PACKAGE" uv sync',
+            "UV_NO_BINARY_PACKAGE=demo make; uv sync",
+            "env UV_NO_BINARY_PACKAGE=demo make; uv sync",
+            "export UV_NO_BINARY_PACKAGE=demo; make",
+            "unset UV_NO_BINARY_PACKAGE; uv sync",
+            "echo --no-binary-package demo; uv sync",
+            "grep -rn -- --no-binary-package . ; uv sync",
+            "uv python list --no-binary-package demo",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.lifts(command), [])
+
+    def test_a_lift_and_a_named_package_are_reported_once(self):
+        got = self.lifts("UV_NO_BUILD=0 uv sync --no-binary-package demo")
+        self.assertEqual(len(got), 1)
+        self.assertIn("turns off UV_NO_BUILD", got[0])
+
+    def test_the_named_package_is_not_read_as_an_installed_one(self):
+        got = guard.extract("uv add --no-binary-package demo six==1.16.0", self.BAN, "/nonexistent", "/nonexistent")
+        self.assertEqual([p.name for p in got.packages], ["six"])
+
     def test_a_session_without_the_ban_never_asks(self):
         for env in ({}, {"UV_NO_BUILD": "0"}, {"UV_NO_BUILD": "False"}):
             for command in ("UV_NO_BUILD=false uv sync", "unset UV_NO_BUILD; uv sync", "env -i uv sync",
+                            "uv sync --no-binary-package demo", "UV_NO_BINARY_PACKAGE=demo uv sync",
                             "UV_NO_BUILD=1 uv sync; UV_NO_BUILD=0 uv sync"):
                 with self.subTest(env=env, command=command):
                     self.assertEqual(self.lifts(command, env), [])
