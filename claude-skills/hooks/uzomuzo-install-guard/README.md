@@ -93,7 +93,7 @@ uv commands that honor the variable (`add`, `remove`, `sync`, `lock`, `run`,
 `export`, `tree`, `tool install`, `tool run`, `tool upgrade`, `uvx`) and reads the value as uv 0.12.16 does: only
 `0`, `false`, `no`, `off`, `n` and `f`, in any case, turn it off.
 
-It also asks in two cases where the ban may still be in place, because the hook
+It also asks in three cases where the ban may still be in place, because the hook
 reads the command without running it:
 
 - The value is not written in the command: `UV_NO_BUILD=$FLAG uv sync` asks
@@ -101,6 +101,9 @@ reads the command without running it:
 - The uv command may not run: the hook reads both sides of `&&` and `||`, so
   `make || UV_NO_BUILD=0 uv sync` asks, and so does
   `true || UV_NO_BUILD=0 uv sync`, where uv never runs.
+- A function turns the ban off: the hook reads a function's body where it is
+  defined and does not follow calls, so `f() { unset UV_NO_BUILD; }; uv sync`
+  asks although `f` is never called.
 
 It makes a lifted ban visible; it does not enforce the ban. These still build
 from source without a question:

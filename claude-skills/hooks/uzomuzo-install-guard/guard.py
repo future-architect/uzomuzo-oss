@@ -407,7 +407,7 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
     # for any later command.
     pending = False
     stack: list[tuple[Shell, bool]] = []  # shells outside the open parentheses
-    groups: list[tuple[Shell, bool]] = []  # for each open `{`: the shell before it, and whether a pipe feeds it
+    groups: list[tuple[Shell, bool]] = []  # for each open `{`, `if`, `for`...: the shell before it, and whether a pipe feeds it
     for k, (sep, seg) in enumerate(segments):
         if sep == "(":
             lead = seg[0]
@@ -432,15 +432,16 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
             _forget_context(shell)
             pending = False
         seg = list(seg)
-        opens = len(list(itertools.takewhile(lambda w: w == "{", seg)))  # `{ { a; }; }` opens two groups here
-        closes = len(list(itertools.takewhile(lambda w: w == "}", seg)))
-        groups += [(_fork(shell), sep in ("|", "|&") and i == 0) for i in range(opens)]  # a pipe feeds the outer one
-        seg, group_end = _strip_compound(seg, sep, shell)
+        before_group = _fork(shell)
+        seg, opens, closes = _strip_compound(seg, sep, shell)  # `{ { a; }; }` opens two groups here
+        groups += [(before_group, sep in ("|", "|&") and i == 0) for i in range(opens)]  # a pipe feeds the outer one
         if not seg:
-            closed, groups = groups[len(groups) - closes:], groups[:len(groups) - closes]
-            subshell = group_end and (_next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&")
+            keep = max(len(groups) - closes, 0)
+            closed, groups = groups[keep:], groups[:keep]
+            subshell = closes and (_next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&")
             if subshell or any(piped for _, piped in closed):
                 # `{ ...; } | cat`, `cat | { ...; }` and `{ ...; } &` run the group in a subshell: undo its changes.
+                # So do `if ...; fi | cat` and the loops.
                 if closed:
                     outer = closed[0][0]
                     shell.env, shell.exported, shell.local_vars = (
@@ -544,38 +545,42 @@ def _forget_context(shell: Shell) -> None:
 
 
 _OPENS_COMPOUND = {"if", "elif", "while", "until", "then", "else", "do"}
-_HEADER_ONLY = {"for", "select", "case", "function", "in", "esac", "done", "fi"}
+_HEADER_ONLY = {"for", "select", "case", "in"}
+_GROUP_START = {"{", "if", "while", "until", "for", "select", "case"}
+_GROUP_END = {"}", "fi", "done", "esac"}
 
 
-def _strip_compound(seg: list[str], sep: str, shell: Shell) -> tuple[list[str], bool]:
-    """Drop shell keywords from the front of a command.
+def _strip_compound(seg: list[str], sep: str, shell: Shell) -> tuple[list[str], int, int]:
+    """Drop shell keywords from the front of a command; also count the groups they open and close.
 
     Commands in `if`, `for`, `while` and `case` bodies may run zero or many
     times, so the first such keyword makes the directory and registry unknown
     for the rest of the line. A `{ ...; }` group runs in the same shell and is
     modeled as plain commands, unless it is piped.
     """
-    group_end = False
+    opens = closes = 0
     while seg:
         word = seg[0]
-        if word in _OPENS_COMPOUND:
+        opens += word in _GROUP_START
+        closes += word in _GROUP_END
+        if word in _OPENS_COMPOUND or word in ("fi", "done", "esac"):
             _forget_context(shell)
-            seg = seg[1:]
         elif word in _HEADER_ONLY:
             _forget_context(shell)
-            return [], False
-        elif word == "!":
-            seg = seg[1:]
+            return [], opens, closes
+        elif word == "function":
+            _forget_context(shell)
+            seg = seg[seg.index("{"):] if "{" in seg else []  # `function f { a; }`: read the body, as for `f() { a; }`
+            continue
         elif word == "{":
             if sep in ("|", "|&"):
                 _forget_context(shell)
-            seg = seg[1:]
-        elif word == "}":
-            group_end = True
-            seg = seg[1:]
-        else:
+        elif word == "time" and len(seg) > 1 and (seg[1] in _GROUP_START or seg[1] == "!"):
+            pass  # `time { a; }` times a group in this shell
+        elif word not in ("!", "}"):
             break
-    return seg, group_end
+        seg = seg[1:]
+    return seg, opens, closes
 
 
 def _next_sep(segments: list[tuple[str, list[str]]], k: int) -> str:

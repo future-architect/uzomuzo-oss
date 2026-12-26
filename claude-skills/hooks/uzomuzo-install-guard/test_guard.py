@@ -1051,6 +1051,14 @@ class BuildBanTest(unittest.TestCase):
                 self.assertEqual(len(self.lifts(f"{condition} UV_NO_BUILD=0 uv sync")), 1)
                 self.assertEqual(self.lifts(f"{condition} uv sync"), [])
 
+    def test_function_bodies_are_read_where_they_are_defined(self):
+        """The hook does not follow calls, so a lift in a body asks whether or not the function is called."""
+        for command in ("f() { unset UV_NO_BUILD; }; f; uv sync", "f() { unset UV_NO_BUILD; }; uv sync",
+                        "f() { UV_NO_BUILD=0 uv sync; }; echo ready", "function f { UV_NO_BUILD=0 uv sync; }; f"):
+            with self.subTest(command=command):
+                self.assertEqual(len(self.lifts(command)), 1)
+        self.assertEqual(self.lifts("f() { uv sync; }; f"), [])
+
     def test_commands_that_keep_the_ban_do_not_ask(self):
         cases = [
             "uv add extract-msg",
@@ -1106,7 +1114,17 @@ class BuildBanTest(unittest.TestCase):
                  "true | { true; X; }; uv sync", "true | { { X; }; uv sync; }; uv sync", "{ { X; } }; uv sync",
                  "{ X; } & uv sync", "unset UV_NO_BUILD; UV_NO_BUILD=0; X; uv sync",
                  "UV_NO_BUILD=0; UV_NO_BUILD=$UV_NO_BUILD uv sync; X", "true | X; uv sync", "{ X | cat; uv sync; }",
-                 "{ true; X; } | { true; uv sync; }", "true && { X; }; uv sync", "{ X; }; true | { true; }; uv sync"]
+                 "{ true; X; } | { true; uv sync; }", "true && { X; }; uv sync", "{ X; }; true | { true; }; uv sync",
+                 "if true; then { X; } | cat; fi; uv sync", "if true; then { X; } & fi; uv sync",
+                 "! { X; } | cat; uv sync", "! { X; }; uv sync", "time { X; }; uv sync",
+                 "if true; then { X; }; fi; uv sync", "if true; then X; fi; uv sync",
+                 "if true; then X; fi | cat; uv sync", "if true; then X; fi & uv sync",
+                 "true | if true; then X; fi; uv sync", "if { X; } | cat; then true; fi; uv sync",
+                 "if true; then if true; then { X; } | cat; fi; fi; uv sync", "{ if true; then X; fi } | cat; uv sync",
+                 "if true; then X; uv sync; fi | cat", "for i in 1; do X; done; uv sync",
+                 "for i in 1; do X; done | cat; uv sync", "for i in 1; do { X; } | cat; done; uv sync",
+                 "echo a | while read l; do X; done; uv sync", "case a in a) X;; esac; uv sync",
+                 "case a in a) X;; esac | cat; uv sync"]
         with tempfile.TemporaryDirectory() as d:
             fake = os.path.join(d, "uv")
             with open(fake, "w", encoding="utf-8") as fh:
