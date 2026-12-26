@@ -334,7 +334,7 @@ func TestSetHTTPClient(t *testing.T) {
 	}
 	own := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	c.SetHTTPClient(&http.Client{CheckRedirect: own})
-	if c.http.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+	if c.http.CheckRedirect(nil, nil) != http.ErrUseLastResponse { //nolint:errorlint // net/http compares this sentinel with ==, so a wrapped one must fail.
 		t.Errorf("caller redirect policy replaced")
 	}
 }

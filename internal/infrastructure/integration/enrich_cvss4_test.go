@@ -85,7 +85,7 @@ func TestCVSS4FallbackKeepsOSVFactPriority(t *testing.T) {
 		details[fmt.Sprintf("GHSA-yyy-high-%d", i)] = &depsdev.AdvisoryDetail{CVSS3Score: 9.0}
 		details[fmt.Sprintf("GHSA-aaa-v4-%d", i)] = &depsdev.AdvisoryDetail{CVSS3Score: 0}
 	}
-	ctx, block := cancelWhenWorkersBlocked()
+	ctx, block := cancelWhenWorkersBlocked() //nolint:bodyclose // Returns a callback, not a response.
 	oc := osv.NewClient()
 	oc.SetHTTPClient(&http.Client{Transport: withdrawnRoundTrip(func(r *http.Request) (*http.Response, error) {
 		id := strings.TrimPrefix(r.URL.Path, "/v1/vulns/")
@@ -122,7 +122,7 @@ func TestDirectCVSS4FallbackKeepsWithdrawalPriority(t *testing.T) {
 		details[id] = &depsdev.AdvisoryDetail{CVSS3Score: 0}
 		vd.Advisories = append(vd.Advisories, domain.Advisory{ID: id})
 	}
-	ctx, block := cancelWhenWorkersBlocked()
+	ctx, block := cancelWhenWorkersBlocked() //nolint:bodyclose // Returns a callback, not a response.
 	oc := osv.NewClient()
 	oc.SetHTTPClient(&http.Client{Transport: withdrawnRoundTrip(func(r *http.Request) (*http.Response, error) {
 		id := strings.TrimPrefix(r.URL.Path, "/v1/vulns/")

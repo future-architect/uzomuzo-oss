@@ -33,6 +33,8 @@ linters:
     - ineffassign
     - staticcheck
     - unused
+    - bodyclose
+    - errorlint
 
   settings:
     errcheck:
