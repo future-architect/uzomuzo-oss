@@ -149,6 +149,10 @@ class GateTest(unittest.TestCase):
             "uv workspace metadata", "uv workspace metadata --sync --active --exact", "uv workspace metadata --output-version 1",
             "echo demo-wheel > 'my deps.in'; echo '-r my deps.in  # why' > r.in; uv pip compile --only-binary :all: r.in",
             "uv run -qm this", "uv run -q -m this", "uv run -qp python3 python -c 1", "uv --config-file /dev/null run --no-project true",
+            "echo '# x' > r.in; uv pip compile --only-binary :all: --custom-compile-command '' r.in",
+            "uv run --no-project --env-file '' -- python -c 'print(1)'",
+            "echo '# x' > c.toml; uv --config-file /proc/self/cwd/c.toml run --no-project true",
+            "(sleep 20) | timeout 10 uv --show-settings pip compile --only-binary :all: - > /dev/null; echo ${PIPESTATUS[1]}",
             "uv workspace list", "uv sync --help", "uv run --no-project python -c 'print(1)'",
         ]
         without, with_gate = self.run_all(commands, gate=False), self.run_all(commands)
@@ -181,7 +185,10 @@ class GateTest(unittest.TestCase):
     def test_refuses_a_file_that_can_be_read_only_once(self):
         fifo = "mkfifo p; (timeout 5 sh -c 'echo > p' > /dev/null 2>&1 &); "  # nobody reads it when the gate refuses
         commands = [fifo + "timeout 10 uv --config-file p sync", fifo + "UV_CONFIG_FILE=p timeout 10 uv sync",
-                    fifo + "timeout 10 uv run p", f"printf '{SCRIPT}' > s.py; uv run /dev/stdin < s.py".replace("\n", "\\n"),
+                    fifo + "timeout 10 uv run p", fifo + "timeout 10 uv lock --script p",
+                    "mkdir sub; cd sub; " + fifo + "cd ..; timeout 10 uv --directory sub --config-file p run --no-project true",
+                    "mkdir sub; cd sub; " + fifo + "cd ..; UV_WORKING_DIR=sub timeout 10 uv --config-file p run --no-project true",
+                    f"printf '{SCRIPT}' > s.py; uv run /dev/stdin < s.py".replace("\n", "\\n"),
                     "uv run <(echo 'print(1)')"]
         for command, (code, built, output) in self.run_all(commands).items():
             with self.subTest(command=command):

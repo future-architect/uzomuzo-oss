@@ -95,7 +95,7 @@ class Command:
 
 def question(name: str, command: Command) -> list[str] | str | None:
     """The arguments to ask uv about; None when there is nothing to ask, or the reason to refuse."""
-    own = list(command.own)
+    own: list[str | None] = list(command.own)  # None: not for the question
     if name != "uvx":
         word, sub = [*command.words, "", ""][:2]
         if not word or word in UNCHECKED and command.words != ["workspace", "metadata"]:
@@ -106,20 +106,22 @@ def question(name: str, command: Command) -> list[str] | str | None:
             return None  # `uv tool list`, `uv pip freeze`, `uv pip uninstall`: they install nothing
         if word == "workspace":
             # It has no settings to show. `uv lock` reads the same project and takes the options that both have.
-            own[command.at[0]], own[command.at[1]] = "lock", ""
+            own[command.at[0]], own[command.at[1]] = "lock", None
             for i in range(command.at[1] + 1, len(own)):
                 if own[i] == "--output-version":
-                    own[i:i + 2] = [""] * len(own[i:i + 2])
-                elif own[i] in ("--active", "--exact", "--sync") or own[i].startswith("--output-version="):
-                    own[i] = ""
+                    own[i:i + 2] = [None] * len(own[i:i + 2])
+                elif re.fullmatch("--active|--exact|--sync|--output-version=.*", own[i] or ""):
+                    own[i] = None
     asked = []
     for a in own:
+        if a in (None, "--quiet", "--show-settings"):
+            continue
         flags, rest = split_short(a)
         if "q" in flags:  # it hides the settings
             a = "-" + flags.replace("q", "") + rest
-            a = "" if a == "-" else a
-        if a not in ("", "--quiet", "--show-settings"):
-            asked.append(a)
+            if a == "-":
+                continue
+        asked.append(a)
     return [*asked, *command.program]
 
 
@@ -217,9 +219,11 @@ def _requirements_objection(out: str, stdin: Stdin, base: str) -> str:
 
 
 def _read_once(path: str) -> bool:
-    """True for a pipe or /dev/stdin: the check would take what the command needs, or see nothing."""
+    """True for a pipe, or a file descriptor of this process that the check does not get."""
+    if path.startswith(("/dev/stdin", "/dev/fd/", "/proc/self/fd/")):
+        return True
     try:
-        return path.startswith(("/dev/", "/proc/")) or stat.S_ISFIFO(os.stat(path).st_mode)
+        return path != os.devnull and not stat.S_ISREG(os.stat(path).st_mode)
     except OSError:
         return False
 
@@ -253,10 +257,14 @@ def main() -> int:
     ask = None if informational or not args else question(name, command)
     if isinstance(ask, str):
         return refuse(ask)
+    if ask is not None and "--show-settings" in command.own and command.words[:1] != ["workspace"]:
+        ask = None  # it shows the settings and runs nothing
     if ask is not None:
+        base = _option(command.own, "--directory") or os.environ.get("UV_WORKING_DIR") or "."
         config = _option(command.own, "--config-file") or os.environ.get("UV_CONFIG_FILE", "")
-        for path in (command.script, config):
-            if _read_once(path) and path != os.devnull:
+        # The files that uv reads to show its settings.
+        for path in filter(None, (command.script, _option(command.own, "--script"), config)):
+            if path != "-" and "://" not in path and _read_once(os.path.join(base, path)):
                 return refuse(f"it reads {path}, which can be read only once; save it to disk first")
         stdin = Stdin()
         try:
@@ -266,7 +274,7 @@ def main() -> int:
             if check.returncode != 0 and "show-settings" not in check.stderr:
                 sys.stderr.write(check.stderr)  # uv does not accept the command
                 return check.returncode
-            reason = objection(check.stdout, stdin, _option(command.own, "--directory") or ".")
+            reason = objection(check.stdout, stdin, base)
         except Exception as exc:  # an unread command must not run
             reason = f"the check failed ({type(exc).__name__})"
         if reason:
