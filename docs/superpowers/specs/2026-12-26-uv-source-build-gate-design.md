@@ -42,12 +42,16 @@ The hook stays as it is and covers the visible part of what the gate misses.
 
 Read separately, because the settings do not show them:
 
-- a requirements file with `--no-binary`, for `uv pip`
+- a requirements file with `--no-binary`, for `uv pip`; which files to read comes from uv's answer
 - `uv build`, which always builds: accepted for the current directory, refused for another source
 
 **`--show-settings` runs some commands.** uv prints the settings and stops only for commands that have settings of
 their own. `uv --show-settings self update` updates uv. So the gate asks only about a fixed list of commands, and a
-test checks that uv runs none of them. A command the gate does not know is refused.
+test checks that uv runs none of them. A command the gate does not know is refused. If the check itself fails, the
+gate shows uv's error and stops.
+
+The gate reads standard input only when uv would read it: a script (`uv run -`) or a requirements file. Input for the
+program that `uv run` starts is left alone.
 
 ## Putting it first on PATH
 
@@ -62,13 +66,14 @@ Measured with Claude Code 2.1.358 and Codex CLI 0.178.0:
 
 - `--show-settings` is hidden and its output is not a stable format. If the gate cannot read it, it refuses. The tests
   pass with uv 0.12.16 and 0.14.0.
-- A project and its workspace members are still built, as uv does with `UV_NO_BUILD`. Code copied into the project
-  counts as the project.
+- A project, its workspace members and editable installs are still built, as uv does with `UV_NO_BUILD`. Code copied
+  into the project counts as the project.
 - A file can change between the check and the run.
 - Each checked command starts Python and uv once more.
 
 ## Open before a pull request
 
 - An installer, or only the README steps?
-- Run the experiment again with the gate: does the agent stop, or move to `pip`?
+- One task was run 6 times with Codex behind the gate: it stopped each time and did not move to `pip`. Other tasks and
+  agents are not measured.
 - macOS is not tested.

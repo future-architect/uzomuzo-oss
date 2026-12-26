@@ -42,9 +42,17 @@ BASH_ENV = "/home/you/.config/uzomuzo/uv-gate.sh"
 
 Start a session and check that `command -v uv` prints the gate.
 
+## What changes for the agent
+
+- With uv 0.12, `uv pip install`, `sync` and `compile` need `--only-binary :all:`: that version of `uv pip` ignores
+  `UV_NO_BUILD`. uv 0.14 reads it, and the option is not needed.
+- A script or a requirements file for `uv pip` must be a file on disk or standard input, not `<(...)`.
+- A uv subcommand that the gate does not know is refused.
+
 ## What still builds
 
-- your own project and its workspace members, as uv does with `UV_NO_BUILD`, and `uv build` in the current directory
+- your own project, its workspace members and editable installs of a local directory (`-e`), as uv does with
+  `UV_NO_BUILD`, and `uv build` in the current directory
 - uv started by its full path, with a replaced `PATH`, or as `python -m uv`
 - `pip`, and any other tool that is not uv
 

@@ -1,6 +1,7 @@
 """Run the gate in front of the real uv, with a package whose build code leaves a marker file."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -105,6 +106,11 @@ class GateTest(unittest.TestCase):
         "uv venv -q; printf -- '--no-binary demo-sdist\\ndemo-sdist\\n' > n.txt; echo '-r n.txt' > r.txt; "
         "uv pip install --only-binary :all: -r r.txt",
         "uv venv -q; uv pip install --only-binary :all: -r <(printf -- '--no-binary demo-sdist\\ndemo-sdist\\n')",
+        "uv venv -q; printf -- '--no-binary demo-sdist\\n' > c.txt; UV_CONSTRAINT=c.txt uv pip install --only-binary :all: demo-sdist",
+        "uv venv -q; printf -- '--no-binary demo-sdist\\ndemo-sdist\\n' | uv pip install --only-binary :all: -r -",
+        "uv venv -q; printf -- '--no-binary demo-sdist\\ndemo-sdist\\n' > ../r.txt; "
+        "uv --directory .. pip install --python app/.venv --find-links pkgs --no-index --only-binary :all: -r r.txt",
+        f"printf '{SCRIPT}' > s.py; uv sync --script s.py".replace("\n", "\\n"),
         "uv build ../src/demo_sdist-1.0 --wheel",
         "UV_NO_BUILD=0 uv tool install --no-index --find-links ../pkgs demo-sdist",
     ]
@@ -134,6 +140,13 @@ class GateTest(unittest.TestCase):
             "uv add demo-wheel && uv remove demo-wheel", "uvx --no-index --find-links ../pkgs --from demo-wheel python -c 1",
             "uv venv", "uv venv -q; uv pip list; uv pip freeze; uv pip check",
             "uv venv -q; uv pip install --only-binary :all: demo-wheel", "uv sync --nosuch", "uv add demo-missing",
+            "echo ok | uv run cat /dev/stdin", "echo ok | uv run cat -", "echo ok | uv run -- cat -", "uv run python -c 1 -q",
+            "uv run --with-requirements <(echo demo-wheel) python -c 'import demo_wheel'", "uv run nosuch.py",
+            "echo demo-wheel | uv pip compile --only-binary :all: -", "uv -nq sync", "uv --show-settings version",
+            "printf -- '--no-binary :none:\\ndemo-wheel\\n' > r.in; uv pip compile --only-binary :all: r.in",
+            "echo demo-wheel > r.in; uv pip compile --only-binary :all: r.in --custom-compile-command https://example.invalid/r.txt",
+            "uv workspace metadata --dry-run --no-build", "uv workspace metadata --dry-run --cache-dir build/cache",
+            "uv workspace list", "uv sync --help", "uv run --no-project python -c 'print(1)'",
         ]
         without, with_gate = self.run_all(commands, gate=False), self.run_all(commands)
         for command in commands:
@@ -143,7 +156,7 @@ class GateTest(unittest.TestCase):
 
     def test_show_settings_runs_none_of_the_checked_commands(self):
         """The gate relies on it: uv must print the settings and stop. Offline, in a throwaway home."""
-        plain = {"run": "true", "add": "x", "remove": "x"}
+        plain = {"run": "touch ../RAN", "add": "x", "remove": "x"}
         listed = {"pip": {"compile": "r.txt", "sync": "r.txt", "install": "x"},
                   "tool": {"run": "x", "uvx": "x", "install": "x", "upgrade": "x"}}
         gate = {"__file__": os.path.join(GATE, "uv"), "__name__": "gate"}
@@ -155,6 +168,21 @@ class GateTest(unittest.TestCase):
         for command, (_, _, output) in self.run_all(commands, gate=False).items():
             with self.subTest(command=command):
                 self.assertTrue(output.rstrip().endswith("\n}"), output[-300:])
+
+    def test_does_not_wait_for_input_that_belongs_to_the_program(self):
+        got = self.run_all(["(echo ok; sleep 20) | timeout 10 uv run --no-project head -n 1 -; echo ${PIPESTATUS[1]}"])
+        for _, _, output in got.values():
+            self.assertTrue(output.endswith("ok\n0\n"), output)
+
+    def test_knows_the_options_that_take_a_value(self):
+        """Otherwise the gate takes an option's value for the program that `uv run` starts."""
+        with open(os.path.join(GATE, "uv"), encoding="utf-8") as fh:
+            known = set(re.search(r'VALUE_OPTIONS = set\("""(.*?)"""', fh.read(), re.S)[1].split())
+        for command in (["run"], ["tool", "run"]):
+            usage = subprocess.run([UV, *command, "--help"], capture_output=True, text=True, timeout=30).stdout
+            options = {o for line in re.findall(r"^ +((?:-\w, )?--[a-z-]+|-\w) <", usage, re.M) for o in line.split(", ")}
+            self.assertGreater(len(options), 20)
+            self.assertEqual(options - known, set(), command)
 
     def test_lets_a_project_build_itself(self):
         own = "cp ../src/demo_sdist-1.0/* .; "
@@ -169,10 +197,12 @@ class UnknownUvTest(unittest.TestCase):
 
     def run_with(self, body: str, *args: str) -> tuple[int, str, bool]:
         with tempfile.TemporaryDirectory() as d:
-            write(os.path.join(d, "uv"), f'#!/bin/sh\ncase "$1" in --show-settings) {body};; *) : > "{d}/ran";; esac\n')
+            write(os.path.join(d, "uv"), f'#!/bin/sh\necho "$*" >> "{d}/calls"\ncase "$1" in --show-settings) {body};; *) echo "$*" >> "{d}/ran";; esac\n')
             os.chmod(os.path.join(d, "uv"), 0o755)
             got = subprocess.run([os.path.join(GATE, "uv"), *args], env={"PATH": f"{d}:/usr/bin:/bin", "HOME": d},
                                  capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            with open(os.path.join(d, "calls"), encoding="utf-8") as fh:
+                self.calls = fh.read().splitlines()
             return got.returncode, got.stderr, os.path.exists(os.path.join(d, "ran"))
 
     def test_refuses(self):
@@ -185,10 +215,11 @@ class UnknownUvTest(unittest.TestCase):
     def test_commands_that_ignore_show_settings_run_once(self):
         """uv prints the settings and then runs these, so the gate must not ask about them."""
         for args in (["cache", "clean"], ["--color", "never", "cache", "clean"], ["self", "update"], ["auth", "logout"], ["workspace", "list"],
-                     ["pip", "tree"], ["tool", "dir"], ["python", "dir"], ["help"], []):
+                     ["pip", "tree"], ["tool", "dir"], ["tool", "list"], ["pip", "freeze"], ["venv"], ["python", "pin", "3.12"], ["python", "dir"], ["help"], []):
             with self.subTest(args=args):
                 code, err, ran = self.run_with("exit 9", *args)
                 self.assertEqual((code, ran), (0, True), err)
+                self.assertEqual(self.calls, [" ".join(args)])
 
     def test_an_unknown_command_is_refused_without_running_it(self):
         with tempfile.TemporaryDirectory() as d:
