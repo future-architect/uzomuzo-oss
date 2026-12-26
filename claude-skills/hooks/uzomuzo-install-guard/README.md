@@ -191,9 +191,8 @@ shell-state command makes the directory and registry unknown.
 Commands joined with `&&`, `||`, `;` or `|` are read one by one; quoted
 punctuation (`echo '>'`) stays part of a word; line continuations, comments and
 redirections are removed; leading `VAR=value` assignments apply to that
-command, and `export` and `cd` apply to the commands after them. An `export`,
-an `unset` that removes a variable, or a `cd` that may not have run (after
-`||`, or after `&&` when the chain then
+command, and `export` and `cd` apply to the commands after them. An `export`
+or `cd` that may not have run (after `||`, or after `&&` when the chain then
 continues with `;`, `|` or `||`) makes the registry unknown for the commands
 after it, and so does `npm config`, `pnpm config`, `yarn config` or
 `pip config`. A `cd` may fail, so it stays pending until `&&` shows it
