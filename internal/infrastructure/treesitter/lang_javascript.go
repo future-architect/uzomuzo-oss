@@ -42,6 +42,8 @@ func newJSLikeConfig(lang *sitter.Language, includeJSX, isTypeScript bool) *lang
 		// A ${} part makes the module path known only at runtime; do not guess a package from a partly fixed path.
 		// Match only a template with a single fixed fragment.
 		`(call_expression function: (identifier) @func (#eq? @func "require") arguments: (arguments (template_string . (string_fragment) .) @import))`,
+		// require.resolve('pkg') needs the package installed, though it only returns a path.
+		`(call_expression function: (member_expression object: (identifier) @resolver (#eq? @resolver "require") property: (property_identifier) @method (#eq? @method "resolve")) arguments: (arguments [(string) (template_string . (string_fragment) .)] @import))`,
 		// Re-exports: export { foo } from "pkg", export * from "pkg"
 		`(export_statement source: (string) @import)`,
 		// Dynamic import(): const mod = await import("pkg")
@@ -200,6 +202,16 @@ func (a *Analyzer) handleJSImport(
 		}
 		key := blankImportAlias + importPath
 		aliasMap[key] = appendUniquePURLs(aliasMap[key], purls)
+		return
+	}
+
+	// The result is a path string, so no name holds the package. Not a blank
+	// import: that would lower the effort of a package that is also imported in a
+	// way whose calls are not counted.
+	if isRequireResolve(node, src) {
+		if isFirstArgument(node) {
+			aliasMap[unboundAlias] = appendUniquePURLs(aliasMap[unboundAlias], purls)
+		}
 		return
 	}
 
@@ -963,6 +975,31 @@ func isDynamicImport(node *sitter.Node) bool {
 	}
 	fnNode := callExpr.ChildByFieldName("function")
 	return fnNode != nil && fnNode.Kind() == "import"
+}
+
+// isRequireResolve reports whether node is an argument of require.resolve().
+func isRequireResolve(node *sitter.Node, src []byte) bool {
+	args := node.Parent()
+	if args == nil || args.Kind() != "arguments" {
+		return false
+	}
+	fn := args.Parent().ChildByFieldName("function")
+	if fn == nil || fn.Kind() != "member_expression" {
+		return false
+	}
+	obj, prop := fn.ChildByFieldName("object"), fn.ChildByFieldName("property")
+	return obj != nil && obj.Utf8Text(src) == "require" && prop != nil && prop.Utf8Text(src) == "resolve"
+}
+
+// isFirstArgument reports whether node is the first argument of its call.
+func isFirstArgument(node *sitter.Node) bool {
+	args := node.Parent()
+	for i := uint(0); i < args.NamedChildCount(); i++ {
+		if c := args.NamedChild(i); c.Kind() != "comment" {
+			return c.Id() == node.Id()
+		}
+	}
+	return false
 }
 
 // isSideEffectImport checks if a JS/TS import is a bare side-effect import
