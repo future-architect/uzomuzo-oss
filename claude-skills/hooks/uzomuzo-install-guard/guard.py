@@ -741,8 +741,10 @@ def _check_build_ban(head: str, args: list[str], session_env: dict[str, str], en
         sub, _, rest = _subcommand(args, _UV_VALUE_OPTS, "uv")
         if sub not in _UV_BAN_SUBCOMMANDS:
             return
-        if sub == "tool" and next((a for a in rest if a in _UV_TOOL_SUBCOMMANDS), "") not in _UV_BAN_TOOL_SUBCOMMANDS:
-            return
+        if sub == "tool":
+            words, _ = split_options(rest, _UV_VALUE_OPTS)
+            if next((w for w in words if w in _UV_TOOL_SUBCOMMANDS), "") not in _UV_BAN_TOOL_SUBCOMMANDS:
+                return
     if _uv_forbids_builds(env) and not _unexpanded(env["UV_NO_BUILD"]):
         return
     if _BUILD_BAN_REASON not in result.asks:

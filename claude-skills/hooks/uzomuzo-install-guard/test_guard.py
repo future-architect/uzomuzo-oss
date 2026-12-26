@@ -1023,6 +1023,7 @@ class BuildBanTest(unittest.TestCase):
             "UV_NO_BUILD=false uv --color never sync",
             "UV_NO_BUILD=false uv tool --quiet run ruff",
             "UV_NO_BUILD=0 uv tool --color never install ruff",
+            "UV_NO_BUILD=0 uv tool --directory list install ruff",
             "UV_NO_BUILD=false uv tool upgrade ruff",
             "unset -v UV_NO_BUILD; uv sync",
             "{ unset UV_NO_BUILD; }; uv sync",
@@ -1065,6 +1066,7 @@ class BuildBanTest(unittest.TestCase):
             "unset -f UV_NO_BUILD; uv sync",
             'env -i PATH="$PATH" uv tool dir',
             "UV_NO_BUILD=false uv tool list",
+            "UV_NO_BUILD=0 uv tool --directory install list",
         ]
         for command in cases:
             with self.subTest(command=command):
