@@ -75,6 +75,31 @@ class ExtractTest(unittest.TestCase):
         _, e = pkgs("uv add --editable ./six")
         self.assertEqual(e.notes, ["not checked: `./six` is not a registry package name"])
 
+    def test_uv_option_values_are_not_packages(self):
+        shared = ["--allow-insecure-host", "--color", "--config-setting", "--config-settings-package", "--constraints",
+                  "--exclude-newer", "--exclude-newer-package", "--fork-strategy", "--link-mode",
+                  "--no-build-isolation-package", "--no-editable-package", "--no-sources-package", "--prerelease",
+                  "--prerelease-package", "--preview-feature", "--preview-features", "--python-fetch",
+                  "--python-preference", "--refresh-package", "--reinstall-package", "--requirements", "--resolution",
+                  "--tls-ca-store", "--upgrade-group", "--upgrade-package", "--variants-target", "-P"]
+        only = {
+            "uv add": ["--bounds", "--marker", "-m", "--no-build-package", "--no-install-package",
+                       "--only-install-package"],
+            "uv pip install": ["--build-constraint", "--build-constraints", "-b", "--exclude", "--excludes",
+                               "--output-format", "--override", "--overrides", "--python-platform", "--torch-backend"],
+        }
+        for command, options in only.items():
+            for option in shared + options:
+                with self.subTest(command=command, option=option):
+                    self.assertEqual(pkgs(f"{command} {option} value six")[0], [("pypi", "six", "none", "")])
+
+    def test_uv_flags_leave_the_next_word_a_package(self):
+        for command in ("uv add --dev six", "uv add --refresh six", "uv add -U six", "uv add --no-build six",
+                        "uv add --raw-sources six", "uv add --require-build-hashes six", "uv pip install --reinstall six",
+                        "uv pip install --system six", "uv pip install --no-deps six", "uv pip install --check six"):
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[0], [("pypi", "six", "none", "")])
+
     def test_not_read_forms_leave_notes(self):
         cases = [
             ("npm install", "installs from the manifest"),
@@ -82,6 +107,7 @@ class ExtractTest(unittest.TestCase):
             ("npm i ./local-dir", "not a registry package name"),
             ("pip install -r requirements.txt", "requirements file"),
             ("pip install -e .", "editable install"),
+            ("uv add --requirements requirements.txt", "requirements file"),
             ("sudo npm i -g typescript", "under `sudo`"),
             ("echo $(npm i x)", "shell substitution"),
             ("pip install git+https://example.com/x.git", "not a registry package name"),

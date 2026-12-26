@@ -110,9 +110,18 @@ _PIP_FLAG_OPTS = {
     "--require-virtualenv", "-v", "--verbose", "-V", "--version", "-q", "--quiet", "--no-input",
     "--no-cache-dir", "--disable-pip-version-check", "--no-color", "--no-python-version-warning",
 }
+# The options of `uv add` and `uv pip install` in uv 0.12.16 and 0.14.0, including spellings that --help leaves out.
 _UV_VALUE_OPTS = _PIP_VALUE_OPTS | {
     "--index", "--default-index", "--directory", "--project", "--package", "--optional", "--extra",
     "--script", "--branch", "--tag", "--rev", "-p", "--config-file", "--index-strategy", "--no-binary-package",
+    "--allow-insecure-host", "--bounds", "--build-constraint", "--build-constraints", "-b", "--color",
+    "--config-setting", "--config-settings-package", "--constraints", "--exclude", "--excludes", "--exclude-newer",
+    "--exclude-newer-package", "--fork-strategy", "--link-mode", "--marker", "-m", "--no-build-isolation-package",
+    "--no-build-package", "--no-editable-package", "--no-install-package", "--no-sources-package",
+    "--only-install-package", "--output-format", "--override", "--overrides", "--prerelease", "--prerelease-package",
+    "--preview-feature", "--preview-features", "--python-fetch", "--python-platform", "--python-preference",
+    "--refresh-package", "--reinstall-package", "--requirements", "--resolution", "--tls-ca-store", "--torch-backend",
+    "--upgrade-group", "--upgrade-package", "-P", "--variants-target",
 }
 # `uv add` has options with the same names that take no value.
 _UV_ADD_VALUE_OPTS = _UV_VALUE_OPTS - {"--no-binary", "--editable"}
@@ -1355,7 +1364,7 @@ def _pip_install(args: list[str], shell: Shell, result: Extraction, uv: bool, pr
         positional, options = split_options(args, _UV_VALUE_OPTS if uv_pip else _UV_ADD_VALUE_OPTS)
     else:
         positional, options = split_options(args, _PIP_VALUE_OPTS, abbreviations=True, flags=_PIP_FLAG_OPTS)
-    for opt in ("-r", "--requirement"):
+    for opt in ("-r", "--requirement", "--requirements"):
         for path in options.get(opt, []):
             result.notes.append(f"not checked: requirements file `{_redact(path, 200)}` is not read")
     for opt in ("-e", "--editable"):
