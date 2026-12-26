@@ -6,6 +6,7 @@ import io
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1019,6 +1020,14 @@ class BuildBanTest(unittest.TestCase):
             "env - uv sync",
             "timeout 60 env UV_NO_BUILD=false uv sync",
             "UV_NO_BUILD=$FLAG uv sync",
+            "UV_NO_BUILD=false uv --color never sync",
+            "UV_NO_BUILD=false uv tool --quiet run ruff",
+            "UV_NO_BUILD=false uv tool upgrade ruff",
+            "unset -v UV_NO_BUILD; uv sync",
+            "{ unset UV_NO_BUILD; }; uv sync",
+            "{ unset UV_NO_BUILD; uv sync; } | cat",
+            "unset UV_NO_BUILD; { true; } | cat; uv sync",
+            "unset UV_NO_BUILD; UV_NO_BUILD=$UV_NO_BUILD uv pip list; uv sync",
         ]
         for command in cases:
             with self.subTest(command=command):
@@ -1046,6 +1055,15 @@ class BuildBanTest(unittest.TestCase):
             "UV_NO_BUILD=false",
             "env UV_NO_BUILD=false",
             "echo 'UV_NO_BUILD=false uv sync'",
+            'UV_NO_BUILD="$UV_NO_BUILD" uv sync',
+            "export UV_NO_BUILD=${UV_NO_BUILD}; uv sync",
+            'env -i PATH="$PATH" UV_NO_BUILD="$UV_NO_BUILD" uv sync',
+            "{ unset UV_NO_BUILD; } | cat; uv sync",
+            "{ export UV_NO_BUILD=0; } & uv sync",
+            "{ { unset UV_NO_BUILD; }; } | cat; uv sync",
+            "unset -f UV_NO_BUILD; uv sync",
+            'env -i PATH="$PATH" uv tool dir',
+            "UV_NO_BUILD=false uv tool list",
         ]
         for command in cases:
             with self.subTest(command=command):
@@ -1057,6 +1075,30 @@ class BuildBanTest(unittest.TestCase):
                             "UV_NO_BUILD=1 uv sync; UV_NO_BUILD=0 uv sync"):
                 with self.subTest(env=env, command=command):
                     self.assertEqual(self.lifts(command, env), [])
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_reading_matches_bash(self):
+        """Run each form in bash with a stand-in `uv` that prints whether the ban reached it."""
+        changes = ["unset UV_NO_BUILD", "export UV_NO_BUILD=0", "UV_NO_BUILD=false", "unset -f UV_NO_BUILD",
+                   "export UV_NO_BUILD=$UV_NO_BUILD", "true", "UV_NO_BUILD=0 true"]
+        forms = ["X; uv sync", "X && uv sync", "( X ); uv sync", "( X; uv sync )", "{ X; }; uv sync",
+                 "{ X; } | cat; uv sync", "{ X; uv sync; } | cat", "{ { X; }; } && uv sync", "X | cat; uv sync",
+                 "X; { true; } | cat; uv sync", "{ X; } | cat; X; uv sync", "{ { X; } | cat; uv sync; }",
+                 "X\nuv sync", "UV_NO_BUILD=0 uv sync; X; uv sync", "X; UV_NO_BUILD=1 uv sync",
+                 "X; env UV_NO_BUILD=1 uv sync", "X; env uv sync"]
+        with tempfile.TemporaryDirectory() as d:
+            fake = os.path.join(d, "uv")
+            with open(fake, "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\n[ "${UV_NO_BUILD-gone}" = 1 ] && echo KEPT || echo LIFTED\n')
+            os.chmod(fake, 0o755)
+            env = {"PATH": f"{d}:{os.environ.get('PATH', '/usr/bin:/bin')}", "HOME": d, **self.BAN}
+            for form in forms:
+                for change in changes:
+                    command = form.replace("X", change)
+                    with self.subTest(command=command):
+                        proc = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, timeout=30)
+                        self.assertRegex(proc.stdout, "KEPT|LIFTED")
+                        self.assertEqual(bool(self.lifts(command, env)), "LIFTED" in proc.stdout)
 
     def test_a_repeated_lift_is_reported_once(self):
         self.assertEqual(len(self.lifts("UV_NO_BUILD=false uv lock && UV_NO_BUILD=false uv sync")), 1)

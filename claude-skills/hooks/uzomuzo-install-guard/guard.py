@@ -82,7 +82,7 @@ _KNOWN_SUBCOMMANDS = {
     "pnpm": {"add", "install", "i", "dlx", "config", "set"},
     "yarn": {"add", "global", "dlx", "config"},
     "pip": {"install", "config"},
-    "uv": {"pip", "add"},
+    "uv": {"pip", "add", "remove", "sync", "lock", "run", "export", "tree", "tool", "build", "python"},
 }
 # Subcommands that change the package manager's configuration.
 _CONFIG_SUBCOMMANDS = {"npm": {"config", "c", "set"}, "pnpm": {"config", "set"}, "yarn": {"config"}, "pip": {"config"}}
@@ -407,6 +407,7 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
     # for any later command.
     pending = False
     stack: list[tuple[Shell, bool]] = []  # shells outside the open parentheses
+    groups: list[Shell] = []  # the shell as it was before each open `{`
     for k, (sep, seg) in enumerate(segments):
         if sep == "(":
             lead = seg[0]
@@ -431,9 +432,15 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
             _forget_context(shell)
             pending = False
         seg = list(seg)
+        for _ in itertools.takewhile(lambda w: w == "{", seg):  # `{ { a; }; }` opens two groups in one command
+            groups.append(_fork(shell))
         seg, group_end = _strip_compound(seg, sep, shell)
         if not seg:
+            before_group = groups.pop() if group_end and groups else None
             if group_end and (_next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&"):
+                if before_group is not None:
+                    shell.env, shell.exported, shell.local_vars = (
+                        before_group.env, before_group.exported, before_group.local_vars)
                 _forget_context(shell)  # `{ ...; } | cat` and `{ ...; } &` run the group in a subshell
             continue
         # Commands in a pipeline or ending in `&` run in a subshell: their cd and export never reach the commands after.
@@ -602,6 +609,7 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
     assigned: list[tuple[str, str]] = []
     while seg and _ENV_ASSIGN.match(seg[0]):
         key, value = _split_assign(seg[0], {**shell.local_vars, **seg_env})
+        value = _keep_build_ban(key, value, seg_env)
         seg_env[key] = value
         assigned.append((key, value))
         seg = seg[1:]
@@ -657,9 +665,11 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
                     continue
             shell.exported.add(key)
             shell.local_vars.pop(key, None)
-            shell.env[key] = value
+            shell.env[key] = _keep_build_ban(key, value, shell.env)
         return
     if head == "unset":
+        if any(a.startswith("-") and "f" in a for a in seg[1:]):
+            return  # removes functions, not variables
         for name in seg[1:]:
             shell.env.pop(name, None)
             shell.local_vars.pop(name, None)
@@ -684,7 +694,7 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
             result.notes.append(f"not checked: install under `{head}` is not read")
         return
     if head == "env":
-        inner_env, inner = _env_command(seg[1:], seg_env)
+        inner_env, inner = _env_command(seg[1:], seg_env, shell.env)
         if inner:
             _check_build_ban(os.path.basename(inner[0]), inner[1:], shell.session_env, inner_env, result)
     if head in ("sudo", "doas", "env", "xargs", "exec", "command", "builtin", "bash", "sh", "zsh", "dash", "ksh"):
@@ -699,6 +709,14 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
 # uv subcommands that honor UV_NO_BUILD, measured with uv 0.12.16. `uv pip` ignores the
 # variable, and `uv build` builds the project itself whether or not it is set.
 _UV_BAN_SUBCOMMANDS = {"add", "remove", "sync", "lock", "run", "export", "tree", "tool"}
+_UV_BAN_TOOL_SUBCOMMANDS = {"install", "run", "upgrade"}  # the others only list or remove tools
+
+
+def _keep_build_ban(key: str, value: str, env: dict[str, str]) -> str:
+    """Resolve `UV_NO_BUILD=$UV_NO_BUILD`, which passes the current value on."""
+    if key == "UV_NO_BUILD" and value in ("$UV_NO_BUILD", "${UV_NO_BUILD}"):
+        return env.get(key, "")
+    return value
 
 
 def _uv_forbids_builds(env: dict[str, str]) -> bool:
@@ -712,8 +730,12 @@ def _check_build_ban(head: str, args: list[str], session_env: dict[str, str], en
     """Ask when a uv command turns off the source-build ban that the session set."""
     if head not in ("uv", "uvx") or not _uv_forbids_builds(session_env):
         return
-    if head == "uv" and _subcommand(args, _UV_VALUE_OPTS, "uv")[0] not in _UV_BAN_SUBCOMMANDS:
-        return
+    if head == "uv":
+        sub, _, rest = _subcommand(args, _UV_VALUE_OPTS, "uv")
+        if sub not in _UV_BAN_SUBCOMMANDS:
+            return
+        if sub == "tool" and _subcommand(rest, _UV_VALUE_OPTS, "uv")[0] not in _UV_BAN_TOOL_SUBCOMMANDS:
+            return
     if _uv_forbids_builds(env) and not _unexpanded(env["UV_NO_BUILD"]):
         return
     if _BUILD_BAN_REASON not in result.asks:
@@ -721,13 +743,16 @@ def _check_build_ban(head: str, args: list[str], session_env: dict[str, str], en
 
 
 _BUILD_BAN_REASON = (
-    "this command turns off UV_NO_BUILD, which this session sets so that uv does not build packages from source. "
+    "this command turns off UV_NO_BUILD (or sets it to a value the hook cannot read), which this session sets so that uv does not build packages from source. "
     "A source build runs the package's own code on this machine. If this is refused, keep the setting: choose a "
     "release or package that has a wheel, or tell the person what was blocked")
 
 
-def _env_command(args: list[str], env: dict[str, str]) -> tuple[dict[str, str], list[str]]:
-    """The environment and command that `env ...` runs; an empty command when the options cannot be read."""
+def _env_command(args: list[str], env: dict[str, str], shell_env: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The environment and command that `env ...` runs; an empty command when the options cannot be read.
+
+    The shell expands `$UV_NO_BUILD` in the arguments, so it is read from `shell_env`.
+    """
     env = dict(env)
     i = 0
     while i < len(args) and args[i].startswith("-"):
@@ -748,7 +773,7 @@ def _env_command(args: list[str], env: dict[str, str]) -> tuple[dict[str, str], 
             return env, []
     while i < len(args) and _ENV_ASSIGN.match(args[i]):
         key, _, value = args[i].partition("=")
-        env[key] = value
+        env[key] = _keep_build_ban(key, value, shell_env)
         i += 1
     return env, args[i:]
 

@@ -90,14 +90,16 @@ names a package:
 
 If the session does not set `UV_NO_BUILD`, this check never asks. It covers the
 uv commands that honor the variable (`add`, `remove`, `sync`, `lock`, `run`,
-`export`, `tree`, `tool`, `uvx`) and reads the value as uv 0.12.16 does: only
+`export`, `tree`, `tool install`, `tool run`, `tool upgrade`, `uvx`) and reads the value as uv 0.12.16 does: only
 `0`, `false`, `no`, `off`, `n` and `f`, in any case, turn it off.
 
 It makes a lifted ban visible; it does not enforce the ban. These still build
 from source without a question:
 
 - `uv pip install`, which does not read `UV_NO_BUILD`, and `pip install`
-- the command inside a script, `sh -c` or `eval`, or one that uses `$(...)`
+- uv started by something the hook does not read into: a script, `sh -c`,
+  `eval`, `sudo`, `xargs`, `command`, `python -m uv`, or a command that uses
+  `$(...)`
 - a session that starts without the variable, or an agent that edits the hook
 
 To enforce it, put the limit where the agent cannot change it, for example a
