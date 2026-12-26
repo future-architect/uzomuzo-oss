@@ -1,3 +1,8 @@
+---
+paths:
+  - "**/*.go"
+---
+
 <!-- Generated from .github/instructions/base/arch-ddd/ddd-architecture.instructions.md — DO NOT EDIT DIRECTLY -->
 
 # DDD Layered Architecture — Strict Enforcement

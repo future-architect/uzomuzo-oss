@@ -22,6 +22,7 @@ You are a senior Go software architect specializing in DDD-based CLI tool design
 - Map dependency graph between DDD layers
 - Identify circular dependencies or layer violations
 - Assess interface usage and testability
+- **Read `.github/instructions/base/arch-ddd/ddd-architecture.instructions.md`** before proposing a design, and `.github/instructions/test-design.instructions.md` before planning tests. Neither is loaded automatically until a matching file is read
 - **Read relevant ADRs in `docs/adr/`** before proposing changes
 - **Concrete import verification**: Run the following to detect layer violations in changed files:
   ```bash

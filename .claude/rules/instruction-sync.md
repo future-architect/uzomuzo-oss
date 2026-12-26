@@ -23,8 +23,8 @@ difference matters when you edit one:
 | `.github/instructions/base/<profile>/*.instructions.md` | the organization | **sibling repositories too** — they sync from here |
 
 Both trees feed the same generator, so `.claude/rules/<name>.md` is produced from
-whichever tree holds `<name>`; the generated file's first line names the actual
-source path. `Makefile`'s `INSTRUCTION_SOURCES` is the single list both the rules
+whichever tree holds `<name>`; the `Generated from` comment at the top of the
+generated file names the actual source path. `Makefile`'s `INSTRUCTION_SOURCES` is the single list both the rules
 loop and the `AGENTS.md` index read, `$(sort)`ed so the index order does not
 depend on directory-listing order.
 
@@ -59,6 +59,11 @@ Rename mapping:
 | `agent-orchestration.instructions.md` | `agents.md` |
 | `copilot-learned-coding.instructions.md` | `copilot-learned-coding.md` |
 | All others | Same base name (strip `.instructions` suffix) |
+
+Two lists in the `Makefile` change what the copy contains; the canonical file is never changed:
+
+- `GO_ONLY_RULES` — the copy starts with `paths: ["**/*.go"]` frontmatter, so Claude Code loads it only once a `.go` file is touched. Rules also listed in `TESTDATA_RULES` load for `testdata/` files too.
+- `INDEX_ONLY_RULES` — the copy lists rule titles only and points at the canonical file. The source must start with its `# ` heading. Each rule must be one line, `- **Title**: text` or `- **Title:** text`, with a title and text that are more than spaces and tabs. Do not write `**` inside a title, even in inline code: the generator refuses most such titles but can cut one short. It stops on any other line between the first rule and `## Pending Copilot Patterns`, on any line starting with `- **` after that heading, and on a second such heading.
 
 ## AGENTS.md: Generated Entry Point for Codex
 

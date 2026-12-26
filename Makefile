@@ -64,6 +64,40 @@ AGENTS_MD_MAX_BYTES := 16384
 INSTRUCTION_SOURCES := $(sort $(wildcard .github/instructions/*.instructions.md) \
                               $(wildcard .github/instructions/base/*/*.instructions.md))
 
+# GO_ONLY_RULES: rules that matter only when Go code is touched. Their generated
+# copies carry `paths:` frontmatter, so Claude Code loads them on the first .go
+# file it touches instead of in every session. The canonical files stay unchanged.
+GO_ONLY_RULES := ddd-architecture error-handling test-design testing-performance
+
+# TESTDATA_RULES: the subset of GO_ONLY_RULES that also governs fixture files.
+TESTDATA_RULES := test-design testing-performance
+
+# INDEX_ONLY_RULES: rules whose generated copy lists only the rule titles and
+# points at the canonical file for the full text.
+INDEX_ONLY_RULES := copilot-learned-coding
+
+# RULE_TITLES_AWK: print the title of every adopted rule, up to the pending
+# section. Any other line stops the generator, because a rule or heading in an
+# unexpected form would otherwise drop out of the index unnoticed. Line 1 is the
+# heading, which the recipe checks. Prose is allowed only before the first rule.
+define RULE_TITLES_AWK
+{ sub(/\r$$/, "") } \
+NR == 1 { next } \
+$$0 == "## Pending Copilot Patterns" { \
+	if (pending++) { print "ERROR: second pending heading at line " NR > "/dev/stderr"; exit 1 } \
+} \
+pending && /^- \*\*/ { print "ERROR: rule after the pending heading: " $$0 > "/dev/stderr"; exit 1 } \
+pending || /^[ \t]*$$/ { next } \
+/^- \*\*/ { \
+	rest = substr($$0, 5); end = index(rest, "**"); \
+	title = substr(rest, 1, end - 1); text = substr(rest, end + 2); \
+	colon = sub(/:$$/, "", title) || sub(/^:/, "", text); \
+	if (colon && title ~ /[^ \t]/ && text ~ /[^ \t]/) { print "- " title; seen = 1; next } \
+} \
+!seen && /^[A-Za-z]/ { next } \
+{ print "ERROR: rule not written as \"- **Title**: text\": " $$0 > "/dev/stderr"; exit 1 }
+endef
+
 # sync-instructions: .github/ → .claude/rules/ and AGENTS.md generated copies
 sync-instructions:
 	@set -e; \
@@ -73,9 +107,27 @@ sync-instructions:
 		base=$$(basename "$$src" .instructions.md); \
 		dest=".claude/rules/$$base.md"; \
 		if [ "$$base" = "agent-orchestration" ]; then dest=".claude/rules/agents.md"; fi; \
-		echo "<!-- Generated from $$src — DO NOT EDIT DIRECTLY -->" > "$$dest"; \
+		titles=""; \
+		case " $(INDEX_ONLY_RULES) " in *" $$base "*) \
+			heading=$$(head -n 1 "$$src" | tr -d '\r'); \
+			case "$$heading" in "# "*[![:space:]]*) ;; *) echo "ERROR: $$src does not start with a '# ' heading" >&2; exit 1 ;; esac; \
+			titles=$$(awk '$(RULE_TITLES_AWK)' "$$src"); \
+			[ -n "$$titles" ] || { echo "ERROR: $$src has no rule titles to index" >&2; exit 1; } ;; \
+		esac; \
+		: > "$$dest"; \
+		case " $(GO_ONLY_RULES) " in *" $$base "*) \
+			printf '%s\n' '---' 'paths:' '  - "**/*.go"' >> "$$dest"; \
+			case " $(TESTDATA_RULES) " in *" $$base "*) echo '  - "**/testdata/**"' >> "$$dest" ;; esac; \
+			printf '%s\n' '---' '' >> "$$dest" ;; \
+		esac; \
+		echo "<!-- Generated from $$src — DO NOT EDIT DIRECTLY -->" >> "$$dest"; \
 		echo "" >> "$$dest"; \
-		cat "$$src" >> "$$dest"; \
+		case " $(INDEX_ONLY_RULES) " in \
+		*" $$base "*) \
+			printf '%s\n\n%s\n\n' "$$heading" "Index only. Read \`$$src\` in full before reviewing code, and read the matching rule there before working on a topic listed below." >> "$$dest"; \
+			printf '%s\n' "$$titles" >> "$$dest" ;; \
+		*) cat "$$src" >> "$$dest" ;; \
+		esac; \
 		echo "  $$src → $$dest"; \
 	done
 	@set -e; \
@@ -91,7 +143,7 @@ sync-instructions:
 			printf '%s\n' "| File | Topic |" "|------|-------|"; \
 			for src in $(INSTRUCTION_SOURCES); do \
 				[ -e "$$src" ] || continue; \
-				title=$$(grep -m1 '^# ' "$$src" | sed 's/^# //; s/|/\\|/g'); \
+				title=$$(grep -m1 '^# ' "$$src" | tr -d '\r' | sed 's/^# //; s/|/\\|/g'); \
 				[ -n "$$title" ] || { echo "ERROR: $$src has no '# ' heading — cannot build the instruction index" >&2; exit 1; }; \
 				printf '| `%s` | %s |\n' "$$src" "$$title"; \
 			done; \
