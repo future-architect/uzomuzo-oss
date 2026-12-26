@@ -760,16 +760,26 @@ def _exempts_a_package(segments: list[tuple[str, list[str]]]) -> bool:
             continue
         _, words, in_shell = _read_command(seg)
         head = os.path.basename(words[0]) if words else ""
-        for_command = any(_names_exempt_package(w) for w in seg[:len(seg) - len(words)])
+        run = _skip_keywords(seg)
+        for_command = any(_names_exempt_package(w) for w in run[:len(run) - len(words)])
         if not words:
             named |= in_shell and for_command
         elif in_shell and head in ("export", "declare", "typeset", "readonly", "local"):
             named |= for_command or any(_names_exempt_package(w) for w in words[1:])
         elif _honors_build_ban(head, words[1:]):
-            if for_command or any(w.split("=", 1)[0] == "--no-binary-package" for w in words[1:]):
+            if for_command or _has_exempting_option(words[1:]):
                 return True
             uses_ban = True
     return named and uses_ban
+
+
+def _has_exempting_option(args: list[str]) -> bool:
+    """True when `--no-binary-package` has a value; uv refuses a blank one."""
+    for i, arg in enumerate(args):
+        name, joined, value = arg.partition("=")
+        if name == "--no-binary-package" and (value if joined else "".join(args[i + 1:i + 2])).strip():
+            return True
+    return False
 
 
 def _names_exempt_package(word: str) -> bool:
@@ -779,12 +789,8 @@ def _names_exempt_package(word: str) -> bool:
         "$UV_NO_BINARY_PACKAGE", "${UV_NO_BINARY_PACKAGE}")
 
 
-def _read_command(seg: list[str]) -> tuple[bool | None, list[str], bool]:
-    """Read past keywords, assignments and wrappers to the command that runs.
-
-    Returns what is set for this command alone (True: the ban, False: no ban, None: whatever the shell has),
-    the command's words, and whether it runs in the shell itself, where it can change the shell's variables.
-    """
+def _skip_keywords(seg: list[str]) -> list[str]:
+    """The words after shell keywords; none for the header of a loop or `case`, which runs no command."""
     words = list(seg)
     while words:
         if words[0] in ("for", "select", "case"):
@@ -797,6 +803,16 @@ def _read_command(seg: list[str]) -> tuple[bool | None, list[str], bool]:
             words = words[1:]
         else:
             break
+    return words
+
+
+def _read_command(seg: list[str]) -> tuple[bool | None, list[str], bool]:
+    """Read past keywords, assignments and wrappers to the command that runs.
+
+    Returns what is set for this command alone (True: the ban, False: no ban, None: whatever the shell has),
+    the command's words, and whether it runs in the shell itself, where it can change the shell's variables.
+    """
+    words = _skip_keywords(seg)
     keeps: bool | None = None
     while words and _ENV_ASSIGN.match(words[0]):
         keeps = _assigned(words[0], keeps)
@@ -878,6 +894,9 @@ def _honors_build_ban(head: str, args: list[str]) -> bool:
         return head == "uvx"
     words, _ = split_options(args, _UV_VALUE_OPTS)
     sub = next((w for w in words if w in _UV_SUBCOMMANDS), "")
+    own = args[:args.index("--")] if "--" in args else args
+    if sub not in ("run", "tool") and ("--help" in own or "-h" in own):
+        return False  # uv only prints its usage; after `run` the option can belong to the program
     if sub == "tool":
         return next((w for w in words if w in _UV_TOOL_SUBCOMMANDS), "") in _UV_BAN_TOOL_SUBCOMMANDS
     return sub in _UV_BAN_SUBCOMMANDS

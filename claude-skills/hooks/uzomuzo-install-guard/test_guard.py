@@ -1075,6 +1075,7 @@ class BuildBanTest(unittest.TestCase):
             "UV_NO_BUILD=false npm install",
             "UV_NO_BUILD=false echo uv sync",
             "UV_NO_BUILD=false uv --version",
+            "UV_NO_BUILD=false uv sync --help",
             "UV_NO_BUILD=false uv python list",
             "UV_NO_BUILD=false uv build",  # uv 0.12.16 builds the project itself with the ban set
             "UV_NO_BUILD=false uv pip install six==1.16.0",  # `uv pip` does not read UV_NO_BUILD
@@ -1113,7 +1114,12 @@ class BuildBanTest(unittest.TestCase):
         for command in (
             "uv sync --no-binary-package demo",
             "uv sync --no-binary-package=demo",
-            "uv --no-binary-package demo sync",
+            "uv --quiet sync --no-binary-package demo",
+            "uv run --no-binary-package demo tool.py --help",
+            "uv add --no-binary-package demo -- --help",
+            "for i in 1; do UV_NO_BINARY_PACKAGE=demo uv sync; done",
+            "for i in 1; do export UV_NO_BINARY_PACKAGE=demo; done; uv sync",
+            "uv sync --no-binary-package $NAME",
             "uv add --no-binary-package demo six",
             "uv run --no-binary-package demo python x.py",
             "uvx --no-binary-package demo ruff",
@@ -1148,6 +1154,13 @@ class BuildBanTest(unittest.TestCase):
             "uv sync --no-binary",  # stays blocked: uv has neither a wheel nor a build to use
             "uv sync --no-build-package demo",
             "uv sync --no-build-isolation-package demo",
+            "uv sync --no-binary-package=",
+            "uv sync --no-binary-package ''",
+            "uv sync --no-binary-package",
+            "uv sync --no-binary-package demo --help",
+            "uv sync --no-binary-package demo -h",
+            "for arg in 'UV_NO_BINARY_PACKAGE=demo'; do echo \"$arg\"; done; uv sync",
+            "case UV_NO_BINARY_PACKAGE=demo in x) true;; esac; uv sync",
             "UV_NO_BINARY_PACKAGE= uv sync",
             "UV_NO_BINARY_PACKAGE=' ' uv sync",
             'UV_NO_BINARY_PACKAGE="$UV_NO_BINARY_PACKAGE" uv sync',
