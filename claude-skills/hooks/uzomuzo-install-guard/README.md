@@ -39,8 +39,10 @@ Hooks are read when Claude Code starts, so restart the session after editing.
 A scan of one package usually takes 2–5 seconds; a command without a version
 usually scans twice (see below), and an occasional scan takes 20–30 seconds.
 After 50 seconds in total the hook stops waiting and tells Claude what was not
-checked. If the first scan did not finish, it makes no decision (Claude Code's
-normal permission rules apply). If only the second scan (the current release)
+checked. If the first scan did not finish, it makes no decision about the
+packages (Claude Code's normal permission rules apply); the question about the
+[source-build ban](#source-build-ban) does not need a scan and is still asked.
+If only the second scan (the current release)
 did not finish, the first scan's result still decides: an `ask` from the
 `package_age` the first scan reported still stands.
 
@@ -99,11 +101,15 @@ uv commands that honor the variable (`add`, `audit`, `check`, `export`, `lock`,
 The hook reads the command line without running it, and does not work out how
 far a change reaches. So it also asks for some commands that keep the ban:
 
-- A change in a subshell, a pipe or a function that is not called, or after the
-  uv command: `(unset UV_NO_BUILD); uv sync`,
-  `{ unset UV_NO_BUILD; } | cat; uv sync`
+- A change in a subshell or a pipe, or after the uv command:
+  `(unset UV_NO_BUILD); uv sync`, `{ unset UV_NO_BUILD; } | cat; uv sync`
+- A change in a function that is not called, or a `declare`, `typeset` or
+  `local` that ends with the function: `f() { local UV_NO_BUILD=0; }; f; uv sync`
 - A side of `&&` or `||` that does not run: `true || UV_NO_BUILD=0 uv sync`
 - A value the hook cannot read: `UV_NO_BUILD=$FLAG uv sync`
+- Rare forms that change nothing: `unset -n UV_NO_BUILD`,
+  `UV_NO_BUILD=0 command` or `builtin` without a command to run, and a `case`
+  pattern spelled like a uv command or an assignment
 
 A change made for another command only does not ask: `UV_NO_BUILD=0 make; uv sync`.
 
@@ -112,8 +118,11 @@ from source without a question:
 
 - `uv pip install`, which does not read `UV_NO_BUILD`, and `pip install`
 - uv started by something the hook does not read into: a script, `sh -c`,
-  `eval`, `source`, `sudo`, `xargs`, `python -m uv`, `env -S`, or a command
-  that uses `$(...)`
+  `eval`, `source`, `sudo`, `xargs`, `stdbuf`, `setsid`, `python -m uv`, `env`
+  with options other than `-i`, `-u` and `-C` (such as `-S` or `-vu`), or a
+  command that uses `$(...)`
+- a change written for a function that runs uv:
+  `f() { uv sync; }; UV_NO_BUILD=0 f`
 - the variable changed in a way the hook does not look for, because agents
   rarely write it: `read`, `printf -v`, `let`, a `for` loop variable, a name
   held in another variable (`unset "$name"`), or an assignment that bash

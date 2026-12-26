@@ -724,16 +724,14 @@ def _lifts_build_ban(segments: list[tuple[str, list[str]]]) -> bool:
     command only. Any other change (`unset`, `export`, a bare assignment) counts for every uv command in the
     line: where it reaches depends on subshells, pipes, functions and order, which the hook does not work out.
     """
-    functions = {seg[-1] for (_, seg), (sep, _) in zip(segments, segments[1:]) if seg and sep == "("}
-    functions |= {seg[i + 1] for _, seg in segments for i, w in enumerate(seg[:-1]) if w == "function"}
     lifted = uses_ban = False
     for sep, seg in segments:
         if sep in ("(", ")"):
             continue
         keeps, words, in_shell = _read_command(seg)
         head = os.path.basename(words[0]) if words else ""
-        if not words or head in functions:
-            lifted |= in_shell and keeps is False  # `UV_NO_BUILD=0` alone, or for a function that may run uv
+        if not words:
+            lifted |= in_shell and keeps is False  # `UV_NO_BUILD=0` alone
         elif in_shell and head in ("unset", "export", "declare", "typeset", "readonly", "local"):
             lifted |= _changes_ban(head, words[1:], keeps)
         elif _honors_build_ban(head, words[1:]):

@@ -1092,6 +1092,8 @@ class BuildBanTest(unittest.TestCase):
             "echo 'unset UV_NO_BUILD'; uv sync",
             "grep -rn 'UV_NO_BUILD=0' . ; uv sync",
             "UV_NO_BUILD=0 make; uv sync",
+            "UV_NO_BUILD=0 true && (uv sync)",
+            "f() { :; }; UV_NO_BUILD=0 f; uv sync",
             "env -u UV_NO_BUILD make && uv sync",
             "unset UV_NO_BUILD; make",
             "unset UV_NO_BUILD; uv pip list",
@@ -1133,7 +1135,7 @@ class BuildBanTest(unittest.TestCase):
                  "(X; case a in a) uv sync;; esac)", "(X; case a in a) true;; esac; uv sync)",
                  "(X; case $x in *) uv add six;; esac)", "{ X; case a in done) true;; esac; uv sync; }",
                  "f() { X; }; f; uv sync", "f() { X; uv sync; }; f", "function f { X; uv sync; }; f",
-                 "f() { uv sync; }; X; f", "f() { uv sync; }; UV_NO_BUILD=0 f", "X; env uv sync", "X; time uv sync",
+                 "f() { uv sync; }; X; f", "X; env uv sync", "X; time uv sync",
                  "X; command uv sync", "X; timeout 5 env A=1 uv sync", "X; exec uv sync",
                  "X; UV_NO_BUILD=$UV_NO_BUILD uv sync", "X; env UV_NO_BUILD=$UV_NO_BUILD uv sync"]
         with tempfile.TemporaryDirectory() as d:
