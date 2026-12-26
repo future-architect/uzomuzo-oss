@@ -238,12 +238,14 @@ directory unknown, because the shell may pick another directory. `set -a`,
 `declare -x`, and `read`, `mapfile`, `readarray`, `getopts`, `let` or
 `printf -v` make the registry unknown.
 
-These forms make the directory and registry unknown for everything after them,
+These forms make the directory and registry unknown for the commands after them
+in the same shell (after a `( ... )`, the shell around it is as it was before),
 so names are not sent (installs inside them are still read): `if`, `for`,
 `while`, `until`, `case`, function definitions (`f() { ...; }`, `function f`),
 `eval`, `source` and `.`, `pushd` and `popd`, `export -n`, and `declare`,
 `typeset`, `readonly` or `local` with a value. `unset` removes the variable;
-`unset -f` and `unset -n` leave it as it is.
+`unset -f` removes a function and `unset -n` a name reference, so the variable
+itself, or the one the reference points to, stays.
 
 Not read (the hook adds a note instead): requirements files (`-r`), editable
 installs (`-e`), paths, tarballs, URLs and git specs (for example a package
