@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	domaindiet "github.com/future-architect/uzomuzo-oss/internal/domain/diet"
 )
 
 func TestAnalyzer_JSTSSourceExtensions(t *testing.T) {
@@ -3174,6 +3176,139 @@ func TestAnalyzer_JSTemplateLiteralRequire(t *testing.T) {
 				}
 				if got.HasBlankImport != want.blank {
 					t.Errorf("%s HasBlankImport = %v, want %v", purl, got.HasBlankImport, want.blank)
+				}
+			}
+		})
+	}
+}
+
+// TestAnalyzer_JSRequireResolve verifies that require.resolve() counts as a use
+// of the package, and that calls on the path it returns do not.
+func TestAnalyzer_JSRequireResolve(t *testing.T) {
+	tests := []struct {
+		name        string
+		filename    string
+		code        string
+		wantMissing bool
+		wantCalls   int
+		wantSymbols []string
+	}{
+		{name: "bare", filename: "a.js", code: "require.resolve('some-pkg');"},
+		{name: "TypeScript", filename: "a.ts", code: "require.resolve('some-pkg');"},
+		{name: "TSX", filename: "a.tsx", code: "require.resolve('some-pkg');"},
+		{name: "fixed template literal", filename: "a.js", code: "require.resolve(`some-pkg`);"},
+		{name: "subpath", filename: "a.js", code: "require.resolve('some-pkg/package.json');"},
+		{name: "options argument", filename: "a.js", code: "require.resolve('some-pkg', { paths: ['other'] });"},
+		{name: "config value", filename: "a.cjs", code: "module.exports = { loader: require.resolve('some-pkg') };"},
+		{
+			name:     "bound path is a string, not the package",
+			filename: "a.js",
+			code:     "const p = require.resolve('some-pkg');\np.replace('a', 'b');\np.trim();",
+		},
+		{
+			name:     "calls through a require of the same package are counted alone",
+			filename: "a.js",
+			code:     "const m = require('some-pkg');\nm.run();\nm.run();\nrequire.resolve('some-pkg');", wantCalls: 2,
+			wantSymbols: []string{"run"},
+		},
+		{name: "template literal with a substitution", filename: "a.js", code: "require.resolve(`some-pkg/${name}`);", wantMissing: true},
+		{name: "resolve on another object", filename: "a.js", code: "path.resolve('some-pkg');", wantMissing: true},
+		{name: "another member of require", filename: "a.js", code: "require.other('some-pkg');", wantMissing: true},
+		{name: "second argument", filename: "a.js", code: "require.resolve('./local.js', 'some-pkg');", wantMissing: true},
+		{name: "second argument after a comment", filename: "a.js", code: "require.resolve(/* a */ './local.js', 'some-pkg');", wantMissing: true},
+		{name: "first argument after a comment", filename: "a.js", code: "require.resolve(/* a */ 'some-pkg');"},
+		{name: "require.resolve.paths", filename: "a.js", code: "require.resolve.paths('some-pkg');", wantMissing: true},
+	}
+
+	const purl = "pkg:npm/some-pkg@1.0.0"
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, tt.filename), []byte(tt.code), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			analyzer := NewAnalyzer()
+			t.Cleanup(analyzer.Close)
+			result, err := analyzer.AnalyzeCoupling(context.Background(), dir, map[string][]string{purl: {"some-pkg"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := result[purl]
+			if ok == tt.wantMissing {
+				t.Fatalf("coupling result present = %v, want %v", ok, !tt.wantMissing)
+			}
+			if tt.wantMissing {
+				return
+			}
+			if got.IsUnused || got.ImportFileCount != 1 {
+				t.Errorf("IsUnused = %v, ImportFileCount = %d, want false, 1", got.IsUnused, got.ImportFileCount)
+			}
+			if got.CallSiteCount != tt.wantCalls {
+				t.Errorf("CallSiteCount = %d, want %d", got.CallSiteCount, tt.wantCalls)
+			}
+			if !slices.Equal(got.Symbols, tt.wantSymbols) {
+				t.Errorf("Symbols = %v, want %v", got.Symbols, tt.wantSymbols)
+			}
+			if got.HasBlankImport {
+				t.Error("HasBlankImport = true, want false")
+			}
+		})
+	}
+}
+
+// TestAnalyzer_JSRequireResolveNeverLowersEffort verifies that adding a
+// require.resolve() call to a project does not make the package look easier to
+// remove.
+func TestAnalyzer_JSRequireResolveNeverLowersEffort(t *testing.T) {
+	const purl = "pkg:npm/some-pkg@1.0.0"
+	const resolve = "\nrequire.resolve('some-pkg');\n"
+	tests := []struct {
+		name string
+		code string
+	}{
+		{"no other use", ""},
+		{"call the queries cannot follow", "const m = require('some-pkg');\nm['run']();"},
+		{"binding only exported", "module.exports = { m: 1 };\nconst m = require('some-pkg');\nmodule.exports.m = m;"},
+		{"one counted call", "const m = require('some-pkg');\nm.run();"},
+		{"ESM import without a call", "import m from 'some-pkg';\nexport { m };"},
+		{"side-effect import", "import 'some-pkg';"},
+		{"inline require", "require('some-pkg').run();"},
+		{"dynamic import", "import('some-pkg').then(m => m.run());"},
+	}
+	effort := func(t *testing.T, files map[string]string) (float64, string) {
+		t.Helper()
+		dir := t.TempDir()
+		for name, code := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(code), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		analyzer := NewAnalyzer()
+		t.Cleanup(analyzer.Close)
+		result, err := analyzer.AnalyzeCoupling(context.Background(), dir, map[string][]string{purl: {"some-pkg"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		coupling := domaindiet.CouplingAnalysis{IsUnused: true}
+		if got, ok := result[purl]; ok {
+			coupling = *got
+		}
+		score := domaindiet.ComputeImpactScore(domaindiet.GraphMetrics{}, coupling, domaindiet.HealthSignals{}, 0)
+		return score.CouplingEffort, score.Difficulty
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before, label := effort(t, map[string]string{"a.js": tt.code})
+			for name, files := range map[string]map[string]string{
+				"same file":  {"a.js": tt.code + resolve},
+				"other file": {"a.js": tt.code, "b.js": resolve},
+			} {
+				after, afterLabel := effort(t, files)
+				if after < before {
+					t.Errorf("%s: effort %f (%s) fell to %f (%s)", name, before, label, after, afterLabel)
+				}
+				if afterLabel == domaindiet.DifficultyTrivial && label != domaindiet.DifficultyTrivial {
+					t.Errorf("%s: difficulty %s became trivial", name, label)
 				}
 			}
 		})
