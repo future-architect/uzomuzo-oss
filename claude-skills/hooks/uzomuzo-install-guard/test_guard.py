@@ -56,6 +56,25 @@ class ExtractTest(unittest.TestCase):
                 got, _ = pkgs(command)
                 self.assertEqual(got, want)
 
+    def test_uv_add_flags_take_no_value(self):
+        six, flask = ("pypi", "six", "none", ""), ("pypi", "flask", "none", "")
+        cases = [
+            ("uv add --no-binary six", [six]),
+            ("uv add six --no-binary flask", [six, flask]),
+            ("uv --quiet add --no-binary six", [six]),
+            ("uv add --editable six", [six]),
+            ("uv pip install --no-binary six flask", [flask]),  # `uv pip` reads a value here
+            ("uv pip install --editable ./six flask", [flask]),
+            ("uv add --no-binary-package six flask", [flask]),
+        ]
+        for command, want in cases:
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[0], want)
+
+    def test_uv_add_editable_path_leaves_one_note(self):
+        _, e = pkgs("uv add --editable ./six")
+        self.assertEqual(e.notes, ["not checked: `./six` is not a registry package name"])
+
     def test_not_read_forms_leave_notes(self):
         cases = [
             ("npm install", "installs from the manifest"),

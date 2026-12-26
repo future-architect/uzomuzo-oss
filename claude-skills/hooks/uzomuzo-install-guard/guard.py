@@ -114,6 +114,8 @@ _UV_VALUE_OPTS = _PIP_VALUE_OPTS | {
     "--index", "--default-index", "--directory", "--project", "--package", "--optional", "--extra",
     "--script", "--branch", "--tag", "--rev", "-p", "--config-file", "--index-strategy", "--no-binary-package",
 }
+# `uv add` has options with the same names that take no value.
+_UV_ADD_VALUE_OPTS = _UV_VALUE_OPTS - {"--no-binary", "--editable"}
 
 
 @dataclass
@@ -1350,14 +1352,14 @@ def _npm_registry(configs: list[dict[str, str]], scope: str) -> str:
 def _pip_install(args: list[str], shell: Shell, result: Extraction, uv: bool, prog: str = "",
                  uv_pip: bool = False) -> None:
     if uv:
-        positional, options = split_options(args, _UV_VALUE_OPTS)
+        positional, options = split_options(args, _UV_VALUE_OPTS if uv_pip else _UV_ADD_VALUE_OPTS)
     else:
         positional, options = split_options(args, _PIP_VALUE_OPTS, abbreviations=True, flags=_PIP_FLAG_OPTS)
     for opt in ("-r", "--requirement"):
         for path in options.get(opt, []):
             result.notes.append(f"not checked: requirements file `{_redact(path, 200)}` is not read")
     for opt in ("-e", "--editable"):
-        for path in options.get(opt, []):
+        for path in filter(None, options.get(opt, [])):  # for `uv add` it is a flag without a value
             result.notes.append(f"not checked: editable install `{_redact(path, 200)}`")
     override = _uv_override(options, shell, uv_pip) if uv else _pip_override(options, shell, prog)
     for spec in positional:
