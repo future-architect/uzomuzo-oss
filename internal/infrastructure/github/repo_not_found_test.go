@@ -200,6 +200,8 @@ func TestFetchRepositoryStates_LookupFailuresStayErrors(t *testing.T) {
 		{name: "not found next to another error", reply: graphQLReply(t, "not_found_and_internal")},
 		{name: "not found without a path", reply: graphQLReply(t, "not_found_without_path")},
 		{name: "not found with a malformed path", reply: graphQLReply(t, "not_found_malformed_path")},
+		{name: "not found with an unreadable path", reply: graphQLReply(t, "not_found_unreadable_path")},
+		{name: "not found with an unreadable type", reply: graphQLReply(t, "not_found_unreadable_type")},
 		{name: "not found on a nested field", reply: graphQLReply(t, "not_found_nested_field")},
 		{name: "not found wording without the type", reply: graphQLReply(t, "not_found_wording_only")},
 	}

@@ -1,0 +1,12 @@
+{
+  "data": {
+    "repository": null
+  },
+  "errors": [
+    {
+      "type": "NOT_FOUND",
+      "path": ["repository", 1e400],
+      "message": "Could not resolve to a Repository with the name 'example-owner/example-repo'."
+    }
+  ]
+}

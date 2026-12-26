@@ -388,13 +388,12 @@ var ErrRepositoryLookupInconclusive = errors.New("the response does not tell whe
 func classifyGraphQLErrors(errs []GraphQLError) error {
 	missing, unclear := 0, false
 	for _, e := range errs {
-		path, _ := e.Path.([]any) // empty when absent or malformed: the error names no field
 		switch {
 		case e.Type == "RATE_LIMITED" || e.Type == "RATE_LIMIT":
 			return common.NewRateLimitError("GitHub API rate limit exceeded", nil).WithContext("graphql_errors", errs)
-		case e.Type == "NOT_FOUND" && len(path) == 1 && path[0] == "repository":
+		case e.Type == "NOT_FOUND" && len(e.Path) == 1 && e.Path[0] == "repository":
 			missing++
-		case e.Type == "NOT_FOUND" && len(path) == 0, saysRepositoryNotFound(e.Message):
+		case e.Type == "NOT_FOUND" && len(e.Path) == 0, saysRepositoryNotFound(e.Message):
 			unclear = true
 		}
 	}

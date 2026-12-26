@@ -70,6 +70,8 @@ func TestAnalyzeFromGitHubURL_UnresolvedRepositoryDoesNotGuessPackage(t *testing
 		{response: "not_found_without_path_and_internal"},
 		{response: "not_found_wording_only"},
 		{response: "not_found_malformed_path"},
+		{response: "not_found_unreadable_path"},
+		{response: "not_found_unreadable_type"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.response, func(t *testing.T) {

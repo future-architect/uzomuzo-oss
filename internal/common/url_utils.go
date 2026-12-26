@@ -213,9 +213,7 @@ func ExtractGitHubOwnerRepo(raw string) (string, string, error) {
 
 	bare, protocolRelative := strings.CutPrefix(norm, "//")
 	if h, rest, _ := strings.Cut(bare, "/"); protocolRelative || IsGitHubHost(h) {
-		// Parse only owner and repo: a bad escape further back does not matter.
-		segments := strings.FieldsFunc(rest, func(r rune) bool { return r == '/' })
-		norm = EnsureURLScheme(h + "/" + strings.Join(segments[:min(len(segments), 2)], "/"))
+		norm = EnsureURLScheme(h + ownerRepoPath(rest))
 	}
 	if strings.HasPrefix(norm, "http://") || strings.HasPrefix(norm, "https://") {
 		u, err := url.Parse(norm)
@@ -319,4 +317,24 @@ func MapApacheHostedToGitHub(raw string) string {
 		}
 	}
 	return ""
+}
+
+// ownerRepoPath returns the start of an escaped URL path, up to the segment that
+// completes owner and repo, so that a bad escape further back does not matter.
+// Segments that decode to slashes only do not count.
+func ownerRepoPath(escaped string) string {
+	var path strings.Builder
+	names := 0
+	for segment := range strings.SplitSeq(escaped, "/") {
+		path.WriteString("/" + segment)
+		decoded, err := url.PathUnescape(segment)
+		if err != nil {
+			break // the caller's url.Parse rejects it
+		}
+		names += len(strings.FieldsFunc(decoded, func(r rune) bool { return r == '/' }))
+		if names >= 2 {
+			break
+		}
+	}
+	return path.String()
 }
