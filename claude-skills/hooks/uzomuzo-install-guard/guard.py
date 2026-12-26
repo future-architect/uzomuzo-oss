@@ -3,7 +3,8 @@
 
 Reads the hook payload on stdin, extracts package names from install commands,
 asks `uzomuzo scan --format json` about them, and prints Claude Code's
-structured hook output. It never returns "allow" and never exits non-zero.
+structured hook output. It also asks before a uv command turns off the session's
+UV_NO_BUILD. It never returns "allow" and never exits non-zero.
 See README.md for the decision table.
 """
 
@@ -19,6 +20,7 @@ import shlex
 import subprocess
 import sys
 import urllib.parse
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 try:
@@ -145,6 +147,7 @@ class Extraction:
 
     packages: list[Package] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    asks: list[str] = field(default_factory=list)  # questions about the command itself, not about one package
     config_changed: bool = False  # a `config set` ran: it edits a file, so it reaches every shell scope
 
 
@@ -160,6 +163,7 @@ class Shell:
     oldpwd: str = ""  # where `cd -` goes; "" when unknown
     exported: set[str] = field(default_factory=set)  # variable names child processes inherit
     local_vars: dict[str, str] = field(default_factory=dict)  # assigned but not exported
+    session_env: dict[str, str] = field(default_factory=dict)  # what the command line started with; never changed
 
 
 # ---------------------------------------------------------------- tokenizing
@@ -395,7 +399,8 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
         if _looks_like_install(command):
             result.notes.append("not checked: the command could not be read without a shell")
         return result
-    shell = Shell(cwd=cwd, env=dict(env), home=home, oldpwd=env.get("OLDPWD", ""), exported=set(env))
+    shell = Shell(cwd=cwd, env=dict(env), home=home, oldpwd=env.get("OLDPWD", ""), exported=set(env),
+                  session_env=dict(env))
     # A cd/export after `&&` ran for every later command joined by `&&`; once the
     # chain continues with anything else, it may not have run. A cd may also have
     # failed, so it stays pending after `;` too. After `||` it may not have run
@@ -678,12 +683,74 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
         if _looks_like_install(" ".join(seg)):
             result.notes.append(f"not checked: install under `{head}` is not read")
         return
+    if head == "env":
+        inner_env, inner = _env_command(seg[1:], seg_env)
+        if inner:
+            _check_build_ban(os.path.basename(inner[0]), inner[1:], shell.session_env, inner_env, result)
     if head in ("sudo", "doas", "env", "xargs", "exec", "command", "builtin", "bash", "sh", "zsh", "dash", "ksh"):
         if _looks_like_install(" ".join(seg)):
             result.notes.append(f"not checked: install under `{head}` is not read")
         return
+    _check_build_ban(head, seg[1:], shell.session_env, seg_env, result)
     local = replace(shell, env=seg_env)
     _extract_segment(head, seg[1:], local, result, seg[0])
+
+
+# uv subcommands that honor UV_NO_BUILD, measured with uv 0.12.16. `uv pip` ignores the
+# variable, and `uv build` builds the project itself whether or not it is set.
+_UV_BAN_SUBCOMMANDS = {"add", "remove", "sync", "lock", "run", "export", "tree", "tool"}
+
+
+def _uv_forbids_builds(env: dict[str, str]) -> bool:
+    """Read UV_NO_BUILD as uv does: any value counts as set, even an empty one, except these."""
+    value = env.get("UV_NO_BUILD")
+    return value is not None and value.lower() not in ("0", "false", "no", "off", "n", "f")
+
+
+def _check_build_ban(head: str, args: list[str], session_env: dict[str, str], env: dict[str, str],
+                     result: Extraction) -> None:
+    """Ask when a uv command turns off the source-build ban that the session set."""
+    if head not in ("uv", "uvx") or not _uv_forbids_builds(session_env):
+        return
+    if head == "uv" and _subcommand(args, _UV_VALUE_OPTS, "uv")[0] not in _UV_BAN_SUBCOMMANDS:
+        return
+    if _uv_forbids_builds(env) and not _unexpanded(env["UV_NO_BUILD"]):
+        return
+    if _BUILD_BAN_REASON not in result.asks:
+        result.asks.append(_BUILD_BAN_REASON)
+
+
+_BUILD_BAN_REASON = (
+    "this command turns off UV_NO_BUILD, which this session sets so that uv does not build packages from source. "
+    "A source build runs the package's own code on this machine. If this is refused, keep the setting: choose a "
+    "release or package that has a wheel, or tell the person what was blocked")
+
+
+def _env_command(args: list[str], env: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The environment and command that `env ...` runs; an empty command when the options cannot be read."""
+    env = dict(env)
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        a = args[i]
+        i += 1
+        if a == "--":
+            break
+        if a in ("-", "-i", "--ignore-environment"):
+            env.clear()
+        elif a in ("-u", "--unset") and i < len(args):
+            env.pop(args[i], None)
+            i += 1
+        elif a.startswith("--unset="):
+            env.pop(a.partition("=")[2], None)
+        elif a.startswith("-u"):
+            env.pop(a[2:], None)
+        else:
+            return env, []
+    while i < len(args) and _ENV_ASSIGN.match(args[i]):
+        key, _, value = args[i].partition("=")
+        env[key] = value
+        i += 1
+    return env, args[i:]
 
 
 _SHELL_STATE_HEADS = {"cd", "pushd", "popd", "export", "unset", "eval", "source", ".", "declare", "typeset", "readonly", "local"}
@@ -1650,10 +1717,10 @@ def _first_entry(entries: dict[str, dict], purls: list[str]) -> dict | None:
     return chosen
 
 
-def combine(findings: list[Finding], notes: list[str]) -> dict | None:
+def combine(findings: list[Finding], notes: list[str], command_asks: Sequence[str] = ()) -> dict | None:
     """Build Claude Code's hook output. Returns None for no output."""
     denies = [f.reason for f in findings if f.decision == DENY]
-    asks = [f.reason for f in findings if f.decision == ASK]
+    asks = [*command_asks, *(f.reason for f in findings if f.decision == ASK)]
     context = [f.note for f in findings if f.note] + notes
     out: dict = {"hookEventName": "PreToolUse"}
     if denies:
@@ -1669,6 +1736,14 @@ def combine(findings: list[Finding], notes: list[str]) -> dict | None:
     return {"hookSpecificOutput": out}
 
 
+def _refuse_instead_of_asking(output: dict | None) -> None:
+    """Turn `ask` into `deny` for agents that run the command when a hook asks (Codex CLI)."""
+    hook = (output or {}).get("hookSpecificOutput", {})
+    if hook.get("permissionDecision") == ASK:
+        hook["permissionDecision"] = DENY
+        hook["permissionDecisionReason"] += " (refused because this agent cannot ask a person here)"
+
+
 # ---------------------------------------------------------------- log and main
 
 
@@ -1681,7 +1756,7 @@ def log_path(env: dict[str, str], home: str) -> str:
 
 
 def write_log(path: str, payload: dict, command: str, extraction: Extraction, findings: list[Finding], output: dict | None) -> None:
-    """Append one row per package, plus one row per note not tied to a package.
+    """Append one row per package, plus one row per question or note not tied to a package.
 
     A failure here never reaches the caller: the log must not change the decision.
     """
@@ -1706,6 +1781,7 @@ def _write_log_rows(path: str, payload: dict, command: str, extraction: Extracti
              "kind": f.package.kind, "skipped": f.package.skip, "scanned": f.scanned,
              "decision": f.decision or "none", "reason": f.reason, "note": f.note, "facts": f.facts}
             for f in findings]
+    rows += [{**base, "name": "", "decision": ASK, "reason": a} for a in extraction.asks]
     rows += [{**base, "name": "", "decision": "none", "note": n} for n in extraction.notes]
     if not rows:
         return
@@ -1735,10 +1811,16 @@ def run(payload: object, env: dict[str, str]) -> dict | None:
     home = os.path.expanduser("~")
     cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else os.getcwd()
     extraction = extract(command, env, cwd, home)
-    if not extraction.packages and not extraction.notes:
+    if not extraction.packages and not extraction.notes and not extraction.asks:
         return None
-    findings = evaluate(extraction, env.get("UZOMUZO_BIN", "uzomuzo"))
-    output = combine(findings, extraction.notes)
+    try:
+        findings = evaluate(extraction, env.get("UZOMUZO_BIN", "uzomuzo"))
+    except Exception as exc:  # a failed scan must not drop a question about the command itself
+        findings = []
+        extraction.notes.append(f"the scan failed ({type(exc).__name__}); nothing was checked")
+    output = combine(findings, extraction.notes, extraction.asks)
+    if env.get("UZOMUZO_INSTALL_GUARD_ASK") == DENY:
+        _refuse_instead_of_asking(output)
     write_log(log_path(env, home), payload, command, extraction, findings, output)
     return output
 

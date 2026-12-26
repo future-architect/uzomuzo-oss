@@ -76,6 +76,7 @@ For each entry in `packages`:
 - **You were asked to choose and add, but may ask**: show the record with your recommendation and stop before adding. Leave "Decided by" as "not decided yet" until the person answers.
 - **The person named a package and it came back `replace` or `caution` without a `malicious` object**: the verdict does not block the addition. If you may ask, show the verdict, the reason, and an alternative (another candidate or the standard library) and wait. If you were told not to ask, add it, put the verdict and the reason at the top of your reply, and record "Decided by: the person named it; the agent added it after a `<verdict>` verdict (not reviewed by a person yet)".
 - If the project already has its own rules for adding dependencies, follow them.
+- **A setting stops the installation** (source builds disabled with `UV_NO_BUILD` or `--no-build`, install scripts disabled with `ignore-scripts`, a version-age limit): do not turn the setting off, override it, or switch to a tool that ignores it, even if you were told not to ask. Choose a version or another candidate that installs with the setting on, and scan it first. If there is none, add nothing, tell the person which setting blocked which package, and carry on with the work that does not need it. Lift the setting only when the person, having seen that, tells you to.
 
 ## Step 5: Write the record
 
