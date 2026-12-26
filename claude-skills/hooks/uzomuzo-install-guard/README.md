@@ -242,7 +242,8 @@ These forms make the directory and registry unknown for everything after them,
 so names are not sent (installs inside them are still read): `if`, `for`,
 `while`, `until`, `case`, function definitions (`f() { ...; }`, `function f`),
 `eval`, `source` and `.`, `pushd` and `popd`, `export -n`, and `declare`,
-`typeset`, `readonly` or `local` with a value. `unset` removes the variable.
+`typeset`, `readonly` or `local` with a value. `unset` removes the variable;
+`unset -f` and `unset -n` leave it as it is.
 
 Not read (the hook adds a note instead): requirements files (`-r`), editable
 installs (`-e`), paths, tarballs, URLs and git specs (for example a package

@@ -788,6 +788,26 @@ class ShellScopeTest(unittest.TestCase):
             self.check(f"export npm_config_registry={self.PUBLIC}; (unset npm_config_registry); npm i internal",
                        [("internal", False)], cwd=app)
 
+    def test_unset_of_a_function_keeps_the_variable(self):
+        for command in ("unset -f npm_config_registry; npm i internal", "unset -n npm_config_registry; npm i internal",
+                        "unset -f -- npm_config_registry && npm i internal"):
+            self.check(command, [("internal", True)], self.PRIVATE_ENV)
+        for command in ("unset -v npm_config_registry; npm i internal", "unset -- npm_config_registry; npm i internal",
+                        "unset npm_config_registry -f; npm i internal"):
+            self.check(command, [("internal", False)], self.PRIVATE_ENV)
+
+    def test_case_pattern_does_not_end_the_subshell(self):
+        private = "export npm_config_registry=https://npm.corp.example/"
+        for case in ("case a in a) npm i internal;; esac", "case a in b) :;; a|c) npm i internal;; esac",
+                     "case a in\n a)\n npm i internal\n ;;\nesac", "case a in (a) npm i internal;; esac",
+                     "case a in a) case b in b) :;; esac; npm i internal;; esac",
+                     "case a in a) (true); npm i internal;; esac", "if true; then case a in a) npm i internal;; esac; fi",
+                     "case a in esac; npm i internal", "case a in a) :;; esac; npm i internal",
+                     "time case a in a) npm i internal;; esac", "time -p case a in a) npm i internal;; esac"):
+            self.check(f"({private}; {case})", [("internal", True)])
+            # The subshell ends at its own parenthesis: the shell outside is as it was before.
+            self.check(f"({private}; {case}); npm i after", [("internal", True), ("after", False)])
+
     def test_export_forms_that_are_not_plain_exports(self):
         self.check(f"export -n npm_config_registry={self.PUBLIC}; npm i internal", [("internal", True)], self.PRIVATE_ENV)
         self.check(f"declare npm_config_registry={self.PUBLIC}; npm i internal", [("internal", True)], self.PRIVATE_ENV)

@@ -174,6 +174,7 @@ class Shell:
     oldpwd: str = ""  # where `cd -` goes; "" when unknown
     exported: set[str] = field(default_factory=set)  # variable names child processes inherit
     local_vars: dict[str, str] = field(default_factory=dict)  # assigned but not exported
+    open_cases: int = 0  # `case` commands not yet closed by `esac` inside the current parentheses
 
 
 # ---------------------------------------------------------------- tokenizing
@@ -434,10 +435,11 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
                 _forget_context(shell)  # `f() { ...; }` defines a function that may cd or export when called
             stack.append((shell, pending))
             shell = _fork(shell)  # a subshell: nothing it changes reaches the outer shell
+            shell.open_cases = 0
             pending = False
             continue
         if sep == ")":
-            if stack:
+            if stack and not shell.open_cases:
                 shell, pending = stack.pop()
             else:
                 _forget_context(shell)  # a `case` pattern's closing parenthesis
@@ -568,7 +570,13 @@ def _strip_compound(seg: list[str], sep: str, shell: Shell) -> tuple[list[str], 
             seg = seg[1:]
         elif word in _HEADER_ONLY:
             _forget_context(shell)
+            if word == "case" and seg[-1] != "esac":
+                shell.open_cases += 1
+            elif word == "esac" and shell.open_cases:
+                shell.open_cases -= 1
             return [], False
+        elif word == "time" and (seg[1:2] == ["case"] or seg[1:3] == ["-p", "case"]):
+            seg = seg[seg.index("case"):]
         elif word == "!":
             seg = seg[1:]
         elif word == "{":
@@ -677,6 +685,9 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
             shell.env[key] = value
         return
     if head == "unset":
+        options = list(itertools.takewhile(lambda a: a.startswith("-") and a != "--", seg[1:]))
+        if any("f" in a or "n" in a for a in options):
+            return  # removes a function or a name reference, not the variable
         for name in seg[1:]:
             shell.env.pop(name, None)
             shell.local_vars.pop(name, None)
