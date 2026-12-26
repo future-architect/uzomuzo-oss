@@ -3,6 +3,7 @@
 package treesitter
 
 import (
+	"slices"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -495,48 +496,124 @@ func canYieldOperand(expr, operand *sitter.Node) bool {
 
 // valueReachesDeclarator reports whether the value of node can be the one that
 // declarator, an ancestor of node, binds. It is false when node is only tested,
-// as in `const { x } = require('pkg') ? a : b`. assigned holds the variables and
-// properties that receive the value on the way, as c in
-// `(c = require('pkg')) && c`; reading one elsewhere in the initializer also
-// lets the value through.
+// as in `const { x } = require('pkg') ? a : b`.
+//
+// The value arrives directly or through a variable or property assigned on the
+// way, as in `(c = require('pkg')) && c`. Both follow one rule: the package has
+// to appear where the initializer takes its value from (see canYield), not
+// where it only tests something.
+//
+// assigned holds the source text of the targets that receive node itself.
 func valueReachesDeclarator(node, declarator *sitter.Node, src []byte) (reaches bool, assigned []string) {
-	child := node
-	for parent := node.Parent(); parent != nil; parent = parent.Parent() {
-		if parent.Id() == declarator.Id() {
-			return true, assigned
-		}
-		if parent.Kind() == "assignment_expression" {
-			// `x = value` evaluates to value.
-			if left := parent.ChildByFieldName("left"); left != nil &&
-				(left.Kind() == "identifier" || left.Kind() == "member_expression") {
-				assigned = append(assigned, left.Utf8Text(src))
-			}
-		} else if !canYieldOperand(parent, child) {
-			break
-		}
-		child = parent
-	}
 	initializer := declarator.ChildByFieldName("value")
-	for _, name := range assigned {
-		// One occurrence is the assignment itself.
-		if initializer != nil && countNodesWithText(initializer, name, src) > 1 {
-			return true, assigned
+	if initializer == nil {
+		return false, nil
+	}
+	isNode := func(n *sitter.Node) bool { return n.Id() == node.Id() }
+	var holders []*sitter.Node // targets that hold the package or a value read from it
+	usesPackage := func(n *sitter.Node) bool {
+		return isNode(n) || slices.ContainsFunc(holders, func(h *sitter.Node) bool {
+			return containsReference(n, h, src)
+		})
+	}
+	// Source order is evaluation order here, so one pass also follows
+	// `(c = require('pkg')) && (d = c) && d`.
+	for _, a := range assignmentsIn(initializer) {
+		left, right := a.ChildByFieldName("left"), a.ChildByFieldName("right")
+		if left == nil || right == nil || !canYield(right, usesPackage) {
+			continue
+		}
+		holders = append(holders, left)
+		if canYield(right, isNode) {
+			assigned = append(assigned, left.Utf8Text(src))
 		}
 	}
-	return false, assigned
+	return canYield(initializer, usesPackage), assigned
 }
 
-// countNodesWithText counts the identifiers and member expressions under node,
-// node included, whose source text is text.
-func countNodesWithText(node *sitter.Node, text string, src []byte) int {
-	n := 0
-	if k := node.Kind(); (k == "identifier" || k == "member_expression") && node.Utf8Text(src) == text {
-		n++
+// canYield reports whether expr can evaluate to a subexpression that satisfies
+// match. It looks only where a value can come from: both branches of a ternary,
+// either side of || and ??, the right side of && and of an assignment.
+func canYield(expr *sitter.Node, match func(*sitter.Node) bool) bool {
+	switch expr.Kind() {
+	case "parenthesized_expression", "binary_expression", "ternary_expression":
+		for i := uint(0); i < expr.NamedChildCount(); i++ {
+			if child := expr.NamedChild(i); canYieldOperand(expr, child) && canYield(child, match) {
+				return true
+			}
+		}
+		return false
+	case "assignment_expression":
+		right := expr.ChildByFieldName("right")
+		return right != nil && canYield(right, match)
+	case "unary_expression":
+		return false // !x, typeof x: never x itself
+	}
+	return match(expr)
+}
+
+// assignmentsIn returns the assignment expressions under node in source order.
+func assignmentsIn(node *sitter.Node) []*sitter.Node {
+	var found []*sitter.Node
+	if node.Kind() == "assignment_expression" {
+		found = append(found, node)
 	}
 	for i := uint(0); i < node.NamedChildCount(); i++ {
-		n += countNodesWithText(node.NamedChild(i), text, src)
+		found = append(found, assignmentsIn(node.NamedChild(i))...)
 	}
-	return n
+	return found
+}
+
+// containsReference reports whether node or a descendant reads the variable or
+// property that target names.
+func containsReference(node, target *sitter.Node, src []byte) bool {
+	switch node.Kind() {
+	case "identifier", "shorthand_property_identifier", "member_expression", "subscript_expression":
+		if sameReference(node, target, src) {
+			return true
+		}
+	}
+	for i := uint(0); i < node.NamedChildCount(); i++ {
+		if containsReference(node.NamedChild(i), target, src) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameReference reports whether a and b name the same variable or property.
+// `o.k` and `o['k']` are the same.
+func sameReference(a, b *sitter.Node, src []byte) bool {
+	aObj, aKey := splitPropertyAccess(a, src)
+	bObj, bKey := splitPropertyAccess(b, src)
+	if aObj == nil || bObj == nil {
+		return aObj == nil && bObj == nil && a.Utf8Text(src) == b.Utf8Text(src)
+	}
+	return aKey == bKey && sameReference(aObj, bObj, src)
+}
+
+// splitPropertyAccess returns the object and key of `o.k` or `o[k]`, or a nil
+// object for any other node. A key that is not a plain name keeps its brackets,
+// so that `o[k]` differs from `o.k`.
+func splitPropertyAccess(n *sitter.Node, src []byte) (object *sitter.Node, key string) {
+	switch n.Kind() {
+	case "member_expression":
+		if prop := n.ChildByFieldName("property"); prop != nil {
+			return n.ChildByFieldName("object"), prop.Utf8Text(src)
+		}
+	case "subscript_expression":
+		index := n.ChildByFieldName("index")
+		if index == nil {
+			return nil, ""
+		}
+		if index.Kind() == "string" {
+			if name := jsPropertyKeyName(index, src); name != "" {
+				return n.ChildByFieldName("object"), name
+			}
+		}
+		return n.ChildByFieldName("object"), "[" + index.Utf8Text(src) + "]"
+	}
+	return nil, ""
 }
 
 // startsRequireMemberChain reports whether node (the string or template_string inside
@@ -745,8 +822,10 @@ func extractCJSDestructuredBindings(objectPattern *sitter.Node, src []byte) []js
 			}
 		case "rest_pattern":
 			// { X, ...others }
-			if rest := child.NamedChild(0); rest != nil && rest.Kind() == "identifier" {
-				bindings = append(bindings, jsBinding{local: rest.Utf8Text(src)})
+			for j := uint(0); j < child.NamedChildCount(); j++ { // a comment can come first
+				if rest := child.NamedChild(j); rest.Kind() == "identifier" {
+					bindings = append(bindings, jsBinding{local: rest.Utf8Text(src)})
+				}
 			}
 		case "pair_pattern":
 			// { X: alias } — the value side is the local binding.
