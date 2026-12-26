@@ -152,7 +152,8 @@ class GateTest(unittest.TestCase):
             "echo '# x' > r.in; uv pip compile --only-binary :all: --custom-compile-command '' r.in",
             "uv run --no-project --env-file '' -- python -c 'print(1)'",
             "echo '# x' > c.toml; uv --config-file /proc/self/cwd/c.toml run --no-project true",
-            "(sleep 20) | timeout 10 uv --show-settings pip compile --only-binary :all: - > /dev/null; echo ${PIPESTATUS[1]}",
+            "echo '# x' > r.in; echo '-r ${DEPS}' > o.in; DEPS=r.in uv pip compile --only-binary :all: o.in",
+            "echo '# x' > 'a\\b\"c.in'; uv pip compile --only-binary :all: 'a\\b\"c.in'",
             "uv workspace list", "uv sync --help", "uv run --no-project python -c 'print(1)'",
         ]
         without, with_gate = self.run_all(commands, gate=False), self.run_all(commands)
@@ -177,10 +178,12 @@ class GateTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertTrue(output.endswith("\n}\ncode=0\n"), output[-300:])
 
-    def test_does_not_wait_for_input_that_belongs_to_the_program(self):
-        got = self.run_all(["(echo ok; sleep 20) | timeout 10 uv run --no-project head -n 1 -; echo ${PIPESTATUS[1]}"])
-        for _, _, output in got.values():
-            self.assertTrue(output.endswith("ok\n0\n"), output)
+    def test_does_not_wait_for_input_that_uv_does_not_read(self):
+        commands = ["(echo ok; sleep 12) | timeout 10 uv run --no-project head -n 1 - > out; echo ${PIPESTATUS[1]} $(cat out)",
+                    "(sleep 12) | timeout 10 uv --show-settings pip compile --only-binary :all: - > /dev/null; echo ${PIPESTATUS[1]} ok"]
+        for command, (_, _, output) in self.run_all(commands).items():
+            with self.subTest(command=command):
+                self.assertTrue(output.endswith("0 ok\n"), output)
 
     def test_refuses_a_file_that_can_be_read_only_once(self):
         fifo = "mkfifo p; (timeout 5 sh -c 'echo > p' > /dev/null 2>&1 &); "  # nobody reads it when the gate refuses

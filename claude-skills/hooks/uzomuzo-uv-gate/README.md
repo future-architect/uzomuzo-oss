@@ -48,6 +48,9 @@ Start a session and check that `command -v uv` prints the gate.
   `UV_NO_BUILD`. uv 0.14 reads it, and the option is not needed.
 - A script or a requirements file for `uv pip` must be a file on disk or standard input, not `<(...)`.
 - A uv subcommand that the gate does not know is refused.
+- A script or a `--config-file` that is a pipe is refused, because the gate and uv would both have to read it. The gate
+  does not look for a pipe named `uv.toml` or `pyproject.toml`; with one, the command waits.
+- `uv run -` starts when its input ends, even when uv would reject the other options at once.
 
 ## What still builds
 

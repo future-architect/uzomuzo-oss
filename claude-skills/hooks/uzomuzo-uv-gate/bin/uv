@@ -171,7 +171,8 @@ def objection(out: str, stdin: Stdin, base: str) -> str:
 
 
 def _names(blocks: list[str]) -> list[str]:
-    return [n for block in blocks for n in re.findall(r'"([^"]+)"', block)]
+    found = [n for block in blocks for n in re.findall(r'"((?:[^"\\]|\\.)+)"', block)]
+    return [re.sub(r"\\(.)", r"\1", n) for n in found]
 
 
 def _build_objection(out: str, base: str) -> str:
@@ -190,7 +191,7 @@ def _requirements_objection(out: str, stdin: Stdin, base: str) -> str:
     fields = re.findall(r"^    (?:src_file|requirements|constraints|overrides|excludes|build_constraints): \[\n(.*?)^    \]",
                         out, re.M | re.S)
     for field in fields:  # uv 0.12 lists "r.txt" and "-", uv 0.14 Local("r.txt") and Stdin
-        if re.sub(r'"[^"]*"|\bLocal\(|\bStdin\b|[\s,)]', "", field):
+        if re.sub(r'"(?:[^"\\]|\\.)*"|\bLocal\(|\bStdin\b|[\s,)]', "", field):
             return "the gate cannot read this uv's list of requirements files"
     todo = [n if "://" in n or n == "-" else os.path.join(base, n) for n in _names(fields)]
     todo += ["-" for field in fields if re.search(r"^\s+Stdin,$", field, re.M)]
@@ -213,8 +214,9 @@ def _requirements_objection(out: str, stdin: Stdin, base: str) -> str:
                 return f"the requirements file {path} makes uv build packages from source (--no-binary)"
             nested = re.match(r"\s*(?:-[rc]|--requirements?|--constraints?)[ =]*(\S.*?)\s*(?:\s#.*)?$", line)
             if nested:
+                name = re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ.get(m[1], m[0]), nested[1])
                 here = base if path == "-" else os.path.dirname(path)
-                todo.append(nested[1] if "://" in nested[1] else os.path.join(here, nested[1]))
+                todo.append(name if "://" in name else os.path.join(here, name))
     return ""
 
 
