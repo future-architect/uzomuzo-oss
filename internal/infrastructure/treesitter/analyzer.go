@@ -265,6 +265,38 @@ func (a *Analyzer) AnalyzeCoupling(
 	sourceRoot string,
 	importPaths map[string][]string,
 ) (map[string]*domaindiet.CouplingAnalysis, error) {
+	return a.analyzeCoupling(ctx, sourceRoot, importPaths, func(string) bool { return true })
+}
+
+// AnalyzePythonModuleCoupling is AnalyzeCoupling for Python files only. modules
+// maps PURL to dotted module names; "a.b" also matches "from a import b".
+func (a *Analyzer) AnalyzePythonModuleCoupling(
+	ctx context.Context,
+	sourceRoot string,
+	modules map[string][]string,
+) (map[string]*domaindiet.CouplingAnalysis, error) {
+	importPaths := make(map[string][]string, len(modules))
+	for purl, names := range modules {
+		for _, name := range names {
+			importPaths[purl] = append(importPaths[purl], name)
+			if i := strings.LastIndexByte(name, '.'); i >= 0 {
+				importPaths[purl] = append(importPaths[purl], fromImportKey(name[:i], name[i+1:]))
+			}
+		}
+	}
+	return a.analyzeCoupling(ctx, sourceRoot, importPaths, func(path string) bool {
+		lid, ok := extToLang(filepath.Ext(path))
+		return ok && lid == langPython
+	})
+}
+
+// analyzeCoupling implements AnalyzeCoupling for the files that include accepts.
+func (a *Analyzer) analyzeCoupling(
+	ctx context.Context,
+	sourceRoot string,
+	importPaths map[string][]string,
+	include func(path string) bool,
+) (map[string]*domaindiet.CouplingAnalysis, error) {
 	importToPURL := buildImportToPURL(importPaths)
 	goDirs := newGoDirIndex(ctx, a.configs[langGo])
 
@@ -288,6 +320,10 @@ func (a *Analyzer) AnalyzeCoupling(
 
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+
+		if !include(path) {
+			return nil
 		}
 
 		relPath, _ := filepath.Rel(sourceRoot, path)

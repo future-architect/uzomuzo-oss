@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"strings"
 	"sync"
@@ -21,6 +22,9 @@ type SourceAnalyzer interface {
 	// AnalyzeCoupling scans the source tree and returns coupling data per PURL.
 	// importPaths maps PURL -> []string of import paths for that ecosystem.
 	AnalyzeCoupling(ctx context.Context, sourceRoot string, importPaths map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error)
+	// AnalyzePythonModuleCoupling reads only Python files. modules maps PURL ->
+	// dotted module names; "a.b" also matches "from a import b".
+	AnalyzePythonModuleCoupling(ctx context.Context, sourceRoot string, modules map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error)
 }
 
 // GraphAnalyzer abstracts dependency graph analysis from an SBOM.
@@ -36,7 +40,8 @@ type PyPIImportResolver interface {
 	// It may return an error if metadata lookup, wheel download, or inspection
 	// fails. Callers should treat such errors as non-fatal fallback failures
 	// (graceful degradation) and continue with heuristic guesses or an empty
-	// result when appropriate.
+	// result when appropriate. A dotted name is a module inside a namespace
+	// package ("google.protobuf").
 	ResolveImportNames(ctx context.Context, packageName string) ([]string, error)
 }
 
@@ -120,7 +125,7 @@ func (s *Service) Run(ctx context.Context, input DietInput) (*domaindiet.DietPla
 			// returns (nil, nil) when no imports matched — that nil map is exactly
 			// the scenario the wheel fallback should recover from.
 			if s.pypiResolver != nil && couplingErr == nil {
-				retryPaths := s.resolveUnmatchedPyPI(ctx, graphResult.DirectDeps, couplingResults)
+				retryPaths, namespacePaths := s.resolveUnmatchedPyPI(ctx, graphResult.DirectDeps, couplingResults)
 				if len(retryPaths) > 0 {
 					slog.Info("Phase 2.5: Retrying coupling with wheel-resolved import names", "count", len(retryPaths))
 
@@ -160,6 +165,11 @@ func (s *Service) Run(ctx context.Context, input DietInput) (*domaindiet.DietPla
 						couplingResults = retryCoupling
 						slog.Info("Phase 2.5 complete", "resolved", len(retryCoupling))
 					}
+				}
+				measured := couplingResults != nil
+				couplingResults = s.addNamespaceCoupling(ctx, input.SourceRoot, namespacePaths, couplingResults)
+				if !measured {
+					leaveUnjudged(graphResult.DirectDeps, couplingResults)
 				}
 			}
 		} else {
@@ -393,13 +403,16 @@ func parsePURLParts(purlStr string) (name, ecosystem, version string) {
 
 // resolveUnmatchedPyPI identifies PyPI PURLs that had zero coupling matches
 // and attempts to resolve their import names via wheel metadata. Returns
-// a map of PURL → resolved import paths suitable for a retry AnalyzeCoupling call.
+// two maps of PURL → resolved import paths: top-level names for a retry
+// AnalyzeCoupling call, and modules inside namespace packages for
+// addNamespaceCoupling.
 func (s *Service) resolveUnmatchedPyPI(
 	ctx context.Context,
 	directDeps []string,
 	couplingResults map[string]*domaindiet.CouplingAnalysis,
-) map[string][]string {
-	retryPaths := make(map[string][]string)
+) (topLevel, namespaced map[string][]string) {
+	topLevel = make(map[string][]string)
+	namespaced = make(map[string][]string)
 	for _, purl := range directDeps {
 		parsed, err := packageurl.FromString(purl)
 		if err != nil || parsed.Type != "pypi" {
@@ -414,9 +427,60 @@ func (s *Service) resolveUnmatchedPyPI(
 			slog.Debug("pypi_wheel: resolve failed, skipping", "package", parsed.Name, "error", resolveErr)
 			continue
 		}
-		if len(names) > 0 {
-			retryPaths[purl] = names
+		for _, name := range names {
+			if strings.Contains(name, ".") {
+				namespaced[purl] = append(namespaced[purl], name)
+			} else {
+				topLevel[purl] = append(topLevel[purl], name)
+			}
 		}
 	}
-	return retryPaths
+	return topLevel, namespaced
+}
+
+// addNamespaceCoupling adds results for the PURLs in paths that coupling does
+// not have yet. It is a separate analysis, not more names for the retry: there,
+// "google.protobuf" would take imports away from the packages known only as
+// "google", and nothing proves that those do not provide the module (#548).
+func (s *Service) addNamespaceCoupling(
+	ctx context.Context,
+	sourceRoot string,
+	paths map[string][]string,
+	coupling map[string]*domaindiet.CouplingAnalysis,
+) map[string]*domaindiet.CouplingAnalysis {
+	maps.DeleteFunc(paths, func(purl string, _ []string) bool {
+		_, found := coupling[purl]
+		return found
+	})
+	if len(paths) == 0 {
+		return coupling
+	}
+	added, err := s.sourceAnalyzer.AnalyzePythonModuleCoupling(ctx, sourceRoot, paths)
+	if err != nil {
+		slog.Warn("Phase 2.5 namespace analysis failed, continuing without it", "error", err)
+		return coupling
+	}
+	if len(added) == 0 {
+		return coupling
+	}
+	if coupling == nil {
+		return added
+	}
+	maps.Copy(coupling, added)
+	return coupling
+}
+
+// leaveUnjudged gives every dependency missing from coupling an empty result,
+// which buildEntries does not report as unused. It is for projects where the
+// shared analysis matched nothing: that yields no unused verdicts, and a few
+// results added afterwards do not show that the other dependencies are unused.
+func leaveUnjudged(directDeps []string, coupling map[string]*domaindiet.CouplingAnalysis) {
+	if coupling == nil {
+		return
+	}
+	for _, purl := range directDeps {
+		if _, ok := coupling[purl]; !ok {
+			coupling[purl] = &domaindiet.CouplingAnalysis{}
+		}
+	}
 }
