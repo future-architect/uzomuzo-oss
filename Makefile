@@ -83,7 +83,9 @@ INDEX_ONLY_RULES := copilot-learned-coding
 define RULE_TITLES_AWK
 { sub(/\r$$/, "") } \
 NR == 1 { next } \
-$$0 == "## Pending Copilot Patterns" { pending = 1 } \
+$$0 == "## Pending Copilot Patterns" { \
+	if (pending++) { print "ERROR: second pending heading at line " NR > "/dev/stderr"; exit 1 } \
+} \
 pending && /^- \*\*/ { print "ERROR: rule after the pending heading: " $$0 > "/dev/stderr"; exit 1 } \
 pending || /^[ \t]*$$/ { next } \
 /^- \*\*/ { \

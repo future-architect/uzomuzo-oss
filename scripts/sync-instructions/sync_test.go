@@ -149,6 +149,8 @@ func TestSyncInstructions_RefusesUnreadableRulesAndKeepsPreviousCopy(t *testing.
 		{"similar pending heading", learnedRules + "\n## Pending changes\n\n- **Later**: text\n"},
 		{"rule after the pending heading", learnedRules + pendingRules + "\n- **Later**: text\n"},
 		{"rule between differently spaced pending headings", learnedRules + pendingRules + "\n- **Later**: text\n\n##  Pending Copilot Patterns\n"},
+		{"indented rule between pending headings", learnedRules + "\n## Pending Copilot Patterns\n  - **Later**: text\n" + pendingRules},
+		{"pending items between pending headings", learnedRules + pendingRules + pendingRules},
 		{"missing heading", strings.TrimPrefix(learnedRules, "# Learned\n") + pendingRules},
 		{"blank heading", strings.Replace(learnedRules, "# Learned", "# ", 1)},
 		{"second heading", learnedRules + "# Another\n"},
