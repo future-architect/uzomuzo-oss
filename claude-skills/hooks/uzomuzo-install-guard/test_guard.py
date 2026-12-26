@@ -788,6 +788,17 @@ class ShellScopeTest(unittest.TestCase):
             self.check(f"export npm_config_registry={self.PUBLIC}; (unset npm_config_registry); npm i internal",
                        [("internal", False)], cwd=app)
 
+    def test_unset_that_may_not_have_run_keeps_the_registry_unknown(self):
+        for command in ("false && unset npm_config_registry; npm i internal", "true || unset npm_config_registry; npm i internal",
+                        "false && unset npm_config_registry || npm i internal",
+                        "true || command unset npm_config_registry; npm i internal"):
+            self.check(command, [("internal", True)], self.PRIVATE_ENV)
+        # It ran for every command that `&&` joins to it.
+        self.check("true && unset npm_config_registry && npm i internal", [("internal", False)], self.PRIVATE_ENV)
+        # An unset that removes nothing leaves the registry known either way.
+        for command in ("true && unset OTHER; npm i x", "true || unset OTHER; npm i x", "true && unset -f f; npm i x"):
+            self.check(command, [("x", False)])
+
     def test_unset_of_a_function_keeps_the_variable(self):
         for command in ("unset -f npm_config_registry; npm i internal", "unset -n npm_config_registry; npm i internal",
                         "unset -f -- npm_config_registry && npm i internal"):

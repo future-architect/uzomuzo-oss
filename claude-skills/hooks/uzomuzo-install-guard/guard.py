@@ -457,7 +457,7 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
             continue
         # Commands in a pipeline or ending in `&` run in a subshell: their cd and export never reach the commands after.
         isolated = sep in ("|", "|&") or _next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&"
-        before = (shell.cwd, shell.cwd_known)
+        before = _fork(shell)
         try:
             _extract_simple(sep, seg, _fork(shell) if isolated else shell, result)
         except Exception as exc:  # one unreadable command must not hide the others
@@ -474,10 +474,11 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
             words = words[1:]
         head = os.path.basename(words[0])
         is_cd = head == "cd"
-        changes = is_cd or head == "export" or all(_ENV_ASSIGN.match(w) for w in words)
+        changes = (is_cd or head == "export" or (head == "unset" and shell != before)
+                   or all(_ENV_ASSIGN.match(w) for w in words))
         if changes and sep == "||":
             _forget_context(shell)
-        elif is_cd and (shell.cwd, shell.cwd_known) == before:
+        elif is_cd and (shell.cwd, shell.cwd_known) == (before.cwd, before.cwd_known):
             pass  # `cd .` and the like cannot fail
         elif is_cd or (changes and sep == "&&"):
             pending = True
