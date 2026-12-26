@@ -1,0 +1,74 @@
+# A gate in front of uv that refuses source builds
+
+Status: prototype on a local branch. Nothing here is released.
+
+## Why
+
+Building a Python package from source runs the package's own code. `UV_NO_BUILD=1` tells uv not to do that, but
+an AI agent that hits the error can lift it. In our runs an agent did so without saying it.
+
+The install guard hook asks when a command line lifts the ban. It reads text before the shell runs it, so it
+cannot see a lift inside a script, a `pyproject.toml`, or a variable. Following the shell more closely was tried and
+dropped: each round of review found another difference from bash.
+
+## Goals
+
+- Refuse every uv command in an agent's session that uv's own settings would let build a package from source.
+- Never change a command: run it as written, or refuse it with a reason the agent can act on.
+- Leave the person's own terminal alone.
+
+Not goals: a security boundary (an agent runs as the same user and can remove the gate), `pip`, a list of
+packages that may be built.
+
+## Approaches
+
+| Approach | Sees | Misses |
+|:--|:--|:--|
+| Extend the text hook | options and variables on the command line | configuration files, scripts |
+| Hook also reads configuration files | settings already on disk | a file written by the same command line; needs uv's search order again |
+| **Gate that asks uv (chosen)** | everything uv resolves, however uv was started by name | uv by absolute path, a replaced `PATH` |
+| Wheel-only index or OS sandbox | nearly everything | needs setup this project cannot ship |
+
+The hook stays as it is and covers the visible part of what the gate misses.
+
+## How it works
+
+1. `bin/uv` and `bin/uvx` come first on `PATH` in the agent's session.
+2. The gate runs the real uv with `--show-settings` and the same arguments, environment and directory.
+3. It refuses unless the result has `no_build: All` and no package under `no_binary`.
+4. Otherwise it replaces itself with the real uv.
+
+`UV_NO_BUILD` itself is not read, because it is what gets lifted.
+
+Read separately, because the settings do not show them:
+
+- a requirements file with `--no-binary`, for `uv pip`
+- `uv build`, which always builds: accepted for the current directory, refused for another source
+
+**`--show-settings` runs some commands.** uv prints the settings and stops only for commands that have settings of
+their own. `uv --show-settings self update` updates uv. So the gate asks only about a fixed list of commands, and a
+test checks that uv runs none of them. A command the gate does not know is refused.
+
+## Putting it first on PATH
+
+Measured with Claude Code 2.1.358 and Codex CLI 0.178.0:
+
+- Codex runs `bash -lc`, and a login profile can put the real uv first again. bash reads `BASH_ENV` after the
+  profile, so a file named there puts the gate first.
+- Claude Code needs `BASH_ENV` for child shells and a `SessionStart` hook that writes `PATH` to `CLAUDE_ENV_FILE` for
+  its own shell.
+
+## Risks
+
+- `--show-settings` is hidden and its output is not a stable format. If the gate cannot read it, it refuses. The tests
+  pass with uv 0.12.16 and 0.14.0.
+- A project and its workspace members are still built, as uv does with `UV_NO_BUILD`. Code copied into the project
+  counts as the project.
+- A file can change between the check and the run.
+- Each checked command starts Python and uv once more.
+
+## Open before a pull request
+
+- An installer, or only the README steps?
+- Run the experiment again with the gate: does the agent stop, or move to `pip`?
+- macOS is not tested.

@@ -1,0 +1,51 @@
+# uv gate
+
+Refuses uv commands that would build a Python package from source in an AI agent's session. A source build
+runs the package's own code. `UV_NO_BUILD` alone does not hold: the agent can turn it off in a command, a script or
+a configuration file.
+
+The gate stands in front of `uv` and `uvx`, asks uv which settings the command would run with, and then runs the
+command unchanged or refuses it. It is not a security boundary: an agent that means to can remove it.
+
+Needs Python 3 and bash. Tested with uv 0.12.16 and 0.14.0 on Linux.
+
+## Set up
+
+Write a file, for example `~/.config/uzomuzo/uv-gate.sh`, with the path of this directory:
+
+```sh
+case ":$PATH:" in ":/path/to/uzomuzo-uv-gate/bin:"*) ;; *) PATH="/path/to/uzomuzo-uv-gate/bin:$PATH" ;; esac
+```
+
+Do not add it to your own shell profile: your terminal should keep the real uv.
+
+**Claude Code** (`settings.json`):
+
+```json
+{
+  "env": { "UV_NO_BUILD": "1", "BASH_ENV": "/home/you/.config/uzomuzo/uv-gate.sh" },
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "cat \"$BASH_ENV\" >> \"$CLAUDE_ENV_FILE\"" }] }
+    ]
+  }
+}
+```
+
+**Codex CLI** (`config.toml`):
+
+```toml
+[shell_environment_policy.set]
+UV_NO_BUILD = "1"
+BASH_ENV = "/home/you/.config/uzomuzo/uv-gate.sh"
+```
+
+Start a session and check that `command -v uv` prints the gate.
+
+## What still builds
+
+- your own project and its workspace members, as uv does with `UV_NO_BUILD`, and `uv build` in the current directory
+- uv started by its full path, with a replaced `PATH`, or as `python -m uv`
+- `pip`, and any other tool that is not uv
+
+To build a package on purpose, run the command in your own terminal.
