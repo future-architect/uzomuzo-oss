@@ -1019,7 +1019,6 @@ class BuildBanTest(unittest.TestCase):
             "env -i PATH=/bin uv sync",
             "env - uv sync",
             "timeout 60 env UV_NO_BUILD=false uv sync",
-            "UV_NO_BUILD=$FLAG uv sync",
             "UV_NO_BUILD=false uv --color never sync",
             "UV_NO_BUILD=false uv tool --quiet run ruff",
             "UV_NO_BUILD=0 uv tool --color never install ruff",
@@ -1036,6 +1035,21 @@ class BuildBanTest(unittest.TestCase):
                 got = self.lifts(command)
                 self.assertEqual(len(got), 1, got)
                 self.assertIn("UV_NO_BUILD", got[0])
+
+    def test_a_value_the_hook_cannot_read_asks(self):
+        """The ban may still be in place here: the hook does not know what the variable holds."""
+        for command in ("UV_NO_BUILD=$FLAG uv sync", "UV_NO_BUILD=${FLAG:-1} uv sync", "export UV_NO_BUILD=$FLAG; uv sync",
+                        "env UV_NO_BUILD=$FLAG uv sync"):
+            for env in (self.BAN, {**self.BAN, "FLAG": "1"}):
+                with self.subTest(command=command, env=env):
+                    self.assertEqual(len(self.lifts(command, env)), 1)
+
+    def test_both_sides_of_a_condition_are_read(self):
+        """A lift asks even when the shell would skip it: the hook does not evaluate conditions."""
+        for condition in ("make ||", "make &&", "true ||", "false &&"):
+            with self.subTest(condition=condition):
+                self.assertEqual(len(self.lifts(f"{condition} UV_NO_BUILD=0 uv sync")), 1)
+                self.assertEqual(self.lifts(f"{condition} uv sync"), [])
 
     def test_commands_that_keep_the_ban_do_not_ask(self):
         cases = [
@@ -1131,8 +1145,11 @@ class BuildBanTest(unittest.TestCase):
 
     def test_a_clean_package_does_not_hide_the_lift(self):
         clean = {"pkg:pypi/six@1.16.0": {"package_age": {"new_package": False, "days": 900}}}
-        output, _ = self.run_guard("UV_NO_BUILD=false uv add six==1.16.0", clean)
+        output, rows = self.run_guard("UV_NO_BUILD=false uv add six==1.16.0", clean)
         self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], guard.ASK)
+        self.assertEqual([(r["name"], r.get("scanned"), r["decision"], r["command_decision"]) for r in rows],
+                         [("six", ["pkg:pypi/six@1.16.0", "pkg:pypi/six@1.16"], "none", guard.ASK),
+                          ("", None, guard.ASK, guard.ASK)])
 
     def test_a_malicious_record_still_refuses(self):
         output, _ = self.run_guard("UV_NO_BUILD=false uv add six==1.16.0", {"pkg:pypi/six@1.16.0": {"malicious": MAL_VER}})

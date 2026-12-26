@@ -93,6 +93,15 @@ uv commands that honor the variable (`add`, `remove`, `sync`, `lock`, `run`,
 `export`, `tree`, `tool install`, `tool run`, `tool upgrade`, `uvx`) and reads the value as uv 0.12.16 does: only
 `0`, `false`, `no`, `off`, `n` and `f`, in any case, turn it off.
 
+It also asks in two cases where the ban may still be in place, because the hook
+reads the command without running it:
+
+- The value is not written in the command: `UV_NO_BUILD=$FLAG uv sync` asks
+  whatever `FLAG` holds.
+- The uv command may not run: the hook reads both sides of `&&` and `||`, so
+  `make || UV_NO_BUILD=0 uv sync` asks, and so does
+  `true || UV_NO_BUILD=0 uv sync`, where uv never runs.
+
 It makes a lifted ban visible; it does not enforce the ban. These still build
 from source without a question:
 
@@ -309,7 +318,7 @@ logged as `pip install pyotp ***`); the per-package rows still have the names.
 | Variable | Default | Purpose |
 |---|---|---|
 | `UZOMUZO_BIN` | `uzomuzo` | the uzomuzo binary to run |
-| `UZOMUZO_INSTALL_GUARD_ASK` | `ask` | set to `deny` to refuse instead of asking, for agents that cannot ask (see [Codex CLI](#codex-cli)) |
+| `UZOMUZO_INSTALL_GUARD_ASK` | `ask` | set to `deny` to refuse instead of asking, for agents that cannot ask (see [Codex CLI](#codex-cli)); any other value means `ask` |
 | `UZOMUZO_INSTALL_GUARD_LOG` | `$XDG_CACHE_HOME/uzomuzo/install-guard.jsonl` | decision log path |
 
 ## Codex CLI
@@ -335,9 +344,12 @@ refused instead, with the reason passed to the agent. In
 }
 ```
 
-Codex skips a new or changed hook until you review and trust it. Refusing
-includes version ranges (`uv add 'x>=1'`), so the agent has to name an exact
-version. Checked with Codex CLI 0.178.0, for `uv` commands only.
+Codex skips a new or changed hook until you review and trust it. Version ranges
+(`uv add 'x>=1'`) are among the things the hook asks about, so they are refused
+too. A bare name (`uv add x`) and an exact version (`uv add x==1.2.3`) are not
+refused for how they are written; an exact version is the clearer choice,
+because that version is the one the hook checks. Checked with Codex CLI 0.178.0,
+for `uv` commands only.
 
 ## Tests
 
