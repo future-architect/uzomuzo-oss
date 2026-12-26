@@ -1022,6 +1022,7 @@ class BuildBanTest(unittest.TestCase):
             "UV_NO_BUILD=$FLAG uv sync",
             "UV_NO_BUILD=false uv --color never sync",
             "UV_NO_BUILD=false uv tool --quiet run ruff",
+            "UV_NO_BUILD=0 uv tool --color never install ruff",
             "UV_NO_BUILD=false uv tool upgrade ruff",
             "unset -v UV_NO_BUILD; uv sync",
             "{ unset UV_NO_BUILD; }; uv sync",
@@ -1085,7 +1086,11 @@ class BuildBanTest(unittest.TestCase):
                  "{ X; } | cat; uv sync", "{ X; uv sync; } | cat", "{ { X; }; } && uv sync", "X | cat; uv sync",
                  "X; { true; } | cat; uv sync", "{ X; } | cat; X; uv sync", "{ { X; } | cat; uv sync; }",
                  "X\nuv sync", "UV_NO_BUILD=0 uv sync; X; uv sync", "X; UV_NO_BUILD=1 uv sync",
-                 "X; env UV_NO_BUILD=1 uv sync", "X; env uv sync"]
+                 "X; env UV_NO_BUILD=1 uv sync", "X; env uv sync", "true | { X; uv sync; }",
+                 "true | { true; X; }; uv sync", "true | { { X; }; uv sync; }; uv sync", "{ { X; } }; uv sync",
+                 "{ X; } & uv sync", "unset UV_NO_BUILD; UV_NO_BUILD=0; X; uv sync",
+                 "UV_NO_BUILD=0; UV_NO_BUILD=$UV_NO_BUILD uv sync; X", "true | X; uv sync", "{ X | cat; uv sync; }",
+                 "{ true; X; } | { true; uv sync; }", "true && { X; }; uv sync", "{ X; }; true | { true; }; uv sync"]
         with tempfile.TemporaryDirectory() as d:
             fake = os.path.join(d, "uv")
             with open(fake, "w", encoding="utf-8") as fh:

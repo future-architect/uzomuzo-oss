@@ -407,7 +407,7 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
     # for any later command.
     pending = False
     stack: list[tuple[Shell, bool]] = []  # shells outside the open parentheses
-    groups: list[Shell] = []  # the shell as it was before each open `{`
+    groups: list[tuple[Shell, bool]] = []  # for each open `{`: the shell before it, and whether a pipe feeds it
     for k, (sep, seg) in enumerate(segments):
         if sep == "(":
             lead = seg[0]
@@ -432,19 +432,24 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
             _forget_context(shell)
             pending = False
         seg = list(seg)
-        for _ in itertools.takewhile(lambda w: w == "{", seg):  # `{ { a; }; }` opens two groups in one command
-            groups.append(_fork(shell))
+        opens = len(list(itertools.takewhile(lambda w: w == "{", seg)))  # `{ { a; }; }` opens two groups here
+        closes = len(list(itertools.takewhile(lambda w: w == "}", seg)))
+        groups += [(_fork(shell), sep in ("|", "|&") and i == 0) for i in range(opens)]  # a pipe feeds the outer one
         seg, group_end = _strip_compound(seg, sep, shell)
         if not seg:
-            before_group = groups.pop() if group_end and groups else None
-            if group_end and (_next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&"):
-                if before_group is not None:
+            closed, groups = groups[len(groups) - closes:], groups[:len(groups) - closes]
+            subshell = group_end and (_next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&")
+            if subshell or any(piped for _, piped in closed):
+                # `{ ...; } | cat`, `cat | { ...; }` and `{ ...; } &` run the group in a subshell: undo its changes.
+                if closed:
+                    outer = closed[0][0]
                     shell.env, shell.exported, shell.local_vars = (
-                        before_group.env, before_group.exported, before_group.local_vars)
-                _forget_context(shell)  # `{ ...; } | cat` and `{ ...; } &` run the group in a subshell
+                        dict(outer.env), set(outer.exported), dict(outer.local_vars))
+                _forget_context(shell)
             continue
         # Commands in a pipeline or ending in `&` run in a subshell: their cd and export never reach the commands after.
-        isolated = sep in ("|", "|&") or _next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&"
+        # The first command of a piped group shares its subshell with the rest of the group, so it is not isolated alone.
+        isolated = (sep in ("|", "|&") and not opens) or _next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&"
         before = (shell.cwd, shell.cwd_known)
         try:
             _extract_simple(sep, seg, _fork(shell) if isolated else shell, result)
@@ -609,7 +614,7 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
     assigned: list[tuple[str, str]] = []
     while seg and _ENV_ASSIGN.match(seg[0]):
         key, value = _split_assign(seg[0], {**shell.local_vars, **seg_env})
-        value = _keep_build_ban(key, value, seg_env)
+        value = _keep_build_ban(key, value, {**shell.local_vars, **seg_env})
         seg_env[key] = value
         assigned.append((key, value))
         seg = seg[1:]
@@ -651,6 +656,7 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
             shell.env_known = False  # un-exports a variable
         # Bash's export sees its own prefix assignments: `X=v export X` exports v.
         prefix = dict(assigned)
+        known_vars = {**shell.env, **shell.local_vars}
         for item in seg[1:]:
             if item.startswith("-"):
                 continue
@@ -665,7 +671,7 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
                     continue
             shell.exported.add(key)
             shell.local_vars.pop(key, None)
-            shell.env[key] = _keep_build_ban(key, value, shell.env)
+            shell.env[key] = _keep_build_ban(key, value, known_vars)
         return
     if head == "unset":
         if any(a.startswith("-") and "f" in a for a in seg[1:]):
@@ -694,7 +700,7 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
             result.notes.append(f"not checked: install under `{head}` is not read")
         return
     if head == "env":
-        inner_env, inner = _env_command(seg[1:], seg_env, shell.env)
+        inner_env, inner = _env_command(seg[1:], seg_env, {**shell.env, **shell.local_vars})
         if inner:
             _check_build_ban(os.path.basename(inner[0]), inner[1:], shell.session_env, inner_env, result)
     if head in ("sudo", "doas", "env", "xargs", "exec", "command", "builtin", "bash", "sh", "zsh", "dash", "ksh"):
@@ -709,7 +715,8 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
 # uv subcommands that honor UV_NO_BUILD, measured with uv 0.12.16. `uv pip` ignores the
 # variable, and `uv build` builds the project itself whether or not it is set.
 _UV_BAN_SUBCOMMANDS = {"add", "remove", "sync", "lock", "run", "export", "tree", "tool"}
-_UV_BAN_TOOL_SUBCOMMANDS = {"install", "run", "upgrade"}  # the others only list or remove tools
+_UV_BAN_TOOL_SUBCOMMANDS = {"install", "run", "upgrade"}
+_UV_TOOL_SUBCOMMANDS = _UV_BAN_TOOL_SUBCOMMANDS | {"list", "uninstall", "dir", "update-shell"}
 
 
 def _keep_build_ban(key: str, value: str, env: dict[str, str]) -> str:
@@ -734,7 +741,7 @@ def _check_build_ban(head: str, args: list[str], session_env: dict[str, str], en
         sub, _, rest = _subcommand(args, _UV_VALUE_OPTS, "uv")
         if sub not in _UV_BAN_SUBCOMMANDS:
             return
-        if sub == "tool" and _subcommand(rest, _UV_VALUE_OPTS, "uv")[0] not in _UV_BAN_TOOL_SUBCOMMANDS:
+        if sub == "tool" and next((a for a in rest if a in _UV_TOOL_SUBCOMMANDS), "") not in _UV_BAN_TOOL_SUBCOMMANDS:
             return
     if _uv_forbids_builds(env) and not _unexpanded(env["UV_NO_BUILD"]):
         return
