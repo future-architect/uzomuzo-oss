@@ -31,6 +31,21 @@ jobs:
       - name: Test install guard hook
         run: python3 -W error::ResourceWarning -m unittest discover -s claude-skills/hooks/uzomuzo-install-guard
 
+  uv-gate:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        uv: ["0.12.16", "0.14.0"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Test uv gate
+        run: |
+          python3 -m venv "$RUNNER_TEMP/uv"
+          "$RUNNER_TEMP/uv/bin/pip" install --quiet --only-binary :all: "uv==${{ matrix.uv }}"
+          UV_GATE_TEST_UV="$RUNNER_TEMP/uv/bin/uv" python3 -m unittest discover -s claude-skills/hooks/uzomuzo-uv-gate
+
   doc-examples:
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch'

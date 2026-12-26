@@ -1,6 +1,6 @@
 # A gate in front of uv that refuses source builds
 
-Status: prototype on a local branch. Nothing here is released.
+Status: implemented in `claude-skills/hooks/uzomuzo-uv-gate`.
 
 ## Why
 
@@ -71,9 +71,9 @@ Measured with Claude Code 2.1.358 and Codex CLI 0.178.0:
 - A file can change between the check and the run.
 - Each checked command starts Python and uv once more.
 
-## Open before a pull request
+## Decisions and gaps
 
-- An installer, or only the README steps?
+- There is no installer. The README gives the steps, because the setup changes the person's agent settings.
 - One task was run 6 times with Codex behind the gate: it stopped each time and did not move to `pip`. Other tasks and
   agents are not measured.
 - macOS is not tested.

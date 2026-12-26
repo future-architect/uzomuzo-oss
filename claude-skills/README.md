@@ -91,6 +91,10 @@ The skill accepts PURLs for every ecosystem `uzomuzo scan` supports. See "What h
 
 `/scan-before-add` runs only when the agent chooses to follow it. This Claude Code `PreToolUse` hook runs on every shell command instead: it reads the package names in `npm`, `pnpm`, `yarn`, `npx`, `pip` and `uv` install commands, scans them with `uzomuzo scan`, refuses a version with a malicious-package record, and asks you when the version to be installed cannot be pinned down or when a `uv` command turns off the session's ban on source builds (`UV_NO_BUILD`). It never grants permission on its own. See [`hooks/uzomuzo-install-guard/README.md`](hooks/uzomuzo-install-guard/README.md) for the settings snippet, the decision table and what it does not read.
 
+### `uzomuzo-uv-gate` — Refuse `uv` Commands That Would Build from Source
+
+The install guard reads the command line, so it cannot see a script or a configuration file that lifts the ban on source builds. This gate stands in front of `uv` and `uvx` in an agent's session, asks uv which settings the command would run with, and refuses the command when they allow a source build. It works with Claude Code and Codex CLI, needs a manual setup, and is not a security boundary. See [`hooks/uzomuzo-uv-gate/README.md`](hooks/uzomuzo-uv-gate/README.md) for the setup and for what still builds.
+
 ## Setup
 
 ### For your own project
