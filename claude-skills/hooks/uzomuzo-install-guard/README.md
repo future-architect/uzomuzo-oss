@@ -108,8 +108,9 @@ far a change reaches. So it also asks for some commands that keep the ban:
 - A side of `&&` or `||` that does not run: `true || UV_NO_BUILD=0 uv sync`
 - A value the hook cannot read: `UV_NO_BUILD=$FLAG uv sync`
 - Rare forms that change nothing: `unset -n UV_NO_BUILD`,
-  `UV_NO_BUILD=0 command` or `builtin` without a command to run, and a `case`
-  pattern spelled like a uv command or an assignment
+  `UV_NO_BUILD=0 command` or `builtin` without a command to run, a `case`
+  pattern spelled like a uv command or an assignment, and a change next to the
+  definition of a function named `uvx` (`uvx() { :; }; unset UV_NO_BUILD`)
 
 A change made for another command only does not ask: `UV_NO_BUILD=0 make; uv sync`.
 
