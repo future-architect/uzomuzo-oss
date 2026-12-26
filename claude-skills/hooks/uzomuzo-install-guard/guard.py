@@ -112,7 +112,7 @@ _PIP_FLAG_OPTS = {
 }
 _UV_VALUE_OPTS = _PIP_VALUE_OPTS | {
     "--index", "--default-index", "--directory", "--project", "--package", "--optional", "--extra",
-    "--script", "--branch", "--tag", "--rev", "-p", "--config-file", "--index-strategy",
+    "--script", "--branch", "--tag", "--rev", "-p", "--config-file", "--index-strategy", "--no-binary-package",
 }
 
 
@@ -399,8 +399,11 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
             result.notes.append("not checked: the command could not be read without a shell")
         return result
     try:
-        if _uv_forbids_builds(env.get("UV_NO_BUILD")) and _lifts_build_ban(segments):
-            result.asks.append(_BUILD_BAN_REASON)
+        if _uv_forbids_builds(env.get("UV_NO_BUILD")):
+            if _lifts_build_ban(segments):
+                result.asks.append(_BUILD_BAN_REASON)
+            elif _exempts_a_package(segments):
+                result.asks.append(_EXEMPTION_REASON)
     except Exception as exc:  # this check must not hide the packages
         result.notes.append(f"not checked: whether the command turns off UV_NO_BUILD ({type(exc).__name__})")
     shell = Shell(cwd=cwd, env=dict(env), home=home, oldpwd=env.get("OLDPWD", ""), exported=set(env))
@@ -705,11 +708,15 @@ _UV_SUBCOMMANDS = _UV_BAN_SUBCOMMANDS | {"auth", "build", "cache", "format", "he
 _UV_BAN_TOOL_SUBCOMMANDS = {"install", "run", "upgrade"}
 _UV_TOOL_SUBCOMMANDS = _UV_BAN_TOOL_SUBCOMMANDS | {"list", "uninstall", "dir", "update-shell"}
 
-_BUILD_BAN_REASON = (
-    "this command line turns off UV_NO_BUILD, or may do so, and runs uv. The session sets UV_NO_BUILD so that uv does "
+_BAN_PURPOSE = (
+    "The session sets UV_NO_BUILD so that uv does "
     "not build packages from source: a source build runs the package's own code on this machine. If this is refused, "
     "keep the setting: use a release that has a wheel if the person left that choice to you, or tell the person what "
     "was blocked")
+_BUILD_BAN_REASON = "this command line turns off UV_NO_BUILD, or may do so, and runs uv. " + _BAN_PURPOSE
+_EXEMPTION_REASON = (
+    "this command line runs uv and names a package with --no-binary-package or UV_NO_BINARY_PACKAGE, or may do so. uv "
+    "builds that package from source even while UV_NO_BUILD is set. " + _BAN_PURPOSE)
 
 
 def _uv_forbids_builds(value: str | None) -> bool:
@@ -741,12 +748,49 @@ def _lifts_build_ban(segments: list[tuple[str, list[str]]]) -> bool:
     return lifted and uses_ban
 
 
-def _read_command(seg: list[str]) -> tuple[bool | None, list[str], bool]:
-    """Read past keywords, assignments and wrappers to the command that runs.
+def _exempts_a_package(segments: list[tuple[str, list[str]]]) -> bool:
+    """True when a uv command in this command line may name a package that uv builds in spite of UV_NO_BUILD.
 
-    Returns what is set for this command alone (True: the ban, False: no ban, None: whatever the shell has),
-    the command's words, and whether it runs in the shell itself, where it can change the shell's variables.
+    Setting UV_NO_BUILD again does not help, so this is read apart from `_lifts_build_ban`, with the same reach:
+    a name written for one command counts for that command, any other for every uv command in the line.
     """
+    named = uses_ban = False
+    for sep, seg in segments:
+        if sep in ("(", ")"):
+            continue
+        _, words, in_shell = _read_command(seg)
+        head = os.path.basename(words[0]) if words else ""
+        run = _skip_keywords(seg)
+        for_command = any(_names_exempt_package(w) for w in run[:len(run) - len(words)])
+        if not words:
+            named |= in_shell and for_command
+        elif in_shell and head in ("export", "declare", "typeset", "readonly", "local"):
+            named |= for_command or any(_names_exempt_package(w) for w in words[1:])
+        elif _honors_build_ban(head, words[1:]):
+            if for_command or _has_exempting_option(words[1:]):
+                return True
+            uses_ban = True
+    return named and uses_ban
+
+
+def _has_exempting_option(args: list[str]) -> bool:
+    """True when `--no-binary-package` has a value; uv refuses a blank one."""
+    for i, arg in enumerate(args):
+        name, joined, value = arg.partition("=")
+        if name == "--no-binary-package" and (value if joined else "".join(args[i + 1:i + 2])).strip():
+            return True
+    return False
+
+
+def _names_exempt_package(word: str) -> bool:
+    """True for an assignment that puts a name in UV_NO_BINARY_PACKAGE; uv reads a blank value as no name."""
+    name, _, value = word.partition("=")
+    return name in ("UV_NO_BINARY_PACKAGE", "UV_NO_BINARY_PACKAGE+") and bool(value.strip()) and value not in (
+        "$UV_NO_BINARY_PACKAGE", "${UV_NO_BINARY_PACKAGE}")
+
+
+def _skip_keywords(seg: list[str]) -> list[str]:
+    """The words after shell keywords; none for the header of a loop or `case`, which runs no command."""
     words = list(seg)
     while words:
         if words[0] in ("for", "select", "case"):
@@ -759,6 +803,16 @@ def _read_command(seg: list[str]) -> tuple[bool | None, list[str], bool]:
             words = words[1:]
         else:
             break
+    return words
+
+
+def _read_command(seg: list[str]) -> tuple[bool | None, list[str], bool]:
+    """Read past keywords, assignments and wrappers to the command that runs.
+
+    Returns what is set for this command alone (True: the ban, False: no ban, None: whatever the shell has),
+    the command's words, and whether it runs in the shell itself, where it can change the shell's variables.
+    """
+    words = _skip_keywords(seg)
     keeps: bool | None = None
     while words and _ENV_ASSIGN.match(words[0]):
         keeps = _assigned(words[0], keeps)
@@ -840,6 +894,9 @@ def _honors_build_ban(head: str, args: list[str]) -> bool:
         return head == "uvx"
     words, _ = split_options(args, _UV_VALUE_OPTS)
     sub = next((w for w in words if w in _UV_SUBCOMMANDS), "")
+    own = args[:args.index("--")] if "--" in args else args
+    if sub not in ("run", "tool") and ("--help" in own or "-h" in own):
+        return False  # uv only prints its usage; after `run` the option can belong to the program
     if sub == "tool":
         return next((w for w in words if w in _UV_TOOL_SUBCOMMANDS), "") in _UV_BAN_TOOL_SUBCOMMANDS
     return sub in _UV_BAN_SUBCOMMANDS
