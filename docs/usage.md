@@ -817,6 +817,12 @@ Setting `GITHUB_TOKEN` adds:
 
 Without commit history, a package that commits but rarely publishes to a registry can be classified as **Stalled**, and an archived repository can go unnoticed. `--fail-on archived` and `--fail-on disabled` refuse to run without a token.
 
+When GitHub answers that the repository a package names does not exist, the package is assessed as in a run without a token. GitHub gives the same answer for a deleted repository and for a private one the token cannot see. The warning `github_repositories_not_found` on stderr gives the number of such repositories and lists up to ten; it follows `LOG_LEVEL`, so `LOG_LEVEL=error` hides it.
+
+For such a repository, the `archived` fact is set only when a Scorecard result reports it, and the `disabled` fact is never set. `--fail-on` can still fail the scan for another reason, such as a malicious version.
+
+Other GitHub failures (authentication, permissions, rate limit, timeout, or a failed check for a renamed repository) are recorded as an analysis error. Exception: when deps.dev does not know the package either, the scan can continue without reporting the GitHub failure.
+
 The token requires no special scopes for public repositories — a default `GITHUB_TOKEN` from GitHub Actions or `gh auth login` is sufficient.
 
 ```bash
@@ -848,7 +854,7 @@ Environment variable-centric (12-factor). Unset / 0 falls back to safe defaults.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `GITHUB_BASE_URL` | API base (for GitHub Enterprise) | `https://api.github.com` |
+| `GITHUB_BASE_URL` | API base (for GitHub Enterprise). The check for a renamed repository still reads its page on the public `github.com` | `https://api.github.com` |
 | `GITHUB_TIMEOUT` | Per-request timeout (Go duration, e.g., `45s`) | `45s` |
 | `GITHUB_MAX_RETRIES` | Transient failure retry count | `3` |
 | `GITHUB_MAX_CONCURRENCY` | GitHub concurrent request limit | `20` |

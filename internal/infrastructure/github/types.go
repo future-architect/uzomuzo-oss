@@ -1,5 +1,10 @@
 package github
 
+import (
+	"encoding/json"
+	"fmt"
+)
+
 // GraphQLRequest represents the structure for GraphQL requests
 type GraphQLRequest struct {
 	Query     string                 `json:"query"`
@@ -119,7 +124,33 @@ type User struct {
 
 // GraphQLError represents the structure for GraphQL errors
 type GraphQLError struct {
+	// Type is GitHub's error category (e.g., "NOT_FOUND", "FORBIDDEN"). Empty when absent or unreadable.
+	Type    string `json:"type"`
 	Message string `json:"message"`
+	// Path names the response field the error belongs to: field names and list indexes.
+	// Empty when absent or unreadable.
+	Path []any `json:"path"`
+}
+
+// UnmarshalJSON reads type and path on their own, so that a malformed one does not hide
+// the message.
+func (e *GraphQLError) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Type    json.RawMessage `json:"type"`
+		Message string          `json:"message"`
+		Path    json.RawMessage `json:"path"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("failed to decode GraphQL error: %w", err)
+	}
+	*e = GraphQLError{Message: raw.Message}
+	if err := json.Unmarshal(raw.Type, &e.Type); err != nil {
+		e.Type = ""
+	}
+	if err := json.Unmarshal(raw.Path, &e.Path); err != nil {
+		e.Path = nil
+	}
+	return nil
 }
 
 // RateLimit represents GitHub API rate limit information

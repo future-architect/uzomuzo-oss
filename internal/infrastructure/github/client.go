@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -65,21 +66,21 @@ func NewClient(cfg *config.Config) *Client {
 		},
 	}
 
-	retryConfig := httpclient.RetryConfig{
-		MaxRetries:        githubCfg.MaxRetries,
-		BaseBackoff:       1 * time.Second,
-		MaxBackoff:        60 * time.Second,
-		RetryOn5xx:        true,
-		RetryOnNetworkErr: true,
-	}
-
 	return &Client{
 		token:          githubCfg.Token,
 		config:         githubCfg,
 		appConfig:      cfg,
 		appTimeoutSecs: cfg.App.TimeoutSeconds,
-		httpClient:     httpclient.NewClient(baseClient, retryConfig),
+		httpClient:     httpclient.NewClient(baseClient, retryConfig(githubCfg)),
 	}
+}
+
+// SetTransport replaces the HTTP transport and keeps the timeout and retry settings (tests).
+func (c *Client) SetTransport(rt http.RoundTripper) {
+	if rt == nil {
+		return
+	}
+	c.httpClient = httpclient.NewClient(&http.Client{Timeout: c.config.Timeout, Transport: rt}, retryConfig(c.config))
 }
 
 // FetchBasicRepositoryInfo fetches lightweight repository information (no dependency manifests).
@@ -235,7 +236,11 @@ func (c *Client) FetchDetailedRepositoryInfo(ctx context.Context, owner, repo st
 // the primary languages used in a repository. Returns a map of language -> bytes.
 // This works without a token (unauthenticated: 60 req/h rate limit).
 func (c *Client) FetchRepoLanguages(ctx context.Context, owner, repo string) (map[string]int, error) {
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/languages", owner, repo)
+	baseURL := strings.TrimRight(c.config.BaseURL, "/")
+	if baseURL == "" {
+		baseURL = "https://api.github.com"
+	}
+	apiURL := fmt.Sprintf("%s/repos/%s/%s/languages", baseURL, owner, repo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
@@ -262,6 +267,16 @@ func (c *Client) FetchRepoLanguages(ctx context.Context, owner, repo string) (ma
 		return nil, fmt.Errorf("failed to decode languages response: %w", err)
 	}
 	return languages, nil
+}
+
+func retryConfig(cfg *config.GitHubConfig) httpclient.RetryConfig {
+	return httpclient.RetryConfig{
+		MaxRetries:        cfg.MaxRetries,
+		BaseBackoff:       1 * time.Second,
+		MaxBackoff:        60 * time.Second,
+		RetryOn5xx:        true,
+		RetryOnNetworkErr: true,
+	}
 }
 
 // MaxTopics caps the number of topics retained from a GraphQL response. Matches
@@ -334,12 +349,7 @@ func (c *Client) executeGraphQLQuery(ctx context.Context, query string, variable
 	}
 
 	if len(graphqlResp.Errors) > 0 {
-		// Detect common not-found pattern to enable fallback handling upstream
-		msgAll := strings.ToLower(fmt.Sprintf("%v", graphqlResp.Errors))
-		if strings.Contains(msgAll, "could not resolve to a repository") || strings.Contains(msgAll, "not_found") {
-			return nil, common.NewResourceNotFoundError("repository not found").WithContext("errors", graphqlResp.Errors)
-		}
-		return nil, common.NewFetchError("GraphQL query returned errors", nil).WithContext("graphql_errors", graphqlResp.Errors)
+		return nil, classifyGraphQLErrors(graphqlResp.Errors)
 	}
 
 	// Check and handle rate limit information
@@ -366,11 +376,50 @@ func (c *Client) executeGraphQLQuery(ctx context.Context, query string, variable
 	return &graphqlResp.Data.Repository, nil
 }
 
+// ErrRepositoryLookupInconclusive marks a "not found" response that does not prove the
+// repository is missing: it reports another error too, does not name what is missing, or
+// has only a message that saysRepositoryNotFound recognizes.
+var ErrRepositoryLookupInconclusive = errors.New("the response does not tell whether the repository exists")
+
+// classifyGraphQLErrors turns the errors of a GraphQL response into a typed error.
+// "Not found" needs every error to say so about the repository itself. GitHub gives that
+// answer both for a repository that does not exist and for a private one the token
+// cannot see.
+func classifyGraphQLErrors(errs []GraphQLError) error {
+	missing, unclear := 0, false
+	for _, e := range errs {
+		switch {
+		case e.Type == "RATE_LIMITED" || e.Type == "RATE_LIMIT":
+			return common.NewRateLimitError("GitHub API rate limit exceeded", nil).WithContext("graphql_errors", errs)
+		case e.Type == "NOT_FOUND" && len(e.Path) == 1 && e.Path[0] == "repository":
+			missing++
+		case e.Type == "NOT_FOUND" && len(e.Path) == 0, saysRepositoryNotFound(e.Message):
+			unclear = true
+		}
+	}
+	switch {
+	case missing == len(errs):
+		return common.NewResourceNotFoundError("repository not found").WithContext("errors", errs)
+	case missing > 0 || unclear:
+		return common.NewFetchError("GraphQL query returned errors", ErrRepositoryLookupInconclusive).WithContext("graphql_errors", errs)
+	default:
+		return common.NewFetchError("GraphQL query returned errors", nil).WithContext("graphql_errors", errs)
+	}
+}
+
+// saysRepositoryNotFound reports whether the message contains one of two known wordings,
+// ignoring case. Other wordings, such as "Repository not found", are not recognized. The
+// text alone never proves that a repository is missing; it only makes the answer
+// inconclusive.
+func saysRepositoryNotFound(message string) bool {
+	m := strings.ToLower(message)
+	return strings.Contains(m, "could not resolve to a repository") || strings.Contains(m, "not_found")
+}
+
 // graphqlEndpoint resolves the GraphQL endpoint from GitHubConfig.BaseURL using the
 // same TrimRight + fallback pattern used by some REST helpers (e.g., contents.go), so
 // GraphQL requests can be redirected to GHES or httptest fixtures via BaseURL.
-// Note: not all REST callers honor BaseURL yet (e.g., FetchRepoLanguages hardcodes
-// api.github.com); this function only governs the GraphQL path.
+// This function only governs the GraphQL path; REST callers append to BaseURL themselves.
 //
 // Suffix translation: a BaseURL ending in "/api/v3" (the canonical GHES REST root)
 // is rewritten to "/api/graphql"; any other base value gets "/graphql" appended.
@@ -404,36 +453,67 @@ func forkSourceFromRepoInfo(info *RepositoryInfo) string {
 	return ""
 }
 
-// normalizeRepoURL follows GitHub redirects for a repository HTML URL and returns the final URL.
-// Best-effort; returns empty string on failure.
-func (c *Client) normalizeRepoURL(ctx context.Context, raw string) string {
-	if raw == "" {
-		return ""
-	}
-	// Ensure scheme
-	urlStr := raw
-	if !strings.HasPrefix(urlStr, "http://") && !strings.HasPrefix(urlStr, "https://") {
-		urlStr = "https://" + urlStr
-	}
-	u, err := url.Parse(urlStr)
-	if err != nil || !common.IsGitHubHost(u.Hostname()) {
-		return ""
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
+// fetchRenamedRepository looks for the new location of a repository the API did not
+// find. It returns notFound only when the API and the last page reached agree that the
+// repository is missing. A failed or contradictory check gives a different error, so
+// that the caller does not take it for a missing repository.
+func (c *Client) fetchRenamedRepository(ctx context.Context, owner, repo string, notFound error) (*RepositoryInfo, error) {
+	finalURL, status, err := c.normalizeRepoURL(ctx, githubRepoURL(owner, repo))
 	if err != nil {
-		return ""
+		return nil, fmt.Errorf("failed to check whether the repository was renamed: %w", err)
+	}
+	newOwner, newRepo, ok := repoFromPageURL(finalURL)
+	if !ok {
+		return nil, common.NewFetchError("the repository page redirects to a page that is not a GitHub repository", nil)
+	}
+	if !strings.EqualFold(newOwner, owner) || !strings.EqualFold(newRepo, repo) {
+		// The page request carries no token, so a private repository is a 404 there
+		// even when the API can read it. Always ask the API for the new name.
+		info, err := c.FetchBasicRepositoryInfo(ctx, newOwner, newRepo)
+		if !common.IsResourceNotFoundError(err) {
+			return info, err
+		}
+	}
+	if status != http.StatusNotFound {
+		return nil, common.NewFetchError("the GitHub API did not find the repository, but its page is not missing", nil).
+			WithContext("status_code", status)
+	}
+	return nil, notFound
+}
+
+// repoFromPageURL reads owner and name from the address of a repository's main page.
+// Unlike common.ExtractGitHubOwnerRepo, which it uses for the names, it rejects longer
+// paths, such as the SSO page /orgs/<name>/sso.
+func repoFromPageURL(u *url.URL) (owner, repo string, ok bool) {
+	if strings.Count(strings.Trim(u.Path, "/"), "/") != 1 {
+		return "", "", false
+	}
+	owner, repo, err := common.ExtractGitHubOwnerRepo(u.String())
+	return owner, repo, err == nil
+}
+
+// normalizeRepoURL follows GitHub redirects for a repository HTML URL and returns the
+// final URL with its HTTP status.
+func (c *Client) normalizeRepoURL(ctx context.Context, raw string) (*url.URL, int, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, 0, common.NewFetchError("failed to parse repository URL", err)
+	}
+	if !common.IsGitHubHost(u.Hostname()) {
+		return nil, 0, common.NewValidationError("not a GitHub repository URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return nil, 0, common.NewFetchError("failed to create repository page request", err)
 	}
 	req.Header.Set("User-Agent", "uzomuzo-github-client/1.0 (+https://github.com/future-architect/uzomuzo-oss)")
 	resp, err := c.httpClient.Do(ctx, req)
 	if err != nil {
-		return ""
+		return nil, 0, fmt.Errorf("failed to fetch repository page: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.CopyN(io.Discard, resp.Body, 1024) // best-effort drain before close
-	if resp.Request != nil && resp.Request.URL != nil {
-		return resp.Request.URL.String()
-	}
-	return ""
+	return resp.Request.URL, resp.StatusCode, nil
 }
 
 // primaryLanguageName returns the GitHub-reported primary language name, or "" when

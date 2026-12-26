@@ -1,0 +1,13 @@
+{
+  "data": {
+    "repository": {
+      "isArchived": true,
+      "stargazerCount": 7
+    },
+    "rateLimit": {
+      "cost": 1,
+      "remaining": 4999,
+      "resetAt": "2030-01-01T00:00:00Z"
+    }
+  }
+}

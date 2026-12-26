@@ -1,0 +1,14 @@
+{
+  "data": {
+    "repository": null
+  },
+  "errors": [
+    {
+      "type": "INTERNAL",
+      "path": [
+        "repository"
+      ],
+      "message": "Something went wrong"
+    }
+  ]
+}

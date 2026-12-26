@@ -1,0 +1,16 @@
+{
+  "data": {
+    "repository": null,
+    "rateLimit": {
+      "cost": 1,
+      "remaining": 4999,
+      "resetAt": "2030-01-01T00:00:00Z"
+    }
+  },
+  "errors": [
+    {
+      "type": "NOT_FOUND",
+      "message": "Could not resolve to a Repository with the name 'example-owner/example-repo'."
+    }
+  ]
+}

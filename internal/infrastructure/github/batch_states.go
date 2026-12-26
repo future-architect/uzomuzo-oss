@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -62,14 +63,9 @@ func (c *Client) FetchRepositoryStates(ctx context.Context, analyses map[string]
 			)
 		}
 		// Set default values for all analyses instead of failing.
-		// Preserve IsArchived if already set from Scorecard data (deps.dev fallback).
 		for _, analysis := range analyses {
 			if analysis != nil {
-				if analysis.RepoState == nil {
-					analysis.RepoState = &domain.RepoState{}
-				}
-				// Don't overwrite IsArchived — it may already be true via Scorecard "Maintained" check
-				analysis.RepoState.IsDisabled = false
+				setDefaultRepoState(analysis)
 			}
 		}
 		return nil
@@ -99,9 +95,17 @@ func (c *Client) FetchRepositoryStates(ctx context.Context, analyses map[string]
 	// Fetch repository states in parallel
 	repoStates, repoErrors, repoMetas := c.fetchRepositoryStatesBatch(ctx, repoURLs)
 
+	warnRepositoriesNotFound(repoErrors)
+
 	// Update analyses with fetched repository states and errors; enrich Repository metadata if available
 	for _, analysis := range analyses {
 		if analysis == nil || analysis.RepoURL == "" {
+			continue
+		}
+		if common.IsResourceNotFoundError(repoErrors[analysis.RepoURL]) {
+			// Not a failed lookup: GitHub has no data, so leave the analysis as a run
+			// without a token does.
+			setDefaultRepoState(analysis)
 			continue
 		}
 		if repoState, exists := repoStates[analysis.RepoURL]; exists {
@@ -116,7 +120,7 @@ func (c *Client) FetchRepositoryStates(ctx context.Context, analyses map[string]
 				analysis.Error = repoError
 			} else {
 				slog.Debug("github_repo_error_preserved_existing",
-					"repo_url", analysis.RepoURL,
+					"repo_url", loggableRepoURL(analysis.RepoURL),
 					"github_error", repoError,
 					"existing_error", analysis.Error,
 				)
@@ -168,6 +172,52 @@ func (c *Client) FetchRepositoryStates(ctx context.Context, analyses map[string]
 	}
 
 	return nil
+}
+
+// setDefaultRepoState fills the state of a repository GitHub gave no data for.
+// It keeps IsArchived, which the Scorecard "Maintained" check may have set.
+func setDefaultRepoState(analysis *domain.Analysis) {
+	if analysis.RepoState == nil {
+		analysis.RepoState = &domain.RepoState{}
+	}
+	analysis.RepoState.IsDisabled = false
+}
+
+// warnRepositoriesNotFound names the repositories whose state was not checked,
+// because their analyses carry no error that would say so.
+func warnRepositoriesNotFound(repoErrors map[string]error) {
+	const maxListed = 10
+	var urls []string
+	for repoURL, err := range repoErrors {
+		if common.IsResourceNotFoundError(err) {
+			// GitHub ignores letter case in names, so one repository is listed once.
+			urls = append(urls, strings.ToLower(loggableRepoURL(repoURL)))
+		}
+	}
+	if len(urls) == 0 {
+		return
+	}
+	slices.Sort(urls)
+	urls = slices.Compact(urls)
+	slog.Warn("github_repositories_not_found",
+		"detail", "Deleted, or private and not visible to this token. Commit history and repository state are not checked for them.",
+		"count", len(urls),
+		"first_repo_urls", urls[:min(len(urls), maxListed)])
+}
+
+// githubRepoURL builds the web address of a repository.
+func githubRepoURL(owner, repo string) string {
+	return "https://github.com/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
+}
+
+// loggableRepoURL rebuilds raw from its owner and repository name. Package
+// metadata supplies raw, so it can carry credentials that must not be logged.
+func loggableRepoURL(raw string) string {
+	owner, repo, err := common.ExtractGitHubOwnerRepo(raw)
+	if err != nil {
+		return "(unparsable repository URL)"
+	}
+	return githubRepoURL(owner, repo)
 }
 
 // isGitHubRepositoryURL reports whether raw identifies a GitHub repository.
@@ -271,11 +321,11 @@ func (c *Client) fetchRepositoryStatesBatch(ctx context.Context, repoURLs []stri
 			if common.IsRateLimitError(result.err) {
 				rateLimitExceeded = true
 				slog.Error("GitHub API rate limit exceeded during batch processing",
-					"repo_url", result.repoURL,
+					"repo_url", loggableRepoURL(result.repoURL),
 					"error", result.err)
 			} else {
 				slog.Debug("Failed to fetch repository state",
-					"repo_url", result.repoURL,
+					"repo_url", loggableRepoURL(result.repoURL),
 					"error", result.err)
 			}
 			errs[result.repoURL] = result.err
@@ -361,18 +411,8 @@ func (c *Client) githubWorker(ctx context.Context, batchCancel context.CancelFun
 
 		repoInfo, err := c.FetchBasicRepositoryInfo(repoCtx, owner, repo)
 		if err != nil {
-			// If repo not found, try to follow redirect to new location once
 			if common.IsResourceNotFoundError(err) {
-				if norm := c.normalizeRepoURL(repoCtx, repoURL); norm != "" && norm != repoURL {
-					if o2, r2, perr := common.ExtractGitHubOwnerRepo(norm); perr == nil {
-						if ri2, e2 := c.FetchBasicRepositoryInfo(repoCtx, o2, r2); e2 == nil {
-							repoInfo = ri2
-							err = nil
-						} else {
-							err = e2
-						}
-					}
-				}
+				repoInfo, err = c.fetchRenamedRepository(repoCtx, owner, repo, err)
 			}
 			if err != nil {
 				// Enhanced error handling with context information
@@ -389,6 +429,8 @@ func (c *Client) githubWorker(ctx context.Context, batchCancel context.CancelFun
 				} else if common.IsRateLimitError(err) {
 					enhancedErr = common.NewRateLimitError("GitHub API rate limit exceeded", err).
 						WithContext("repository", fmt.Sprintf("%s/%s", owner, repo))
+				} else if common.IsResourceNotFoundError(err) {
+					enhancedErr = err // keep the type: the caller does not treat it as a failure
 				} else {
 					enhancedErr = common.NewFetchError("GitHub API request failed", err).
 						WithContext("repository", fmt.Sprintf("%s/%s", owner, repo))

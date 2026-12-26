@@ -177,6 +177,7 @@ func IsValidGitHubURL(urlStr string) bool {
 //   - https://github.com/owner/repo
 //   - http://github.com/owner/repo
 //   - github.com/owner/repo
+//   - //github.com/owner/repo
 //   - owner/repo
 //   - git@github.com:owner/repo(.git)?
 //   - git+ssh://git@github.com/owner/repo
@@ -205,11 +206,15 @@ func ExtractGitHubOwnerRepo(raw string) (string, string, error) {
 
 	// Handle three general shapes after normalization:
 	//  a) Full URL: http(s)://<host>/owner/repo[/...]
-	//  b) Host path: github.com/owner/repo[/...]
+	//  b) Host path: [//]github.com/owner/repo[/...], parsed as a full URL
 	//  c) Owner/repo
 	var host string
 	var path string
 
+	bare, protocolRelative := strings.CutPrefix(norm, "//")
+	if h, rest, _ := strings.Cut(bare, "/"); protocolRelative || IsGitHubHost(h) {
+		norm = EnsureURLScheme(h + ownerRepoPath(rest))
+	}
 	if strings.HasPrefix(norm, "http://") || strings.HasPrefix(norm, "https://") {
 		u, err := url.Parse(norm)
 		if err != nil || u.Host == "" {
@@ -217,10 +222,6 @@ func ExtractGitHubOwnerRepo(raw string) (string, string, error) {
 		}
 		host = u.Hostname()
 		path = strings.Trim(u.Path, "/")
-	} else if strings.HasPrefix(norm, "github.com/") {
-		host = "github.com"
-		path = strings.TrimPrefix(norm, "github.com/")
-		path = strings.Trim(path, "/")
 	} else {
 		// Treat as owner/repo
 		host = "github.com"
@@ -316,4 +317,24 @@ func MapApacheHostedToGitHub(raw string) string {
 		}
 	}
 	return ""
+}
+
+// ownerRepoPath returns the start of an escaped URL path, up to the segment that
+// completes owner and repo, so that a bad escape further back does not matter.
+// Segments that decode to slashes only do not count.
+func ownerRepoPath(escaped string) string {
+	var path strings.Builder
+	names := 0
+	for segment := range strings.SplitSeq(escaped, "/") {
+		path.WriteString("/" + segment)
+		decoded, err := url.PathUnescape(segment)
+		if err != nil {
+			break // the caller's url.Parse rejects it
+		}
+		names += len(strings.FieldsFunc(decoded, func(r rune) bool { return r == '/' }))
+		if names >= 2 {
+			break
+		}
+	}
+	return path.String()
 }
