@@ -47,7 +47,8 @@ Start a session and check that `command -v uv` prints the gate.
 - With uv 0.12, `uv pip install`, `sync` and `compile` need `--only-binary :all:`: that version of `uv pip` ignores
   `UV_NO_BUILD`. uv 0.14 reads it, and the option is not needed.
 - A script or a requirements file for `uv pip` must be a file on disk or standard input, not `<(...)`.
-- A uv subcommand that the gate does not know is refused.
+- A top-level uv command that the gate does not know is refused. For `uv pip`, `uv tool` and `uv workspace` it checks
+  the subcommands that can build and passes the others on.
 - A script or a `--config-file` that is a pipe is refused, because the gate and uv would both have to read it. The gate
   does not look for a pipe named `uv.toml` or `pyproject.toml`; with one, the command waits.
 - `uv run -` starts when its input ends, even when uv would reject the other options at once.
@@ -55,7 +56,8 @@ Start a session and check that `command -v uv` prints the gate.
 ## What still builds
 
 - your own project, its workspace members and editable installs of a local directory (`-e`), as uv does with
-  `UV_NO_BUILD`, and `uv build` in the current directory
+  `UV_NO_BUILD`
+- `uv build` for the current directory and any directory below it, including a separate project
 - uv started by its full path, with a replaced `PATH`, or as `python -m uv`
 - `pip`, and any other tool that is not uv
 

@@ -153,6 +153,11 @@ class GateTest(unittest.TestCase):
             "uv run --no-project --env-file '' -- python -c 'print(1)'",
             "echo '# x' > c.toml; uv --config-file /proc/self/cwd/c.toml run --no-project true",
             "echo '# x' > r.in; echo '-r ${DEPS}' > o.in; DEPS=r.in uv pip compile --only-binary :all: o.in",
+            "mkdir r; echo '# x' > 'r/my d.in'; echo '-r \"my d.in\"' > r/q.in; uv pip compile --only-binary :all: r/q.in",
+            "mkdir r; echo '# x' > 'r/my d.in'; echo '-r ${PROJECT_ROOT}/r/my d.in' > r/p.in; uv pip compile --only-binary :all: r/p.in",
+            "mkdir r; echo '# x' > 'r/my d.in'; echo \"-r file://$PWD/r/my%20d.in\" > r/u.in; uv pip compile --only-binary :all: r/u.in",
+            "mkdir python; uv run --no-project python -c 'print(1)'",
+            "mkdir tool; echo 'print(1)' > tool/__main__.py; uv run --no-project ./tool",
             "echo '# x' > 'a\\b\"c.in'; uv pip compile --only-binary :all: 'a\\b\"c.in'",
             "uv workspace list", "uv sync --help", "uv run --no-project python -c 'print(1)'",
         ]
@@ -210,7 +215,8 @@ class GateTest(unittest.TestCase):
 
     def test_lets_a_project_build_itself(self):
         own = "cp ../src/demo_sdist-1.0/* .; "
-        commands = [own + "uv sync", own + "uv build --wheel", own + "uv build --wheel ."]
+        commands = [own + "uv sync", own + "uv build --wheel", own + "uv build --wheel .",
+                    "cp -r ../src/demo_sdist-1.0 lib; uv build --wheel lib"]
         for command, (code, built, output) in self.run_all(commands).items():
             with self.subTest(command=command):
                 self.assertEqual((code, built), (0, True), output)

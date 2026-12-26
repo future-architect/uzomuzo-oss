@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 # `--show-settings` runs nothing for these commands. For any other command uv prints the settings and then runs it
@@ -214,10 +215,21 @@ def _requirements_objection(out: str, stdin: Stdin, base: str) -> str:
                 return f"the requirements file {path} makes uv build packages from source (--no-binary)"
             nested = re.match(r"\s*(?:-[rc]|--requirements?|--constraints?)[ =]*(\S.*?)\s*(?:\s#.*)?$", line)
             if nested:
-                name = re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ.get(m[1], m[0]), nested[1])
+                name = _nested_path(nested[1], base)
                 here = base if path == "-" else os.path.dirname(path)
                 todo.append(name if "://" in name else os.path.join(here, name))
     return ""
+
+
+def _nested_path(text: str, base: str) -> str:
+    """The file that `-r TEXT` names, read as uv reads it."""
+    if len(text) > 1 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1]
+    known = {"PROJECT_ROOT": os.path.realpath(base), **os.environ}
+    text = re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: known.get(m[1], m[0]), text)
+    if text.startswith("file://"):
+        return urllib.parse.unquote(urllib.parse.urlsplit(text).path)
+    return text
 
 
 def _read_once(path: str) -> bool:
@@ -225,7 +237,8 @@ def _read_once(path: str) -> bool:
     if path.startswith(("/dev/stdin", "/dev/fd/", "/proc/self/fd/")):
         return True
     try:
-        return path != os.devnull and not stat.S_ISREG(os.stat(path).st_mode)
+        mode = os.stat(path).st_mode
+        return path != os.devnull and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
     except OSError:
         return False
 

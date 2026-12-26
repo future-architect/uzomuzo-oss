@@ -43,15 +43,16 @@ The hook stays as it is and covers the visible part of what the gate misses.
 Read separately, because the settings do not show them:
 
 - a requirements file with `--no-binary`, for `uv pip`; which files to read comes from uv's answer
-- `uv build`, which always builds: accepted for the current directory, refused for another source
+- `uv build`, which always builds: accepted for the current directory and any directory below it, refused for another source
 
 **`--show-settings` runs some commands.** uv prints the settings and stops only for commands that have settings of
 their own. `uv --show-settings self update` updates uv. So the gate asks only about a fixed list of commands, and a
-test checks that uv runs none of them. A command the gate does not know is refused. If the check itself fails, the
+test checks that uv runs none of them. A top-level command the gate does not know is refused; an unknown subcommand of
+`uv pip`, `uv tool` or `uv workspace` is passed on. If the check itself fails, the
 gate shows uv's error and stops.
 
-The gate reads standard input only when uv would read it: a script (`uv run -`) or a requirements file. Input for the
-program that `uv run` starts is left alone.
+The gate keeps a copy of standard input for `uv run -`, before uv has checked the other options, and for requirements
+given on standard input. Input for the program that `uv run` starts is left alone.
 
 ## Putting it first on PATH
 
