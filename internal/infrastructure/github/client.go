@@ -75,22 +75,12 @@ func NewClient(cfg *config.Config) *Client {
 	}
 }
 
-// SetHTTPClient overrides the underlying http.Client and keeps the retry settings (tests).
-func (c *Client) SetHTTPClient(h *http.Client) {
-	if h == nil {
+// SetTransport replaces the HTTP transport and keeps the timeout and retry settings (tests).
+func (c *Client) SetTransport(rt http.RoundTripper) {
+	if rt == nil {
 		return
 	}
-	c.httpClient = httpclient.NewClient(h, retryConfig(c.config))
-}
-
-func retryConfig(cfg *config.GitHubConfig) httpclient.RetryConfig {
-	return httpclient.RetryConfig{
-		MaxRetries:        cfg.MaxRetries,
-		BaseBackoff:       1 * time.Second,
-		MaxBackoff:        60 * time.Second,
-		RetryOn5xx:        true,
-		RetryOnNetworkErr: true,
-	}
+	c.httpClient = httpclient.NewClient(&http.Client{Timeout: c.config.Timeout, Transport: rt}, retryConfig(c.config))
 }
 
 // FetchBasicRepositoryInfo fetches lightweight repository information (no dependency manifests).
@@ -279,6 +269,16 @@ func (c *Client) FetchRepoLanguages(ctx context.Context, owner, repo string) (ma
 	return languages, nil
 }
 
+func retryConfig(cfg *config.GitHubConfig) httpclient.RetryConfig {
+	return httpclient.RetryConfig{
+		MaxRetries:        cfg.MaxRetries,
+		BaseBackoff:       1 * time.Second,
+		MaxBackoff:        60 * time.Second,
+		RetryOn5xx:        true,
+		RetryOnNetworkErr: true,
+	}
+}
+
 // MaxTopics caps the number of topics retained from a GraphQL response. Matches
 // the `repositoryTopics(first: 20)` GraphQL parameter; enforced defensively in
 // code so a future schema change cannot silently inflate the slice.
@@ -388,12 +388,13 @@ var ErrRepositoryLookupInconclusive = errors.New("the response does not tell whe
 func classifyGraphQLErrors(errs []GraphQLError) error {
 	missing, unclear := 0, false
 	for _, e := range errs {
+		path, _ := e.Path.([]any) // empty when absent or malformed: the error names no field
 		switch {
 		case e.Type == "RATE_LIMITED" || e.Type == "RATE_LIMIT":
 			return common.NewRateLimitError("GitHub API rate limit exceeded", nil).WithContext("graphql_errors", errs)
-		case e.Type == "NOT_FOUND" && len(e.Path) == 1 && e.Path[0] == "repository":
+		case e.Type == "NOT_FOUND" && len(path) == 1 && path[0] == "repository":
 			missing++
-		case e.Type == "NOT_FOUND" && len(e.Path) == 0, saysRepositoryNotFound(e.Message):
+		case e.Type == "NOT_FOUND" && len(path) == 0, saysRepositoryNotFound(e.Message):
 			unclear = true
 		}
 	}

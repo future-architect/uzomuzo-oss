@@ -49,7 +49,7 @@ func analyzeExampleRepo(t *testing.T, dd *entryPathDepsDevClient, replies map[st
 	cfg.GitHub.BaseURL = "https://api.example.com"
 	cfg.GitHub.MaxRetries = 0
 	client := github.NewClient(cfg)
-	client.SetHTTPClient(&http.Client{Transport: local})
+	client.SetTransport(local)
 	_, err := NewIntegrationService(client, dd).AnalyzeFromGitHubURL(context.Background(), "https://github.com/example-owner/example-repo")
 	return err
 }
@@ -69,6 +69,7 @@ func TestAnalyzeFromGitHubURL_UnresolvedRepositoryDoesNotGuessPackage(t *testing
 		{response: "not_found_without_path"},
 		{response: "not_found_without_path_and_internal"},
 		{response: "not_found_wording_only"},
+		{response: "not_found_malformed_path"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.response, func(t *testing.T) {

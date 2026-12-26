@@ -122,8 +122,9 @@ type GraphQLError struct {
 	// Type is GitHub's error category (e.g., "NOT_FOUND", "FORBIDDEN"). Empty when GitHub sends none.
 	Type    string `json:"type"`
 	Message string `json:"message"`
-	// Path names the response field the error belongs to: field names and list indexes.
-	Path []any `json:"path"`
+	// Path names the response field the error belongs to: a list of field names and
+	// indexes. It is untyped so that a malformed path does not fail the whole response.
+	Path any `json:"path"`
 }
 
 // RateLimit represents GitHub API rate limit information

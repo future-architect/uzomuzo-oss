@@ -357,6 +357,11 @@ func TestExtractGitHubOwnerRepo_Accepts(t *testing.T) {
 		{"GitHub.COM/owner/repo", "owner", "repo"},
 		{"https://github.com/owner/%72epo", "owner", "repo"},
 		{"github.com/owner/%72epo", "owner", "repo"},
+		{"//github.com/owner/repo", "owner", "repo"},
+		{"//github.com/owner/%72epo", "owner", "repo"},
+		{"//www.github.com/owner/repo", "owner", "repo"},
+		{"github.com/owner/repo/tree/100%", "owner", "repo"},
+		{"//github.com/owner/repo/tree/100%", "owner", "repo"},
 		{"owner/repo", "owner", "repo"},
 		{"git@github.com:owner/repo.git", "owner", "repo"},
 		{"git+ssh://git@github.com/owner/repo", "owner", "repo"},
@@ -369,10 +374,11 @@ func TestExtractGitHubOwnerRepo_Accepts(t *testing.T) {
 	for _, tt := range tests {
 		gotOwner, gotRepo, err := ExtractGitHubOwnerRepo(tt.in)
 		if err != nil {
-			t.Fatalf("unexpected error for %q: %v", tt.in, err)
+			t.Errorf("unexpected error for %q: %v", tt.in, err)
+			continue
 		}
 		if gotOwner != tt.wantOwner || gotRepo != tt.wantRepo {
-			t.Fatalf("ExtractGitHubOwnerRepo(%q) = %s/%s; want %s/%s", tt.in, gotOwner, gotRepo, tt.wantOwner, tt.wantRepo)
+			t.Errorf("ExtractGitHubOwnerRepo(%q) = %s/%s; want %s/%s", tt.in, gotOwner, gotRepo, tt.wantOwner, tt.wantRepo)
 		}
 	}
 }
@@ -388,11 +394,14 @@ func TestExtractGitHubOwnerRepo_Rejects(t *testing.T) {
 		"",
 		"https://gitlab.com/owner/repo",
 		"https://github.com/owner",
+		"//example.com/owner/repo",
+		"//github.com/owner",
+		"github.com/owner/100%",
 		"pkg:npm/lodash@4.17.21",
 	}
 	for _, in := range tests {
 		if _, _, err := ExtractGitHubOwnerRepo(in); err == nil {
-			t.Fatalf("expected error for %q; got none", in)
+			t.Errorf("expected error for %q; got none", in)
 		}
 	}
 }

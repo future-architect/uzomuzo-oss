@@ -177,6 +177,7 @@ func IsValidGitHubURL(urlStr string) bool {
 //   - https://github.com/owner/repo
 //   - http://github.com/owner/repo
 //   - github.com/owner/repo
+//   - //github.com/owner/repo
 //   - owner/repo
 //   - git@github.com:owner/repo(.git)?
 //   - git+ssh://git@github.com/owner/repo
@@ -205,13 +206,16 @@ func ExtractGitHubOwnerRepo(raw string) (string, string, error) {
 
 	// Handle three general shapes after normalization:
 	//  a) Full URL: http(s)://<host>/owner/repo[/...]
-	//  b) Host path: github.com/owner/repo[/...], parsed as a full URL
+	//  b) Host path: [//]github.com/owner/repo[/...], parsed as a full URL
 	//  c) Owner/repo
 	var host string
 	var path string
 
-	if h, _, ok := strings.Cut(norm, "/"); ok && IsGitHubHost(h) {
-		norm = EnsureURLScheme(norm)
+	bare, protocolRelative := strings.CutPrefix(norm, "//")
+	if h, rest, _ := strings.Cut(bare, "/"); protocolRelative || IsGitHubHost(h) {
+		// Parse only owner and repo: a bad escape further back does not matter.
+		segments := strings.FieldsFunc(rest, func(r rune) bool { return r == '/' })
+		norm = EnsureURLScheme(h + "/" + strings.Join(segments[:min(len(segments), 2)], "/"))
 	}
 	if strings.HasPrefix(norm, "http://") || strings.HasPrefix(norm, "https://") {
 		u, err := url.Parse(norm)

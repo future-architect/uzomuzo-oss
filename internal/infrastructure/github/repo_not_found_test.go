@@ -199,6 +199,7 @@ func TestFetchRepositoryStates_LookupFailuresStayErrors(t *testing.T) {
 		{name: "not found next to a rate limit", reply: graphQLReply(t, "not_found_and_rate_limited"), is: common.IsRateLimitError},
 		{name: "not found next to another error", reply: graphQLReply(t, "not_found_and_internal")},
 		{name: "not found without a path", reply: graphQLReply(t, "not_found_without_path")},
+		{name: "not found with a malformed path", reply: graphQLReply(t, "not_found_malformed_path")},
 		{name: "not found on a nested field", reply: graphQLReply(t, "not_found_nested_field")},
 		{name: "not found wording without the type", reply: graphQLReply(t, "not_found_wording_only")},
 	}
@@ -368,11 +369,16 @@ func TestFetchRepositoryStates_RenameCheckAcceptsURLForms(t *testing.T) {
 		"GitHub.COM/o/gone",
 		"https://github.com/o/%67one",
 		"github.com/o/%67one",
+		"//github.com/o/gone",
+		"//github.com/o/%67one",
+		"//www.github.com/o/gone",
 	} {
 		t.Run(repoURL, func(t *testing.T) {
 			stub := stubGitHub{
 				"o/gone":              graphQLReply(t, "not_found"),
 				"o/%67one":            graphQLReply(t, "not_found"),
+				"github.com/o":        graphQLReply(t, "not_found"),
+				"www.github.com/o":    graphQLReply(t, "not_found"),
 				"/o/gone":             {status: http.StatusMovedPermanently, location: "https://github.com/new-owner/new-repo"},
 				"/new-owner/new-repo": {status: http.StatusOK},
 				"new-owner/new-repo":  graphQLReply(t, "found_archived"),

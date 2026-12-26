@@ -46,6 +46,8 @@ func TestFetchRepositoryStatesFiltersByGitHubHost(t *testing.T) {
 		{"www", "https://www.github.com/o/r", true},
 		{"scheme-less github", "github.com/o/r", true},
 		{"scheme-less www", "www.github.com/o/r", true},
+		{"protocol-relative", "//github.com/o/r", true},
+		{"protocol-relative other host", "//example.com/o/r", false},
 		{"scheme-less mixed case", "GitHub.COM/o/r", true},
 		{"gitlab", "gitlab.com/o/r", false},
 		{"golang vanity", "golang.org/x/net", false},
