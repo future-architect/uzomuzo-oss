@@ -308,14 +308,7 @@ func extractJSBindings(node *sitter.Node, src []byte) []string {
 					return []string{nameNode.Utf8Text(src)}
 				case "object_pattern":
 					// Destructured: const { X, Y } = require('pkg')
-					if !valueReachesDeclarator(callExpr, declarator) {
-						return nil
-					}
-					var names []string
-					for _, b := range extractCJSDestructuredBindings(nameNode, src) {
-						names = append(names, b.local)
-					}
-					return names
+					return extractDestructuredRequireNames(node, callExpr, declarator, nameNode, src)
 				}
 			}
 
@@ -329,6 +322,53 @@ func extractJSBindings(node *sitter.Node, src []byte) []string {
 	}
 
 	return nil
+}
+
+// unboundAlias records an import whose value no local name holds. It matches no
+// identifier, so the file is counted as importing the package without any call.
+const unboundAlias = "\x00unbound"
+
+// extractDestructuredRequireNames returns the names that hold the package, or a
+// member of it, in `const { ... } = <expression with require('pkg')>`.
+// specifier is the string argument of callExpr, the require() call.
+func extractDestructuredRequireNames(specifier, callExpr, declarator, pattern *sitter.Node, src []byte) []string {
+	reaches, assigned := valueReachesDeclarator(callExpr, declarator, src)
+	if !reaches {
+		if len(assigned) > 0 {
+			return assigned
+		}
+		// Not nil: the caller would then assume a variable named like the package.
+		return []string{unboundAlias}
+	}
+	var names []string
+	for _, b := range extractCJSDestructuredBindings(pattern, src) {
+		names = append(names, b.local)
+	}
+	// Without a plain top-level name, the package may also be held by a name
+	// not extracted here, such as an array element or `dep` in
+	// `const { x = 1 } = (dep = require('dep'))`. Assume it is named like the
+	// package, as for other unresolved bindings.
+	if !hasPlainDestructuredName(pattern) {
+		names = append(names, strings.Trim(specifier.Utf8Text(src), `"'`+"`"))
+	}
+	return names
+}
+
+// hasPlainDestructuredName reports whether pattern has a top-level `{ x }` or
+// `{ x: y }` without a default value.
+func hasPlainDestructuredName(pattern *sitter.Node) bool {
+	for i := uint(0); i < pattern.NamedChildCount(); i++ {
+		child := pattern.NamedChild(i)
+		switch child.Kind() {
+		case "shorthand_property_identifier_pattern":
+			return true
+		case "pair_pattern":
+			if v := child.ChildByFieldName("value"); v != nil && v.Kind() == "identifier" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // jsBinding is a local name bound to a package. exported is the package's own
@@ -455,20 +495,48 @@ func canYieldOperand(expr, operand *sitter.Node) bool {
 
 // valueReachesDeclarator reports whether the value of node can be the one that
 // declarator, an ancestor of node, binds. It is false when node is only tested,
-// as in `const { x } = require('pkg') ? a : b`.
-func valueReachesDeclarator(node, declarator *sitter.Node) bool {
+// as in `const { x } = require('pkg') ? a : b`. assigned holds the variables and
+// properties that receive the value on the way, as c in
+// `(c = require('pkg')) && c`; reading one elsewhere in the initializer also
+// lets the value through.
+func valueReachesDeclarator(node, declarator *sitter.Node, src []byte) (reaches bool, assigned []string) {
 	child := node
 	for parent := node.Parent(); parent != nil; parent = parent.Parent() {
 		if parent.Id() == declarator.Id() {
-			return true
+			return true, assigned
 		}
-		// `x = value` evaluates to value.
-		if parent.Kind() != "assignment_expression" && !canYieldOperand(parent, child) {
-			return false
+		if parent.Kind() == "assignment_expression" {
+			// `x = value` evaluates to value.
+			if left := parent.ChildByFieldName("left"); left != nil &&
+				(left.Kind() == "identifier" || left.Kind() == "member_expression") {
+				assigned = append(assigned, left.Utf8Text(src))
+			}
+		} else if !canYieldOperand(parent, child) {
+			break
 		}
 		child = parent
 	}
-	return false
+	initializer := declarator.ChildByFieldName("value")
+	for _, name := range assigned {
+		// One occurrence is the assignment itself.
+		if initializer != nil && countNodesWithText(initializer, name, src) > 1 {
+			return true, assigned
+		}
+	}
+	return false, assigned
+}
+
+// countNodesWithText counts the identifiers and member expressions under node,
+// node included, whose source text is text.
+func countNodesWithText(node *sitter.Node, text string, src []byte) int {
+	n := 0
+	if k := node.Kind(); (k == "identifier" || k == "member_expression") && node.Utf8Text(src) == text {
+		n++
+	}
+	for i := uint(0); i < node.NamedChildCount(); i++ {
+		n += countNodesWithText(node.NamedChild(i), text, src)
+	}
+	return n
 }
 
 // startsRequireMemberChain reports whether node (the string or template_string inside
@@ -652,7 +720,8 @@ func extractNamedImportBindings(namedImports *sitter.Node, src []byte) []string 
 //
 // A default value (`{ foo = x }`, `{ bar: baz = x }`) wraps the local name in a
 // pattern node whose left side is that name. A nested pattern
-// (`{ foo: { bar } }`) yields its inner names.
+// (`{ foo: { bar } }`) yields its inner names. A rest element (`...others`)
+// holds several members, so its exported name is empty.
 //
 // This mirrors extractNamedImportBindings for ESM named imports.
 func extractCJSDestructuredBindings(objectPattern *sitter.Node, src []byte) []jsBinding {
@@ -673,6 +742,11 @@ func extractCJSDestructuredBindings(objectPattern *sitter.Node, src []byte) []js
 			if left != nil && left.Kind() == "shorthand_property_identifier_pattern" {
 				name := left.Utf8Text(src)
 				bindings = append(bindings, jsBinding{local: name, exported: name})
+			}
+		case "rest_pattern":
+			// { X, ...others }
+			if rest := child.NamedChild(0); rest != nil && rest.Kind() == "identifier" {
+				bindings = append(bindings, jsBinding{local: rest.Utf8Text(src)})
 			}
 		case "pair_pattern":
 			// { X: alias } — the value side is the local binding.

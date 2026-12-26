@@ -3324,31 +3324,43 @@ func TestAnalyzer_JSDynamicImportSymbols(t *testing.T) {
 func TestAnalyzer_JSDestructuredConditionalRequire(t *testing.T) {
 	tests := []struct {
 		name      string
-		decl      string
+		code      string
 		wantCalls int
 	}{
-		{"nested, condition of a ternary", "const { utils: { run } } = require('dep') ? a : b;", 0},
-		{"nested with defaults, condition of a ternary", "const { utils: { run = fallback } = {} } = require('dep') ? a : b;", 0},
-		{"nested, left side of &&", "const { utils: { run } } = require('dep') && b;", 0},
-		{"nested, compared", "const { utils: { run } } = require('dep') === b;", 0},
-		{"nested, parenthesized condition of a ternary", "const { utils: { run } } = (require('dep')) ? a : b;", 0},
-		{"flat, condition of a ternary", "const { run } = require('dep') ? a : b;", 0},
-		{"flat, left side of &&", "const { run } = require('dep') && b;", 0},
-		{"nested, first ternary branch", "const { utils: { run } } = a ? require('dep') : b;", 2},
-		{"nested, second ternary branch", "const { utils: { run } } = a ? b : require('dep');", 2},
-		{"nested, right side of &&", "const { utils: { run } } = a && require('dep');", 2},
-		{"nested, left side of ||", "const { utils: { run } } = require('dep') || b;", 2},
-		{"nested, right side of ||", "const { utils: { run } } = a || require('dep');", 2},
-		{"nested, left side of ??", "const { utils: { run } } = require('dep') ?? b;", 2},
-		{"nested, right side of ??", "const { utils: { run } } = a ?? require('dep');", 2},
-		{"nested, through another assignment", "const { utils: { run } } = (cached = require('dep'));", 2},
-		{"flat, second ternary branch", "const { run } = a ? b : require('dep');", 2},
+		{"nested, condition of a ternary", "const { utils: { run } } = require('dep') ? a : b;\nrun();\nrun();\n", 0},
+		{"nested with defaults, condition of a ternary", "const { utils: { run = fallback } = {} } = require('dep') ? a : b;\nrun();\nrun();\n", 0},
+		{"nested, left side of &&", "const { utils: { run } } = require('dep') && b;\nrun();\nrun();\n", 0},
+		{"nested, compared", "const { utils: { run } } = require('dep') === b;\nrun();\nrun();\n", 0},
+		{"nested, parenthesized condition of a ternary", "const { utils: { run } } = (require('dep')) ? a : b;\nrun();\nrun();\n", 0},
+		{"flat, condition of a ternary", "const { run } = require('dep') ? a : b;\nrun();\nrun();\n", 0},
+		{"flat, left side of &&", "const { run } = require('dep') && b;\nrun();\nrun();\n", 0},
+		{"nested, first ternary branch", "const { utils: { run } } = a ? require('dep') : b;\nrun();\nrun();\n", 2},
+		{"nested, second ternary branch", "const { utils: { run } } = a ? b : require('dep');\nrun();\nrun();\n", 2},
+		{"nested, right side of &&", "const { utils: { run } } = a && require('dep');\nrun();\nrun();\n", 2},
+		{"nested, left side of ||", "const { utils: { run } } = require('dep') || b;\nrun();\nrun();\n", 2},
+		{"nested, right side of ||", "const { utils: { run } } = a || require('dep');\nrun();\nrun();\n", 2},
+		{"nested, left side of ??", "const { utils: { run } } = require('dep') ?? b;\nrun();\nrun();\n", 2},
+		{"nested, right side of ??", "const { utils: { run } } = a ?? require('dep');\nrun();\nrun();\n", 2},
+		{"nested, through another assignment", "const { utils: { run } } = (cached = require('dep'));\nrun();\nrun();\n", 2},
+		{"flat, second ternary branch", "const { run } = a ? b : require('dep');\nrun();\nrun();\n", 2},
+		{"parameter named like the tested package", "function f(dep, a, b) {\n  const { run } = require('dep') ? a : b;\n  dep();\n  dep();\n}\n", 0},
+		{"nested, parameter named like the tested package", "function f(dep, a, b) {\n  const { u: { run } } = require('dep') ? a : b;\n  dep();\n}\n", 0},
+		{"tested package, destructured name equal to its name", "const { dep } = require('dep') ? a : b;\ndep();\ndep();\n", 0},
+		{"assigned in a ternary condition and used in a branch", "let cached;\nconst { run } = (cached = require('dep')) ? cached : fallback;\nrun();\nrun();\n", 2},
+		{"assigned on the left of && and used on the right", "let cached;\nconst { run } = (cached = require('dep')) && cached;\nrun();\nrun();\n", 2},
+		{"assigned to a property on the left of &&", "const { run } = (this.c = require('dep')) && this.c;\nrun();\nrun();\n", 2},
+		{"assigned, compared, then used", "let c;\nconst { run } = (c = require('dep')) === null || c;\nrun();\nrun();\n", 2},
+		{"assigned in a condition, branches unrelated", "let dep;\nconst { run } = (dep = require('dep')) ? a : b;\nrun();\ndep.go();\n", 1},
+		{"rest next to a default, named like the package", "const { version = 'unknown', ...dep } = require('dep');\ndep.run();\ndep.run();\n", 2},
+		{"rest next to a default, other name", "const { version = 'unknown', ...rest } = require('dep');\nrest.run();\nrest.run();\n", 2},
+		{"rest in a nested pattern", "const { u: { x = 1, ...dep } } = require('dep');\ndep.run();\ndep.run();\n", 2},
+		{"array element named like the package next to a default", "const { x = 1, list: [dep] } = require('dep');\ndep.run();\ndep.run();\n", 2},
+		{"default next to an assignment to a variable named like the package", "let dep;\nconst { x = 1 } = (dep = require('dep'));\ndep.run();\ndep.run();\n", 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			code := tt.decl + "\nrun();\nrun();\n"
-			if err := os.WriteFile(filepath.Join(dir, "a.js"), []byte(code), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "a.js"), []byte(tt.code), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			analyzer := NewAnalyzer()
