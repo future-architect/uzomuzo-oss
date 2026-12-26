@@ -4,7 +4,9 @@ package treesitter
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -428,15 +430,16 @@ func TestMergeAccumulators(t *testing.T) {
 			name: "same PURL seen by three workers: union and sum accumulate across all of them",
 			partials: []map[string]*accumulator{
 				{"pkg:golang/a@1": {importFiles: map[string]bool{"a.go": true}, callSites: 1, symbols: map[string]bool{"Foo": true}}},
-				{"pkg:golang/a@1": {importFiles: map[string]bool{"b.go": true}, callSites: 1, symbols: map[string]bool{"Bar": true}}},
-				{"pkg:golang/a@1": {importFiles: map[string]bool{"a.go": true}, callSites: 1, symbols: map[string]bool{"Foo": true}, hasBlankImport: true}},
+				{"pkg:golang/a@1": {importFiles: map[string]bool{"b.go": true}, callSites: 1, placeholderCalls: 1, symbols: map[string]bool{"Bar": true}}},
+				{"pkg:golang/a@1": {importFiles: map[string]bool{"a.go": true}, callSites: 1, placeholderCalls: 1, symbols: map[string]bool{"Foo": true}, hasBlankImport: true}},
 			},
 			want: map[string]*accumulator{
 				"pkg:golang/a@1": {
-					importFiles:    map[string]bool{"a.go": true, "b.go": true},
-					callSites:      3,
-					symbols:        map[string]bool{"Foo": true, "Bar": true},
-					hasBlankImport: true,
+					importFiles:      map[string]bool{"a.go": true, "b.go": true},
+					callSites:        3,
+					placeholderCalls: 2,
+					symbols:          map[string]bool{"Foo": true, "Bar": true},
+					hasBlankImport:   true,
 				},
 			},
 		},
@@ -461,6 +464,9 @@ func TestMergeAccumulators(t *testing.T) {
 				}
 				if gotAcc.callSites != wantAcc.callSites {
 					t.Errorf("%s: callSites = %d, want %d", purl, gotAcc.callSites, wantAcc.callSites)
+				}
+				if gotAcc.placeholderCalls != wantAcc.placeholderCalls {
+					t.Errorf("%s: placeholderCalls = %d, want %d", purl, gotAcc.placeholderCalls, wantAcc.placeholderCalls)
 				}
 				if gotAcc.hasDotImport != wantAcc.hasDotImport {
 					t.Errorf("%s: hasDotImport = %v, want %v", purl, gotAcc.hasDotImport, wantAcc.hasDotImport)
@@ -534,4 +540,239 @@ func analyzeFooBar(t *testing.T, root string) *domaindiet.CouplingAnalysis {
 		t.Fatalf("no result for %s", purl)
 	}
 	return got
+}
+
+// TestAnalyzer_UncountedUsesDifficulty covers uses that the call-site queries
+// cannot follow: each file holding one must add to the count, so that a
+// dependency used in many files is not rated trivial (#550).
+func TestAnalyzer_UncountedUsesDifficulty(t *testing.T) {
+	// repeat writes code to n files with the given extension.
+	repeat := func(n int, ext, code string) map[string]string {
+		files := make(map[string]string, n)
+		for i := range n {
+			files[fmt.Sprintf("f%d%s", i, ext)] = code
+		}
+		return files
+	}
+	// with adds one more file to files.
+	with := func(files map[string]string, name, code string) map[string]string {
+		files[name] = code
+		return files
+	}
+
+	const dotImport = "package a\n\nimport . \"example.com/dep\"\n\nfunc f() {\n\tExpect(1)\n\tExpect(2)\n\tExpect(3)\n}\n"
+
+	tests := []struct {
+		name           string
+		files          map[string]string
+		importPath     string
+		wantImports    int
+		wantCalls      int
+		wantBreadth    int
+		wantDifficulty string
+	}{
+		{
+			name:           "JS awaited dynamic import in 6 files",
+			files:          repeat(6, ".js", "async function f() {\n  const m = await import('dep');\n  m.a(); m.b(); m.c(); m.d1();\n}\n"),
+			importPath:     "dep",
+			wantImports:    6,
+			wantCalls:      24,
+			wantBreadth:    4,
+			wantDifficulty: domaindiet.DifficultyModerate,
+		},
+		{
+			name:           "JS dynamic import with then in 6 files",
+			files:          repeat(6, ".js", "import('dep').then((m) => m.a());\n"),
+			importPath:     "dep",
+			wantImports:    6,
+			wantCalls:      6,
+			wantDifficulty: domaindiet.DifficultyModerate,
+		},
+		{
+			name:           "JS inline require inside a function in 6 files",
+			files:          repeat(6, ".js", "function f() {\n  return require('dep').run();\n}\n"),
+			importPath:     "dep",
+			wantImports:    6,
+			wantCalls:      6,
+			wantDifficulty: domaindiet.DifficultyModerate,
+		},
+		{
+			name:           "JS inline require in 5 files next to a file with a counted call",
+			files:          with(repeat(5, ".js", "require('dep').run();\n"), "main.js", "const d = require('dep');\nd.run();\n"),
+			importPath:     "dep",
+			wantImports:    6,
+			wantCalls:      6,
+			wantBreadth:    1,
+			wantDifficulty: domaindiet.DifficultyModerate,
+		},
+		{
+			name:           "file with a counted call gets no extra call for its inline require",
+			files:          map[string]string{"main.js": "const d = require('dep');\nd.run();\nrequire('dep').stop();\n"},
+			importPath:     "dep",
+			wantImports:    1,
+			wantCalls:      1,
+			wantBreadth:    1,
+			wantDifficulty: domaindiet.DifficultyEasy,
+		},
+		{
+			name:           "Go dot import in 3 files next to a plain import",
+			files:          with(repeat(3, ".go", dotImport), "main.go", "package a\n\nimport \"example.com/dep\"\n\nvar g = dep.New()\n"),
+			importPath:     "example.com/dep",
+			wantImports:    4,
+			wantCalls:      4,
+			wantBreadth:    1,
+			wantDifficulty: domaindiet.DifficultyEasy,
+		},
+		{
+			name:           "Go blank import in 6 files",
+			files:          repeat(6, ".go", "package a\n\nimport _ \"example.com/dep\"\n"),
+			importPath:     "example.com/dep",
+			wantImports:    6,
+			wantCalls:      6,
+			wantDifficulty: domaindiet.DifficultyModerate,
+		},
+		{
+			name:           "JS side-effect import in 20 files is not rated above an ordinary import",
+			files:          repeat(20, ".js", "import 'dep';\n"),
+			importPath:     "dep",
+			wantImports:    20,
+			wantCalls:      20,
+			wantDifficulty: domaindiet.DifficultyModerate,
+		},
+		{
+			name:           "JS side-effect import in one file next to 5 files that only extend a class",
+			files:          with(repeat(5, ".js", "import Base from 'dep';\nexport class C extends Base {}\n"), "main.js", "import 'dep';\n"),
+			importPath:     "dep",
+			wantImports:    6,
+			wantCalls:      1,
+			wantDifficulty: domaindiet.DifficultyModerate,
+		},
+		{
+			name: "Python try/except import counts calls only where it has them",
+			files: with(repeat(2, ".py", "try:\n    import dep\nexcept ImportError:\n    pass\n"),
+				"main.py", "try:\n    import dep\nexcept ImportError:\n    pass\ndep.run()\n"),
+			importPath:     "dep",
+			wantImports:    3,
+			wantCalls:      3,
+			wantBreadth:    1,
+			wantDifficulty: domaindiet.DifficultyEasy,
+		},
+		{
+			name:           "Go blank import in a single file stays trivial",
+			files:          repeat(1, ".go", "package a\n\nimport _ \"example.com/dep\"\n"),
+			importPath:     "example.com/dep",
+			wantImports:    1,
+			wantCalls:      1,
+			wantDifficulty: domaindiet.DifficultyTrivial,
+		},
+		{
+			name:           "JS side-effect import in a single file stays trivial",
+			files:          repeat(1, ".js", "import 'dep';\n"),
+			importPath:     "dep",
+			wantImports:    1,
+			wantCalls:      1,
+			wantDifficulty: domaindiet.DifficultyTrivial,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, code := range tt.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(code), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			analyzer := NewAnalyzer()
+			t.Cleanup(analyzer.Close)
+			const purl = "pkg:generic/dep@1.0.0"
+			result, err := analyzer.AnalyzeCoupling(context.Background(), dir, map[string][]string{purl: {tt.importPath}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ca, ok := result[purl]
+			if !ok {
+				t.Fatalf("expected coupling analysis for %s", purl)
+			}
+			if ca.ImportFileCount != tt.wantImports {
+				t.Errorf("ImportFileCount = %d, want %d", ca.ImportFileCount, tt.wantImports)
+			}
+			if ca.CallSiteCount != tt.wantCalls {
+				t.Errorf("CallSiteCount = %d, want %d", ca.CallSiteCount, tt.wantCalls)
+			}
+			if ca.APIBreadth != tt.wantBreadth {
+				t.Errorf("APIBreadth = %d, want %d", ca.APIBreadth, tt.wantBreadth)
+			}
+			if ca.IsUnused {
+				t.Error("IsUnused = true, want false")
+			}
+			score := domaindiet.ComputeImpactScore(domaindiet.GraphMetrics{}, *ca, domaindiet.HealthSignals{}, 1)
+			if score.Difficulty != tt.wantDifficulty {
+				t.Errorf("Difficulty = %q (effort %.3f), want %q", score.Difficulty, score.CouplingEffort, tt.wantDifficulty)
+			}
+		})
+	}
+}
+
+// TestAnalyzer_PlaceholderCallsAreReportedButNotScored covers side-effect
+// imports in 20 files next to one file that calls the API: every file counts in
+// the reported number, but only the observed calls add to the effort.
+func TestAnalyzer_PlaceholderCallsAreReportedButNotScored(t *testing.T) {
+	tests := []struct {
+		name            string
+		useCode         string
+		wantCalls       int
+		wantPlaceholder int
+		wantBreadth     int
+		wantEffort      float64
+	}{
+		{"one call", "import d from 'dep';\nd.run();\n", 21, 20, 1, 0.414071},
+		{"several calls", "import d from 'dep';\nd.run();\nd.stop();\nd.run();\n", 23, 20, 2, 0.420750},
+	}
+	const tolerance = 1e-5
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{"use.js": tt.useCode}
+			for i := range 20 {
+				files[fmt.Sprintf("side%d.js", i)] = "import 'dep';\n"
+			}
+			for name, code := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(code), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			analyzer := NewAnalyzer()
+			t.Cleanup(analyzer.Close)
+			const purl = "pkg:npm/dep@1.0.0"
+			result, err := analyzer.AnalyzeCoupling(context.Background(), dir, map[string][]string{purl: {"dep"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ca, ok := result[purl]
+			if !ok {
+				t.Fatalf("expected coupling analysis for %s", purl)
+			}
+			if ca.ImportFileCount != 21 {
+				t.Errorf("ImportFileCount = %d, want 21", ca.ImportFileCount)
+			}
+			if ca.CallSiteCount != tt.wantCalls {
+				t.Errorf("CallSiteCount = %d, want %d", ca.CallSiteCount, tt.wantCalls)
+			}
+			if ca.PlaceholderCallCount != tt.wantPlaceholder {
+				t.Errorf("PlaceholderCallCount = %d, want %d", ca.PlaceholderCallCount, tt.wantPlaceholder)
+			}
+			if ca.APIBreadth != tt.wantBreadth {
+				t.Errorf("APIBreadth = %d, want %d", ca.APIBreadth, tt.wantBreadth)
+			}
+			score := domaindiet.ComputeImpactScore(domaindiet.GraphMetrics{}, *ca, domaindiet.HealthSignals{}, 1)
+			if math.Abs(score.CouplingEffort-tt.wantEffort) > tolerance {
+				t.Errorf("CouplingEffort = %f, want %f", score.CouplingEffort, tt.wantEffort)
+			}
+			if score.Difficulty != domaindiet.DifficultyModerate {
+				t.Errorf("Difficulty = %q, want %q", score.Difficulty, domaindiet.DifficultyModerate)
+			}
+		})
+	}
 }

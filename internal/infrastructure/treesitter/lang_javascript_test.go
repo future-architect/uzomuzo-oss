@@ -2262,6 +2262,185 @@ axios.get("/api");
 			wantBreadth: 1, // get
 			wantBlank:   true,
 		},
+		{
+			name:     "awaited module bound to a variable counts its members (#550)",
+			filename: "index.js",
+			code: `async function f() {
+  const m = await import('some-pkg');
+  m.a();
+  m.b();
+  m.a();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   3,
+			wantBreadth: 2,
+			wantBlank:   true,
+		},
+		{
+			name:     "awaited module bound in TypeScript",
+			filename: "index.ts",
+			code: `async function f(): Promise<void> {
+  const m = await import('some-pkg');
+  m.a();
+  m.b();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   2,
+			wantBreadth: 2,
+			wantBlank:   true,
+		},
+		{
+			name:     "awaited module destructured with a rename",
+			filename: "index.js",
+			code: `async function f() {
+  const { a, b: renamed } = await import('some-pkg');
+  a();
+  renamed();
+  renamed();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   3,
+			wantBreadth: 2,
+			wantBlank:   true,
+		},
+		{
+			name:     "member of a parenthesized awaited module",
+			filename: "index.js",
+			code: `async function f() {
+  const run = (await import('some-pkg')).default;
+  run();
+  run();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   2,
+			wantBreadth: 1,
+			wantBlank:   true,
+		},
+		{
+			name:     "import() in parentheses inside await",
+			filename: "index.js",
+			code: `const m = await (import('some-pkg'));
+m.a();
+m.b();
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   2,
+			wantBreadth: 2,
+			wantBlank:   true,
+		},
+		{
+			name:     "awaited module assigned to an existing variable",
+			filename: "index.js",
+			code: `let m;
+async function f() {
+  m = await import('some-pkg');
+  m.a();
+  m.b();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   2,
+			wantBreadth: 2,
+			wantBlank:   true,
+		},
+		{
+			name:     "member of an awaited module assigned to an existing variable",
+			filename: "index.js",
+			code: `let run;
+async function f() {
+  run = (await import('some-pkg')).default;
+  run();
+  run();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   2,
+			wantBreadth: 1,
+			wantBlank:   true,
+		},
+		{
+			name:     "promise that is not awaited is not the module",
+			filename: "index.js",
+			code: `const p = import('some-pkg');
+p.then(() => {});
+p.catch(() => {});
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   1, // file baseline only; then/catch belong to the promise
+			wantBreadth: 0,
+			wantBlank:   true,
+		},
+		{
+			name:     "then callback parameter is not tracked",
+			filename: "index.js",
+			code: `import('some-pkg').then((m) => {
+  m.a();
+  m.b();
+});
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   1, // file baseline only
+			wantBreadth: 0,
+			wantBlank:   true,
+		},
+		{
+			name:     "value computed from the awaited module is not an alias",
+			filename: "index.js",
+			code: `async function f() {
+  const keys = Object.keys(await import('some-pkg'));
+  keys.sort();
+  keys.sort();
+}
+`,
+			importPaths: map[string][]string{
+				"pkg:npm/some-pkg@1.0.0": {"some-pkg"},
+			},
+			purl:        "pkg:npm/some-pkg@1.0.0",
+			wantImports: 1,
+			wantCalls:   1, // file baseline only
+			wantBreadth: 0,
+			wantBlank:   true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -2996,6 +3175,227 @@ func TestAnalyzer_JSTemplateLiteralRequire(t *testing.T) {
 				if got.HasBlankImport != want.blank {
 					t.Errorf("%s HasBlankImport = %v, want %v", purl, got.HasBlankImport, want.blank)
 				}
+			}
+		})
+	}
+}
+
+// TestAnalyzer_JSDynamicImportSymbols verifies that calls through a name bound
+// by an awaited import() are recorded under the name the package exports, so
+// that local names do not add to the API breadth.
+func TestAnalyzer_JSDynamicImportSymbols(t *testing.T) {
+	tests := []struct {
+		name        string
+		files       map[string]string
+		wantCalls   int
+		wantSymbols []string
+	}{
+		{
+			name: "one export renamed differently in two files",
+			files: map[string]string{
+				"a.js": "const { run: start } = await import('dep');\nstart();\n",
+				"b.js": "const { run: execute } = await import('dep');\nexecute();\n",
+			},
+			wantCalls:   2,
+			wantSymbols: []string{"run"},
+		},
+		{
+			name: "default member bound to different names in two files",
+			files: map[string]string{
+				"a.js": "const start = (await import('dep')).default;\nstart();\n",
+				"b.js": "let execute;\nexecute = (await import('dep')).default;\nexecute();\n",
+			},
+			wantCalls:   2,
+			wantSymbols: []string{"default"},
+		},
+		{
+			name: "nested member read directly and through a renamed export",
+			files: map[string]string{
+				"a.js": "const run = (await import('dep')).utils.run;\nrun();\n",
+				"b.js": "const { utils: u } = await import('dep');\nu.run();\n",
+			},
+			wantCalls:   2,
+			wantSymbols: []string{"run"},
+		},
+		{
+			name: "member of default read directly and through a variable",
+			files: map[string]string{
+				"a.js": "const run = (await import('dep')).default.run;\nrun();\n",
+				"b.js": "const api = (await import('dep')).default;\napi.run();\n",
+			},
+			wantCalls:   2,
+			wantSymbols: []string{"run"},
+		},
+		{
+			name: "different members of default stay separate",
+			files: map[string]string{
+				"a.js": "const api = (await import('dep')).default;\napi.a();\napi.b();\n",
+			},
+			wantCalls:   2,
+			wantSymbols: []string{"a", "b"},
+		},
+		{
+			name: "nested destructuring",
+			files: map[string]string{
+				"a.js": "const { utils: { run: execute } } = await import('dep');\nexecute();\nexecute();\n",
+				"b.js": "const { utils: { run = fallback } = {} } = await import('dep');\nrun();\n",
+			},
+			wantCalls:   3,
+			wantSymbols: []string{"run"},
+		},
+		{
+			name: "string and computed string keys name the export",
+			files: map[string]string{
+				"a.js": "const { run: f } = await import('dep');\nf();\n",
+				"b.js": "const { ['run']: g } = await import('dep');\ng();\n",
+				"c.js": "const { 'run': h } = await import('dep');\nh();\n",
+			},
+			wantCalls:   3,
+			wantSymbols: []string{"run"},
+		},
+		{
+			name: "computed key with an unknown value keeps the local name",
+			files: map[string]string{
+				"a.js": "const { [key]: f } = await import('dep');\nf();\n",
+			},
+			wantCalls:   1,
+			wantSymbols: []string{"f"},
+		},
+		{
+			name:        "quotes inside a string key are part of the name",
+			files:       map[string]string{"a.js": "const { ['run']: f, [\"'run'\"]: g } = await import('dep');\nf();\ng();\n"},
+			wantCalls:   2,
+			wantSymbols: []string{"'run'", "run"},
+		},
+		{
+			name:        "string key with an escape keeps the local name",
+			files:       map[string]string{"a.js": "const { ['r\\u0075n']: g } = await import('dep');\ng();\n"},
+			wantCalls:   1,
+			wantSymbols: []string{"g"},
+		},
+		{
+			name:        "destructured names with default values",
+			files:       map[string]string{"a.js": "const { run = fallback, stop: end = other } = await import('dep');\nrun();\nrun();\nend();\nfallback();\nother();\n"},
+			wantCalls:   3,
+			wantSymbols: []string{"run", "stop"},
+		},
+		{
+			name:        "destructured require with default values keeps local names",
+			files:       map[string]string{"a.js": "const { run = fallback, stop: end = other } = require('dep');\nrun();\nend();\nfallback();\n"},
+			wantCalls:   2,
+			wantSymbols: []string{"end", "run"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, code := range tt.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(code), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			analyzer := NewAnalyzer()
+			t.Cleanup(analyzer.Close)
+			const purl = "pkg:npm/dep@1.0.0"
+			result, err := analyzer.AnalyzeCoupling(context.Background(), dir, map[string][]string{purl: {"dep"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ca, ok := result[purl]
+			if !ok {
+				t.Fatalf("expected coupling analysis for %s", purl)
+			}
+			if ca.CallSiteCount != tt.wantCalls {
+				t.Errorf("CallSiteCount = %d, want %d", ca.CallSiteCount, tt.wantCalls)
+			}
+			if !slices.Equal(ca.Symbols, tt.wantSymbols) {
+				t.Errorf("Symbols = %v, want %v", ca.Symbols, tt.wantSymbols)
+			}
+			if ca.APIBreadth != len(tt.wantSymbols) {
+				t.Errorf("APIBreadth = %d, want %d", ca.APIBreadth, len(tt.wantSymbols))
+			}
+		})
+	}
+}
+
+// TestAnalyzer_JSDestructuredConditionalRequire verifies that destructured names
+// belong to the required package only when its value can reach them, not when
+// the package is merely tested.
+func TestAnalyzer_JSDestructuredConditionalRequire(t *testing.T) {
+	tests := []struct {
+		name        string
+		code        string
+		wantCalls   int
+		wantSymbols []string
+	}{
+		{"nested, condition of a ternary", "const { utils: { run } } = require('dep') ? a : b;\nrun();\nrun();\n", 0, nil},
+		{"nested with defaults, condition of a ternary", "const { utils: { run = fallback } = {} } = require('dep') ? a : b;\nrun();\nrun();\n", 0, nil},
+		{"nested, left side of &&", "const { utils: { run } } = require('dep') && b;\nrun();\nrun();\n", 0, nil},
+		{"nested, compared", "const { utils: { run } } = require('dep') === b;\nrun();\nrun();\n", 0, nil},
+		{"nested, parenthesized condition of a ternary", "const { utils: { run } } = (require('dep')) ? a : b;\nrun();\nrun();\n", 0, nil},
+		{"flat, condition of a ternary", "const { run } = require('dep') ? a : b;\nrun();\nrun();\n", 0, nil},
+		{"flat, left side of &&", "const { run } = require('dep') && b;\nrun();\nrun();\n", 0, nil},
+		{"nested, first ternary branch", "const { utils: { run } } = a ? require('dep') : b;\nrun();\nrun();\n", 2, []string{"run"}},
+		{"nested, second ternary branch", "const { utils: { run } } = a ? b : require('dep');\nrun();\nrun();\n", 2, []string{"run"}},
+		{"nested, right side of &&", "const { utils: { run } } = a && require('dep');\nrun();\nrun();\n", 2, []string{"run"}},
+		{"nested, left side of ||", "const { utils: { run } } = require('dep') || b;\nrun();\nrun();\n", 2, []string{"run"}},
+		{"nested, right side of ||", "const { utils: { run } } = a || require('dep');\nrun();\nrun();\n", 2, []string{"run"}},
+		{"nested, left side of ??", "const { utils: { run } } = require('dep') ?? b;\nrun();\nrun();\n", 2, []string{"run"}},
+		{"nested, right side of ??", "const { utils: { run } } = a ?? require('dep');\nrun();\nrun();\n", 2, []string{"run"}},
+		{"nested, through another assignment", "const { utils: { run } } = (cached = require('dep'));\nrun();\nrun();\n", 2, []string{"run"}},
+		{"flat, second ternary branch", "const { run } = a ? b : require('dep');\nrun();\nrun();\n", 2, []string{"run"}},
+		{"parameter named like the tested package", "function f(dep, a, b) {\n  const { run } = require('dep') ? a : b;\n  dep();\n  dep();\n}\n", 0, nil},
+		{"nested, parameter named like the tested package", "function f(dep, a, b) {\n  const { u: { run } } = require('dep') ? a : b;\n  dep();\n}\n", 0, nil},
+		{"tested package, destructured name equal to its name", "const { dep } = require('dep') ? a : b;\ndep();\ndep();\n", 0, nil},
+		{"assigned in a ternary condition and used in a branch", "let cached;\nconst { run } = (cached = require('dep')) ? cached : fallback;\nrun();\nrun();\n", 2, []string{"run"}},
+		{"assigned on the left of && and used on the right", "let cached;\nconst { run } = (cached = require('dep')) && cached;\nrun();\nrun();\n", 2, []string{"run"}},
+		{"assigned to a property on the left of &&", "const { run } = (this.c = require('dep')) && this.c;\nrun();\nrun();\n", 2, []string{"run"}},
+		{"assigned, compared, then used", "let c;\nconst { run } = (c = require('dep')) === null || c;\nrun();\nrun();\n", 2, []string{"run"}},
+		{"rest next to a default, named like the package", "const { version = 'unknown', ...dep } = require('dep');\ndep.run();\ndep.run();\n", 2, []string{"run"}},
+		{"rest next to a default, other name", "const { version = 'unknown', ...rest } = require('dep');\nrest.run();\nrest.run();\n", 2, []string{"run"}},
+		{"rest in a nested pattern", "const { u: { x = 1, ...dep } } = require('dep');\ndep.run();\ndep.run();\n", 2, []string{"run"}},
+		{"array element named like the package next to a default", "const { x = 1, list: [dep] } = require('dep');\ndep.run();\ndep.run();\n", 2, []string{"run"}},
+		{"default next to an assignment to a variable named like the package", "let dep;\nconst { x = 1 } = (dep = require('dep'));\ndep.run();\ndep.run();\n", 2, []string{"run"}},
+		{"assigned in a condition, branches unrelated", "let cached;\nconst { run } = (cached = require('dep')) ? a : b;\nrun();\ncached.go();\n", 1, []string{"go"}},
+		{"assigned to a subscript and read again, rest named like the package", "const { v = 1, ...dep } = (cache['m'] = require('dep')) && cache['m'];\ndep.run();\ndep.run();\n", 2, []string{"run"}},
+		{"assigned to a subscript and read again in a branch", "const { run } = (cache['m'] = require('dep')) ? cache['m'] : fallback;\nrun();\nrun();\n", 2, []string{"run"}},
+		{"same property read with other quotes", "const { run } = (cache['m'] = require('dep')) && cache[\"m\"];\nrun();\nrun();\n", 2, []string{"run"}},
+		{"same property read with a dot", "const { run } = (cache['m'] = require('dep')) && cache.m;\nrun();\nrun();\n", 2, []string{"run"}},
+		{"other property of the same object", "const { run } = (cache['m'] = require('dep')) && cache['n'];\nrun();\nrun();\n", 0, nil},
+		{"assigned variable only tested", "let cached;\nconst { run = fallback } = (cached = require('dep')) && cached.enabled ? a : b;\nrun();\nrun();\n", 1, []string{"enabled"}},
+		{"assigned variable only compared", "let c;\nconst { u: { run } } = (c = require('dep')) && c === x;\nrun();\nrun();\n", 1, []string{"c"}},
+		{"member of the assigned variable", "let c;\nconst { run } = (c = require('dep')) && c.default;\nrun();\nrun();\n", 2, []string{"run"}},
+		{"passed on through a second variable", "let c, d;\nconst { run } = (c = require('dep')) && (d = c) && d;\nrun();\nrun();\n", 2, []string{"run"}},
+		{"comment inside a rest element", "const { v = 1, ... /* others */ rest } = require('dep');\nrest.run();\nrest.run();\n", 2, []string{"run"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "a.js"), []byte(tt.code), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			analyzer := NewAnalyzer()
+			t.Cleanup(analyzer.Close)
+			const purl = "pkg:npm/dep@1.0.0"
+			result, err := analyzer.AnalyzeCoupling(context.Background(), dir, map[string][]string{purl: {"dep"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ca, ok := result[purl]
+			if !ok {
+				t.Fatalf("expected coupling analysis for %s", purl)
+			}
+			if ca.ImportFileCount != 1 {
+				t.Errorf("ImportFileCount = %d, want 1", ca.ImportFileCount)
+			}
+			if ca.CallSiteCount != tt.wantCalls {
+				t.Errorf("CallSiteCount = %d, want %d", ca.CallSiteCount, tt.wantCalls)
+			}
+			if !slices.Equal(ca.Symbols, tt.wantSymbols) {
+				t.Errorf("Symbols = %v, want %v", ca.Symbols, tt.wantSymbols)
+			}
+			if ca.APIBreadth != len(tt.wantSymbols) {
+				t.Errorf("APIBreadth = %d, want %d", ca.APIBreadth, len(tt.wantSymbols))
 			}
 		})
 	}

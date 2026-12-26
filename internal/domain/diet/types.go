@@ -81,6 +81,11 @@ type CouplingAnalysis struct {
 	Symbols         []string
 	IsUnused        bool
 
+	// PlaceholderCallCount is the part of CallSiteCount that was not observed:
+	// one call for each file that imports the dependency through a blank or dot
+	// import and has no counted call. Used for scoring only.
+	PlaceholderCallCount int
+
 	// Import style flags — affect call-site tracking accuracy.
 	// HasBlankImport indicates side-effect-oriented or feature-detection import patterns.
 	// Examples: Go: import _ "pkg", JS: import 'x', CJS: require('x'),

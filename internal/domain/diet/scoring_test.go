@@ -1,6 +1,9 @@
 package diet
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestComputeImpactScore_UnusedDep(t *testing.T) {
 	graph := GraphMetrics{ExclusiveTransitiveCount: 100}
@@ -488,5 +491,40 @@ func TestComputeSummary_StaysAsIndirectCount(t *testing.T) {
 	}
 	if summary.TotalDirect != 3 {
 		t.Errorf("TotalDirect = %d, want 3", summary.TotalDirect)
+	}
+}
+
+// TestComputeImpactScore_UncountedImports pins how imports without any counted
+// API use are rated as the number of importing files grows (#550).
+func TestComputeImpactScore_UncountedImports(t *testing.T) {
+	tests := []struct {
+		name           string
+		coupling       CouplingAnalysis
+		wantEffort     float64
+		wantDifficulty string
+	}{
+		{"side-effect import in 1 file", CouplingAnalysis{ImportFileCount: 1, CallSiteCount: 1, PlaceholderCallCount: 1, HasBlankImport: true}, 0, DifficultyTrivial},
+		{"side-effect import in 2 files", CouplingAnalysis{ImportFileCount: 2, CallSiteCount: 2, PlaceholderCallCount: 2, HasBlankImport: true}, 0.044061, DifficultyEasy},
+		{"side-effect import in 6 files", CouplingAnalysis{ImportFileCount: 6, CallSiteCount: 6, PlaceholderCallCount: 6, HasBlankImport: true}, 0.286781, DifficultyModerate},
+		{"side-effect import in 19 files", CouplingAnalysis{ImportFileCount: 19, CallSiteCount: 19, PlaceholderCallCount: 19, HasBlankImport: true}, 0.410786, DifficultyModerate},
+		{"side-effect import in 20 files", CouplingAnalysis{ImportFileCount: 20, CallSiteCount: 20, PlaceholderCallCount: 20, HasBlankImport: true}, 0.410789, DifficultyModerate},
+		{"ordinary import with no counted call in 20 files", CouplingAnalysis{ImportFileCount: 20}, 0.410789, DifficultyModerate},
+		{"side-effect import in 1 file and ordinary imports with no counted call in 5", CouplingAnalysis{ImportFileCount: 6, CallSiteCount: 1, PlaceholderCallCount: 1, HasBlankImport: true}, 0.286781, DifficultyModerate},
+		{"side-effect import in 20 files and one counted call in another", CouplingAnalysis{ImportFileCount: 21, CallSiteCount: 21, PlaceholderCallCount: 20, APIBreadth: 1, HasBlankImport: true}, 0.414071, DifficultyModerate},
+		{"side-effect import in 20 files and three counted calls in another", CouplingAnalysis{ImportFileCount: 21, CallSiteCount: 23, PlaceholderCallCount: 20, APIBreadth: 2, HasBlankImport: true}, 0.420750, DifficultyModerate},
+		{"dot import and blank import in 1 file", CouplingAnalysis{ImportFileCount: 1, CallSiteCount: 1, PlaceholderCallCount: 1, HasBlankImport: true, HasDotImport: true}, 0.028016, DifficultyEasy},
+		{"dot import in 3 files and blank import in 1", CouplingAnalysis{ImportFileCount: 4, CallSiteCount: 4, PlaceholderCallCount: 4, HasBlankImport: true, HasDotImport: true}, 0.143269, DifficultyEasy},
+	}
+	const tolerance = 1e-5
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ComputeImpactScore(GraphMetrics{}, tt.coupling, HealthSignals{}, 1)
+			if math.Abs(got.CouplingEffort-tt.wantEffort) > tolerance {
+				t.Errorf("CouplingEffort = %f, want %f", got.CouplingEffort, tt.wantEffort)
+			}
+			if got.Difficulty != tt.wantDifficulty {
+				t.Errorf("Difficulty = %q, want %q", got.Difficulty, tt.wantDifficulty)
+			}
+		})
 	}
 }
