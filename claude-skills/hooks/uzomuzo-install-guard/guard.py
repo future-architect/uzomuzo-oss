@@ -753,8 +753,8 @@ def _check_build_ban(head: str, args: list[str], session_env: dict[str, str], en
 
 _BUILD_BAN_REASON = (
     "this command turns off UV_NO_BUILD (or sets it to a value the hook cannot read), which this session sets so that uv does not build packages from source. "
-    "A source build runs the package's own code on this machine. If this is refused, keep the setting: choose a "
-    "release or package that has a wheel, or tell the person what was blocked")
+    "A source build runs the package's own code on this machine. If this is refused, keep the setting: use a "
+    "release that has a wheel if the person left that choice to you, or tell the person what was blocked")
 
 
 def _env_command(args: list[str], env: dict[str, str], shell_env: dict[str, str]) -> tuple[dict[str, str], list[str]]:
