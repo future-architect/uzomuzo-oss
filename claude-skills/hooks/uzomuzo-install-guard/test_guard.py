@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import io
 import json
 import os
@@ -997,6 +998,10 @@ class BuildBanTest(unittest.TestCase):
             "UV_NO_BUILD=f uv export",
             "UV_NO_BUILD=false uv tree",
             "UV_NO_BUILD=false uv remove six",
+            "UV_NO_BUILD=false uv audit",
+            "UV_NO_BUILD=false uv check",
+            "UV_NO_BUILD=false uv version --bump patch",
+            "UV_NO_BUILD=false uv workspace metadata",
             "UV_NO_BUILD=false uv tool install ruff",
             "UV_NO_BUILD=false uvx ruff",
             "UV_NO_BUILD=false uv --directory app sync",
@@ -1051,13 +1056,12 @@ class BuildBanTest(unittest.TestCase):
                 self.assertEqual(len(self.lifts(f"{condition} UV_NO_BUILD=0 uv sync")), 1)
                 self.assertEqual(self.lifts(f"{condition} uv sync"), [])
 
-    def test_function_bodies_are_read_where_they_are_defined(self):
-        """The hook does not follow calls, so a lift in a body asks whether or not the function is called."""
-        for command in ("f() { unset UV_NO_BUILD; }; f; uv sync", "f() { unset UV_NO_BUILD; }; uv sync",
-                        "f() { UV_NO_BUILD=0 uv sync; }; echo ready", "function f { UV_NO_BUILD=0 uv sync; }; f"):
+    def test_a_change_asks_wherever_it_is_written(self):
+        """By design: the hook does not work out how far a change reaches, so these ask although the ban holds."""
+        for command in ("(unset UV_NO_BUILD); uv sync", "{ unset UV_NO_BUILD; } | cat; uv sync", "uv sync; unset UV_NO_BUILD",
+                        "f() { unset UV_NO_BUILD; }; uv sync", "unset UV_NO_BUILD; export UV_NO_BUILD=1; uv sync"):
             with self.subTest(command=command):
                 self.assertEqual(len(self.lifts(command)), 1)
-        self.assertEqual(self.lifts("f() { uv sync; }; f"), [])
 
     def test_commands_that_keep_the_ban_do_not_ask(self):
         cases = [
@@ -1068,8 +1072,6 @@ class BuildBanTest(unittest.TestCase):
             "UV_NO_BUILD= uv sync",  # uv 0.12.16 reads an empty value as set
             "UV_NO_BUILD=maybe uv sync",
             "env FOO=1 uv sync",
-            "(unset UV_NO_BUILD); uv sync",
-            "export UV_NO_BUILD=false | cat; uv sync",
             "UV_NO_BUILD=false npm install",
             "UV_NO_BUILD=false echo uv sync",
             "UV_NO_BUILD=false uv --version",
@@ -1082,13 +1084,23 @@ class BuildBanTest(unittest.TestCase):
             'UV_NO_BUILD="$UV_NO_BUILD" uv sync',
             "export UV_NO_BUILD=${UV_NO_BUILD}; uv sync",
             'env -i PATH="$PATH" UV_NO_BUILD="$UV_NO_BUILD" uv sync',
-            "{ unset UV_NO_BUILD; } | cat; uv sync",
-            "{ export UV_NO_BUILD=0; } & uv sync",
-            "{ { unset UV_NO_BUILD; }; } | cat; uv sync",
             "unset -f UV_NO_BUILD; uv sync",
             'env -i PATH="$PATH" uv tool dir',
             "UV_NO_BUILD=false uv tool list",
             "UV_NO_BUILD=0 uv tool --directory install list",
+            "echo unset UV_NO_BUILD; uv sync",
+            "echo 'unset UV_NO_BUILD'; uv sync",
+            "grep -rn 'UV_NO_BUILD=0' . ; uv sync",
+            "UV_NO_BUILD=0 make; uv sync",
+            "env -u UV_NO_BUILD make && uv sync",
+            "unset UV_NO_BUILD; make",
+            "unset UV_NO_BUILD; uv pip list",
+            "unset UV_NO_BUILD; UV_NO_BUILD=1 uv sync",
+            "unset UV_NO_BUILD; env UV_NO_BUILD=1 uv sync",
+            "export UV_NO_BUILD=1; uv sync",
+            "export UV_NO_BUILD; uv sync",
+            "declare -p UV_NO_BUILD; uv sync",
+            "f() { unset OTHER; }; f; uv sync",
         ]
         for command in cases:
             with self.subTest(command=command):
@@ -1102,42 +1114,50 @@ class BuildBanTest(unittest.TestCase):
                     self.assertEqual(self.lifts(command, env), [])
 
     @unittest.skipUnless(shutil.which("bash"), "needs bash")
-    def test_reading_matches_bash(self):
-        """Run each form in bash with a stand-in `uv` that prints whether the ban reached it."""
-        changes = ["unset UV_NO_BUILD", "export UV_NO_BUILD=0", "UV_NO_BUILD=false", "unset -f UV_NO_BUILD",
-                   "export UV_NO_BUILD=$UV_NO_BUILD", "true", "UV_NO_BUILD=0 true"]
-        forms = ["X; uv sync", "X && uv sync", "( X ); uv sync", "( X; uv sync )", "{ X; }; uv sync",
-                 "{ X; } | cat; uv sync", "{ X; uv sync; } | cat", "{ { X; }; } && uv sync", "X | cat; uv sync",
-                 "X; { true; } | cat; uv sync", "{ X; } | cat; X; uv sync", "{ { X; } | cat; uv sync; }",
-                 "X\nuv sync", "UV_NO_BUILD=0 uv sync; X; uv sync", "X; UV_NO_BUILD=1 uv sync",
-                 "X; env UV_NO_BUILD=1 uv sync", "X; env uv sync", "true | { X; uv sync; }",
-                 "true | { true; X; }; uv sync", "true | { { X; }; uv sync; }; uv sync", "{ { X; } }; uv sync",
-                 "{ X; } & uv sync", "unset UV_NO_BUILD; UV_NO_BUILD=0; X; uv sync",
-                 "UV_NO_BUILD=0; UV_NO_BUILD=$UV_NO_BUILD uv sync; X", "true | X; uv sync", "{ X | cat; uv sync; }",
-                 "{ true; X; } | { true; uv sync; }", "true && { X; }; uv sync", "{ X; }; true | { true; }; uv sync",
-                 "if true; then { X; } | cat; fi; uv sync", "if true; then { X; } & fi; uv sync",
-                 "! { X; } | cat; uv sync", "! { X; }; uv sync", "time { X; }; uv sync",
-                 "if true; then { X; }; fi; uv sync", "if true; then X; fi; uv sync",
-                 "if true; then X; fi | cat; uv sync", "if true; then X; fi & uv sync",
-                 "true | if true; then X; fi; uv sync", "if { X; } | cat; then true; fi; uv sync",
-                 "if true; then if true; then { X; } | cat; fi; fi; uv sync", "{ if true; then X; fi } | cat; uv sync",
-                 "if true; then X; uv sync; fi | cat", "for i in 1; do X; done; uv sync",
-                 "for i in 1; do X; done | cat; uv sync", "for i in 1; do { X; } | cat; done; uv sync",
-                 "echo a | while read l; do X; done; uv sync", "case a in a) X;; esac; uv sync",
-                 "case a in a) X;; esac | cat; uv sync"]
+    def test_a_lift_that_reaches_uv_in_bash_asks(self):
+        """Run each form in bash with a stand-in `uv`: when uv runs without the ban, the hook must ask.
+
+        The other direction is not checked: see test_a_change_asks_wherever_it_is_written.
+        """
+        changes = ["unset UV_NO_BUILD", "unset -v UV_NO_BUILD", "export UV_NO_BUILD=0", "UV_NO_BUILD=false",
+                   "export -n UV_NO_BUILD", "declare -x UV_NO_BUILD=false", "typeset UV_NO_BUILD=0",
+                   "declare +x UV_NO_BUILD", "readonly UV_NO_BUILD=0", "time unset UV_NO_BUILD",
+                   "time -p export UV_NO_BUILD=0", "command unset UV_NO_BUILD", "UV_NO_BUILD=0 export UV_NO_BUILD",
+                   "! unset UV_NO_BUILD", "UV_NO_BUILD=; UV_NO_BUILD+=0"]
+        forms = ["X; uv sync", "X && uv sync", "X || uv sync", "X\nuv sync", "( X; uv sync )", "( X ); uv sync",
+                 "{ X; }; uv sync", "{ X; uv sync; } | cat", "{ X; } | (cat); uv sync", "X; uv sync &\nwait",
+                 "true | { X; uv sync; }", "time { X; }; uv sync", "time -p { X; }; uv sync", "! { X; }; uv sync",
+                 "if true; then X; fi; uv sync", "if X; then uv sync; fi", "if true; then { X; } | cat; fi; uv sync",
+                 "for i in 1; do X; done; uv sync", "for i in 1; { X; uv sync; }", "for i in 1 2; do uv sync; X; done",
+                 "while true; do X; uv sync; break; done", "case a in a) X;; esac; uv sync",
+                 "(X; case a in a) uv sync;; esac)", "(X; case a in a) true;; esac; uv sync)",
+                 "(X; case $x in *) uv add six;; esac)", "{ X; case a in done) true;; esac; uv sync; }",
+                 "f() { X; }; f; uv sync", "f() { X; uv sync; }; f", "function f { X; uv sync; }; f",
+                 "f() { uv sync; }; X; f", "f() { uv sync; }; UV_NO_BUILD=0 f", "X; env uv sync", "X; time uv sync",
+                 "X; command uv sync", "X; timeout 5 env A=1 uv sync", "X; exec uv sync",
+                 "X; UV_NO_BUILD=$UV_NO_BUILD uv sync", "X; env UV_NO_BUILD=$UV_NO_BUILD uv sync"]
         with tempfile.TemporaryDirectory() as d:
             fake = os.path.join(d, "uv")
             with open(fake, "w", encoding="utf-8") as fh:
-                fh.write('#!/bin/sh\n[ "${UV_NO_BUILD-gone}" = 1 ] && echo KEPT || echo LIFTED\n')
+                fh.write('#!/bin/sh\necho "ban=${UV_NO_BUILD-gone}" >&9\n')
             os.chmod(fake, 0o755)
             env = {"PATH": f"{d}:{os.environ.get('PATH', '/usr/bin:/bin')}", "HOME": d, **self.BAN}
-            for form in forms:
-                for change in changes:
-                    command = form.replace("X", change)
-                    with self.subTest(command=command):
-                        proc = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, timeout=30)
-                        self.assertRegex(proc.stdout, "KEPT|LIFTED")
-                        self.assertEqual(bool(self.lifts(command, env)), "LIFTED" in proc.stdout)
+            commands = [form.replace("X", change) for form in forms for change in changes]
+
+            def lifted(item: tuple[int, str]) -> bool:
+                """True when uv ran without the ban; what uv saw goes to a file, past any pipe in the command."""
+                seen = os.path.join(d, f"seen{item[0]}")
+                subprocess.run(["bash", "-c", f"exec 9>'{seen}'\n{item[1]}"], env=env, capture_output=True, timeout=30)
+                with open(seen, encoding="utf-8") as fh:
+                    return any(line.strip() in ("ban=gone", "ban=0", "ban=false") for line in fh)
+
+            with concurrent.futures.ThreadPoolExecutor(8) as pool:
+                results = list(pool.map(lifted, enumerate(commands)))
+        self.assertGreater(sum(results), len(commands) // 2)  # the forms do lift the ban
+        for command, was_lifted in zip(commands, results):
+            if was_lifted:
+                with self.subTest(command=command):
+                    self.assertEqual(len(self.lifts(command)), 1)
 
     def test_a_repeated_lift_is_reported_once(self):
         self.assertEqual(len(self.lifts("UV_NO_BUILD=false uv lock && UV_NO_BUILD=false uv sync")), 1)
@@ -1182,6 +1202,12 @@ class BuildBanTest(unittest.TestCase):
                 self.assertEqual(guard.run(payload, env)["hookSpecificOutput"]["permissionDecision"], want)
         env = {"UZOMUZO_INSTALL_GUARD_LOG": os.devnull, "UZOMUZO_INSTALL_GUARD_ASK": "deny"}
         self.assertIsNone(guard.run(payload, env))  # nothing to ask about: still no decision
+
+    def test_a_failure_in_the_ban_check_keeps_the_packages(self):
+        with mock.patch.object(guard, "_lifts_build_ban", side_effect=RuntimeError("boom")):
+            got = guard.extract("uv add six==1.16.0", self.BAN, "/nonexistent", "/nonexistent")
+        self.assertEqual([p.name for p in got.packages], ["six"])
+        self.assertIn("RuntimeError", got.notes[0])
 
     def test_the_lift_is_reported_when_the_scan_step_fails(self):
         with mock.patch.object(guard, "evaluate", side_effect=RuntimeError("boom")):

@@ -82,7 +82,7 @@ _KNOWN_SUBCOMMANDS = {
     "pnpm": {"add", "install", "i", "dlx", "config", "set"},
     "yarn": {"add", "global", "dlx", "config"},
     "pip": {"install", "config"},
-    "uv": {"pip", "add", "remove", "sync", "lock", "run", "export", "tree", "tool", "build", "python"},
+    "uv": {"pip", "add"},
 }
 # Subcommands that change the package manager's configuration.
 _CONFIG_SUBCOMMANDS = {"npm": {"config", "c", "set"}, "pnpm": {"config", "set"}, "yarn": {"config"}, "pip": {"config"}}
@@ -163,7 +163,6 @@ class Shell:
     oldpwd: str = ""  # where `cd -` goes; "" when unknown
     exported: set[str] = field(default_factory=set)  # variable names child processes inherit
     local_vars: dict[str, str] = field(default_factory=dict)  # assigned but not exported
-    session_env: dict[str, str] = field(default_factory=dict)  # what the command line started with; never changed
 
 
 # ---------------------------------------------------------------- tokenizing
@@ -399,15 +398,18 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
         if _looks_like_install(command):
             result.notes.append("not checked: the command could not be read without a shell")
         return result
-    shell = Shell(cwd=cwd, env=dict(env), home=home, oldpwd=env.get("OLDPWD", ""), exported=set(env),
-                  session_env=dict(env))
+    try:
+        if _uv_forbids_builds(env.get("UV_NO_BUILD")) and _lifts_build_ban(segments):
+            result.asks.append(_BUILD_BAN_REASON)
+    except Exception as exc:  # this check must not hide the packages
+        result.notes.append(f"not checked: whether the command turns off UV_NO_BUILD ({type(exc).__name__})")
+    shell = Shell(cwd=cwd, env=dict(env), home=home, oldpwd=env.get("OLDPWD", ""), exported=set(env))
     # A cd/export after `&&` ran for every later command joined by `&&`; once the
     # chain continues with anything else, it may not have run. A cd may also have
     # failed, so it stays pending after `;` too. After `||` it may not have run
     # for any later command.
     pending = False
     stack: list[tuple[Shell, bool]] = []  # shells outside the open parentheses
-    groups: list[tuple[Shell, bool]] = []  # for each open `{`, `if`, `for`...: the shell before it, and whether a pipe feeds it
     for k, (sep, seg) in enumerate(segments):
         if sep == "(":
             lead = seg[0]
@@ -432,25 +434,13 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
             _forget_context(shell)
             pending = False
         seg = list(seg)
-        before_group = _fork(shell)
-        seg, opens, closes = _strip_compound(seg, sep, shell)  # `{ { a; }; }` opens two groups here
-        groups += [(before_group, sep in ("|", "|&") and i == 0) for i in range(opens)]  # a pipe feeds the outer one
+        seg, group_end = _strip_compound(seg, sep, shell)
         if not seg:
-            keep = max(len(groups) - closes, 0)
-            closed, groups = groups[keep:], groups[:keep]
-            subshell = closes and (_next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&")
-            if subshell or any(piped for _, piped in closed):
-                # `{ ...; } | cat`, `cat | { ...; }` and `{ ...; } &` run the group in a subshell: undo its changes.
-                # So do `if ...; fi | cat` and the loops.
-                if closed:
-                    outer = closed[0][0]
-                    shell.env, shell.exported, shell.local_vars = (
-                        dict(outer.env), set(outer.exported), dict(outer.local_vars))
-                _forget_context(shell)
+            if group_end and (_next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&"):
+                _forget_context(shell)  # `{ ...; } | cat` and `{ ...; } &` run the group in a subshell
             continue
         # Commands in a pipeline or ending in `&` run in a subshell: their cd and export never reach the commands after.
-        # The first command of a piped group shares its subshell with the rest of the group, so it is not isolated alone.
-        isolated = (sep in ("|", "|&") and not opens) or _next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&"
+        isolated = sep in ("|", "|&") or _next_sep(segments, k) in ("|", "|&") or _list_end(segments, k) == "&"
         before = (shell.cwd, shell.cwd_known)
         try:
             _extract_simple(sep, seg, _fork(shell) if isolated else shell, result)
@@ -545,42 +535,38 @@ def _forget_context(shell: Shell) -> None:
 
 
 _OPENS_COMPOUND = {"if", "elif", "while", "until", "then", "else", "do"}
-_HEADER_ONLY = {"for", "select", "case", "in"}
-_GROUP_START = {"{", "if", "while", "until", "for", "select", "case"}
-_GROUP_END = {"}", "fi", "done", "esac"}
+_HEADER_ONLY = {"for", "select", "case", "function", "in", "esac", "done", "fi"}
 
 
-def _strip_compound(seg: list[str], sep: str, shell: Shell) -> tuple[list[str], int, int]:
-    """Drop shell keywords from the front of a command; also count the groups they open and close.
+def _strip_compound(seg: list[str], sep: str, shell: Shell) -> tuple[list[str], bool]:
+    """Drop shell keywords from the front of a command.
 
     Commands in `if`, `for`, `while` and `case` bodies may run zero or many
     times, so the first such keyword makes the directory and registry unknown
     for the rest of the line. A `{ ...; }` group runs in the same shell and is
     modeled as plain commands, unless it is piped.
     """
-    opens = closes = 0
+    group_end = False
     while seg:
         word = seg[0]
-        opens += word in _GROUP_START
-        closes += word in _GROUP_END
-        if word in _OPENS_COMPOUND or word in ("fi", "done", "esac"):
+        if word in _OPENS_COMPOUND:
             _forget_context(shell)
+            seg = seg[1:]
         elif word in _HEADER_ONLY:
             _forget_context(shell)
-            return [], opens, closes
-        elif word == "function":
-            _forget_context(shell)
-            seg = seg[seg.index("{"):] if "{" in seg else []  # `function f { a; }`: read the body, as for `f() { a; }`
-            continue
+            return [], False
+        elif word == "!":
+            seg = seg[1:]
         elif word == "{":
             if sep in ("|", "|&"):
                 _forget_context(shell)
-        elif word == "time" and len(seg) > 1 and (seg[1] in _GROUP_START or seg[1] == "!"):
-            pass  # `time { a; }` times a group in this shell
-        elif word not in ("!", "}"):
+            seg = seg[1:]
+        elif word == "}":
+            group_end = True
+            seg = seg[1:]
+        else:
             break
-        seg = seg[1:]
-    return seg, opens, closes
+    return seg, group_end
 
 
 def _next_sep(segments: list[tuple[str, list[str]]], k: int) -> str:
@@ -619,7 +605,6 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
     assigned: list[tuple[str, str]] = []
     while seg and _ENV_ASSIGN.match(seg[0]):
         key, value = _split_assign(seg[0], {**shell.local_vars, **seg_env})
-        value = _keep_build_ban(key, value, {**shell.local_vars, **seg_env})
         seg_env[key] = value
         assigned.append((key, value))
         seg = seg[1:]
@@ -661,7 +646,6 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
             shell.env_known = False  # un-exports a variable
         # Bash's export sees its own prefix assignments: `X=v export X` exports v.
         prefix = dict(assigned)
-        known_vars = {**shell.env, **shell.local_vars}
         for item in seg[1:]:
             if item.startswith("-"):
                 continue
@@ -676,11 +660,9 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
                     continue
             shell.exported.add(key)
             shell.local_vars.pop(key, None)
-            shell.env[key] = _keep_build_ban(key, value, known_vars)
+            shell.env[key] = value
         return
     if head == "unset":
-        if any(a.startswith("-") and "f" in a for a in seg[1:]):
-            return  # removes functions, not variables
         for name in seg[1:]:
             shell.env.pop(name, None)
             shell.local_vars.pop(name, None)
@@ -704,92 +686,165 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
         if _looks_like_install(" ".join(seg)):
             result.notes.append(f"not checked: install under `{head}` is not read")
         return
-    if head == "env":
-        inner_env, inner = _env_command(seg[1:], seg_env, {**shell.env, **shell.local_vars})
-        if inner:
-            _check_build_ban(os.path.basename(inner[0]), inner[1:], shell.session_env, inner_env, result)
     if head in ("sudo", "doas", "env", "xargs", "exec", "command", "builtin", "bash", "sh", "zsh", "dash", "ksh"):
         if _looks_like_install(" ".join(seg)):
             result.notes.append(f"not checked: install under `{head}` is not read")
         return
-    _check_build_ban(head, seg[1:], shell.session_env, seg_env, result)
     local = replace(shell, env=seg_env)
     _extract_segment(head, seg[1:], local, result, seg[0])
 
 
+# ---------------------------------------------------------------- source-build ban
+
 # uv subcommands that honor UV_NO_BUILD, measured with uv 0.12.16. `uv pip` ignores the
 # variable, and `uv build` builds the project itself whether or not it is set.
-_UV_BAN_SUBCOMMANDS = {"add", "remove", "sync", "lock", "run", "export", "tree", "tool"}
+_UV_BAN_SUBCOMMANDS = {"add", "audit", "check", "export", "lock", "remove", "run", "sync", "tool", "tree", "version",
+                       "workspace"}
+_UV_SUBCOMMANDS = _UV_BAN_SUBCOMMANDS | {"auth", "build", "cache", "format", "help", "init", "pip", "publish", "python",
+                                         "self", "venv"}
 _UV_BAN_TOOL_SUBCOMMANDS = {"install", "run", "upgrade"}
 _UV_TOOL_SUBCOMMANDS = _UV_BAN_TOOL_SUBCOMMANDS | {"list", "uninstall", "dir", "update-shell"}
 
+_BUILD_BAN_REASON = (
+    "this command line turns off UV_NO_BUILD, or may do so, and runs uv. The session sets UV_NO_BUILD so that uv does "
+    "not build packages from source: a source build runs the package's own code on this machine. If this is refused, "
+    "keep the setting: use a release that has a wheel if the person left that choice to you, or tell the person what "
+    "was blocked")
 
-def _keep_build_ban(key: str, value: str, env: dict[str, str]) -> str:
-    """Resolve `UV_NO_BUILD=$UV_NO_BUILD`, which passes the current value on."""
-    if key == "UV_NO_BUILD" and value in ("$UV_NO_BUILD", "${UV_NO_BUILD}"):
-        return env.get(key, "")
-    return value
 
-
-def _uv_forbids_builds(env: dict[str, str]) -> bool:
+def _uv_forbids_builds(value: str | None) -> bool:
     """Read UV_NO_BUILD as uv does: any value counts as set, even an empty one, except these."""
-    value = env.get("UV_NO_BUILD")
     return value is not None and value.lower() not in ("0", "false", "no", "off", "n", "f")
 
 
-def _check_build_ban(head: str, args: list[str], session_env: dict[str, str], env: dict[str, str],
-                     result: Extraction) -> None:
-    """Ask when a uv command turns off the source-build ban that the session set."""
-    if head not in ("uv", "uvx") or not _uv_forbids_builds(session_env):
-        return
-    if head == "uv":
-        sub, _, rest = _subcommand(args, _UV_VALUE_OPTS, "uv")
-        if sub not in _UV_BAN_SUBCOMMANDS:
-            return
-        if sub == "tool":
-            words, _ = split_options(rest, _UV_VALUE_OPTS)
-            if next((w for w in words if w in _UV_TOOL_SUBCOMMANDS), "") not in _UV_BAN_TOOL_SUBCOMMANDS:
-                return
-    if _uv_forbids_builds(env) and not _unexpanded(env["UV_NO_BUILD"]):
-        return
-    if _BUILD_BAN_REASON not in result.asks:
-        result.asks.append(_BUILD_BAN_REASON)
+def _lifts_build_ban(segments: list[tuple[str, list[str]]]) -> bool:
+    """True when a uv command in this command line may run without the session's UV_NO_BUILD.
 
-
-_BUILD_BAN_REASON = (
-    "this command turns off UV_NO_BUILD (or sets it to a value the hook cannot read), which this session sets so that uv does not build packages from source. "
-    "A source build runs the package's own code on this machine. If this is refused, keep the setting: use a "
-    "release that has a wheel if the person left that choice to you, or tell the person what was blocked")
-
-
-def _env_command(args: list[str], env: dict[str, str], shell_env: dict[str, str]) -> tuple[dict[str, str], list[str]]:
-    """The environment and command that `env ...` runs; an empty command when the options cannot be read.
-
-    The shell expands `$UV_NO_BUILD` in the arguments, so it is read from `shell_env`.
+    A change written for one command (`UV_NO_BUILD=0 uv sync`, `env -u UV_NO_BUILD uv sync`) counts for that
+    command only. Any other change (`unset`, `export`, a bare assignment) counts for every uv command in the
+    line: where it reaches depends on subshells, pipes, functions and order, which the hook does not work out.
     """
-    env = dict(env)
+    functions = {seg[-1] for (_, seg), (sep, _) in zip(segments, segments[1:]) if seg and sep == "("}
+    functions |= {seg[i + 1] for _, seg in segments for i, w in enumerate(seg[:-1]) if w == "function"}
+    lifted = uses_ban = False
+    for sep, seg in segments:
+        if sep in ("(", ")"):
+            continue
+        keeps, words, in_shell = _read_command(seg)
+        head = os.path.basename(words[0]) if words else ""
+        if not words or head in functions:
+            lifted |= in_shell and keeps is False  # `UV_NO_BUILD=0` alone, or for a function that may run uv
+        elif in_shell and head in ("unset", "export", "declare", "typeset", "readonly", "local"):
+            lifted |= _changes_ban(head, words[1:], keeps)
+        elif _honors_build_ban(head, words[1:]):
+            if keeps is False:
+                return True
+            uses_ban |= keeps is None
+    return lifted and uses_ban
+
+
+def _read_command(seg: list[str]) -> tuple[bool | None, list[str], bool]:
+    """Read past keywords, assignments and wrappers to the command that runs.
+
+    Returns what is set for this command alone (True: the ban, False: no ban, None: whatever the shell has),
+    the command's words, and whether it runs in the shell itself, where it can change the shell's variables.
+    """
+    words = list(seg)
+    while words:
+        if words[0] in ("for", "select", "case"):
+            words = words[3:] if words[2:3] == ["do"] else []  # a header, or `for x do ...`
+        elif words[0] == "function":
+            words = words[2:]
+        elif words[0] == "time":
+            words = words[2:] if words[1:2] == ["-p"] else words[1:]
+        elif words[0] in _BAN_KEYWORDS:
+            words = words[1:]
+        else:
+            break
+    keeps: bool | None = None
+    while words and _ENV_ASSIGN.match(words[0]):
+        keeps = _assigned(words[0], keeps)
+        words = words[1:]
+    in_shell = True
+    while words:
+        head = os.path.basename(words[0])
+        if head in ("command", "builtin", "exec"):
+            words = words[2:] if words[1:2] in (["-p"], ["--"]) else words[1:]
+            in_shell = in_shell and head != "exec"
+        elif head == "env":
+            keeps, words = _read_env(words[1:], keeps)
+            in_shell = False
+        elif head in _WRAPPERS:
+            words = _unwrap(head, words[1:]) or []
+            in_shell = False
+        else:
+            break
+    return keeps, words, in_shell
+
+
+_BAN_KEYWORDS = {"if", "elif", "while", "until", "then", "else", "do", "done", "fi", "esac", "in", "!", "{", "}", "coproc"}
+
+
+def _assigned(word: str, keeps: bool | None) -> bool | None:
+    """What an assignment word does to the ban; `keeps` when it leaves the ban as it was."""
+    name, _, value = word.partition("=")
+    if name == "UV_NO_BUILD+":
+        return False  # the result depends on the current value, which the hook does not track
+    if name != "UV_NO_BUILD" or value in ("$UV_NO_BUILD", "${UV_NO_BUILD}"):
+        return keeps
+    return _uv_forbids_builds(value) and not _unexpanded(value)
+
+
+def _read_env(args: list[str], keeps: bool | None) -> tuple[bool | None, list[str]]:
+    """What `env ...` sets for the command it runs, and that command (empty when the options cannot be read)."""
     i = 0
     while i < len(args) and args[i].startswith("-"):
         a = args[i]
         i += 1
         if a == "--":
             break
-        if a in ("-", "-i", "--ignore-environment"):
-            env.clear()
-        elif a in ("-u", "--unset") and i < len(args):
-            env.pop(args[i], None)
+        if a in ("-", "-i", "--ignore-environment") or a in ("-uUV_NO_BUILD", "--unset=UV_NO_BUILD"):
+            keeps = False
+        elif a in ("-u", "--unset", "-C", "--chdir"):
+            if a in ("-u", "--unset") and args[i:i + 1] == ["UV_NO_BUILD"]:
+                keeps = False
             i += 1
-        elif a.startswith("--unset="):
-            env.pop(a.partition("=")[2], None)
-        elif a.startswith("-u"):
-            env.pop(a[2:], None)
-        else:
-            return env, []
+        elif not a.startswith(("-u", "--unset=", "-C", "--chdir=")):
+            return keeps, []
     while i < len(args) and _ENV_ASSIGN.match(args[i]):
-        key, _, value = args[i].partition("=")
-        env[key] = _keep_build_ban(key, value, shell_env)
+        if args[i] in ("UV_NO_BUILD=$UV_NO_BUILD", "UV_NO_BUILD=${UV_NO_BUILD}"):
+            keeps = None  # the shell expands it before env runs
+        else:
+            keeps = _assigned(args[i], keeps)
         i += 1
-    return env, args[i:]
+    return keeps, args[i:]
+
+
+def _changes_ban(head: str, args: list[str], keeps: bool | None) -> bool:
+    """True when `unset`, `export`, `declare` and the like take the ban away from later commands."""
+    options = "".join(a for a in args if a.startswith("-"))
+    if "f" in options:
+        return False  # functions, not variables
+    if head == "unset":
+        return "UV_NO_BUILD" in args
+    unexports = "n" in options if head == "export" else any(a.startswith("+") and "x" in a for a in args)
+    for a in args:
+        if a == "UV_NO_BUILD" and (unexports or keeps is False or head == "local"):
+            return True  # `UV_NO_BUILD=0 export UV_NO_BUILD` exports 0
+        if a.startswith(("UV_NO_BUILD=", "UV_NO_BUILD+=")) and (unexports or _assigned(a, None) is False):
+            return True
+    return False
+
+
+def _honors_build_ban(head: str, args: list[str]) -> bool:
+    """True for a uv command that would refuse source builds while UV_NO_BUILD is set."""
+    if head != "uv":
+        return head == "uvx"
+    words, _ = split_options(args, _UV_VALUE_OPTS)
+    sub = next((w for w in words if w in _UV_SUBCOMMANDS), "")
+    if sub == "tool":
+        return next((w for w in words if w in _UV_TOOL_SUBCOMMANDS), "") in _UV_BAN_TOOL_SUBCOMMANDS
+    return sub in _UV_BAN_SUBCOMMANDS
 
 
 _SHELL_STATE_HEADS = {"cd", "pushd", "popd", "export", "unset", "eval", "source", ".", "declare", "typeset", "readonly", "local"}

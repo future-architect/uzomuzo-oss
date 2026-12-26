@@ -81,37 +81,44 @@ boundary: whoever types the command can turn it off, including an AI agent that
 wants to get past the error.
 
 When the session that starts the hook has `UV_NO_BUILD` set, the hook returns
-`ask` for a `uv` or `uvx` command that turns it off, whether or not the command
-names a package:
+`ask` for a command line that turns it off and runs uv, whether or not it names
+a package:
 
-- `UV_NO_BUILD=false uv add x`, `UV_NO_BUILD=0 uv sync`
-- `export UV_NO_BUILD=false; uv sync`, `unset UV_NO_BUILD; uv sync`
-- `env UV_NO_BUILD=false uv sync`, `env -u UV_NO_BUILD uv sync`, `env -i uv sync`
+- For one uv command: `UV_NO_BUILD=false uv add x`,
+  `env UV_NO_BUILD=0 uv sync`, `env -u UV_NO_BUILD uv sync`, `env -i uv sync`
+- For the shell: `unset`, `export`, `export -n`, `declare`, `typeset`,
+  `readonly`, `local` or a bare assignment, together with a uv command
+  anywhere in the same command line: `unset UV_NO_BUILD; uv sync`
 
 If the session does not set `UV_NO_BUILD`, this check never asks. It covers the
-uv commands that honor the variable (`add`, `remove`, `sync`, `lock`, `run`,
-`export`, `tree`, `tool install`, `tool run`, `tool upgrade`, `uvx`) and reads the value as uv 0.12.16 does: only
+uv commands that honor the variable (`add`, `audit`, `check`, `export`, `lock`,
+`remove`, `run`, `sync`, `tree`, `version`, `workspace`, `tool install`,
+`tool run`, `tool upgrade`, `uvx`) and reads the value as uv 0.12.16 does: only
 `0`, `false`, `no`, `off`, `n` and `f`, in any case, turn it off.
 
-It also asks in three cases where the ban may still be in place, because the hook
-reads the command without running it:
+The hook reads the command line without running it, and does not work out how
+far a change reaches. So it also asks for some commands that keep the ban:
 
-- The value is not written in the command: `UV_NO_BUILD=$FLAG uv sync` asks
-  whatever `FLAG` holds.
-- The uv command may not run: the hook reads both sides of `&&` and `||`, so
-  `make || UV_NO_BUILD=0 uv sync` asks, and so does
-  `true || UV_NO_BUILD=0 uv sync`, where uv never runs.
-- A function turns the ban off: the hook reads a function's body where it is
-  defined and does not follow calls, so `f() { unset UV_NO_BUILD; }; uv sync`
-  asks although `f` is never called.
+- A change in a subshell, a pipe or a function that is not called, or after the
+  uv command: `(unset UV_NO_BUILD); uv sync`,
+  `{ unset UV_NO_BUILD; } | cat; uv sync`
+- A side of `&&` or `||` that does not run: `true || UV_NO_BUILD=0 uv sync`
+- A value the hook cannot read: `UV_NO_BUILD=$FLAG uv sync`
+
+A change made for another command only does not ask: `UV_NO_BUILD=0 make; uv sync`.
 
 It makes a lifted ban visible; it does not enforce the ban. These still build
 from source without a question:
 
 - `uv pip install`, which does not read `UV_NO_BUILD`, and `pip install`
 - uv started by something the hook does not read into: a script, `sh -c`,
-  `eval`, `sudo`, `xargs`, `command`, `python -m uv`, or a command that uses
-  `$(...)`
+  `eval`, `source`, `sudo`, `xargs`, `python -m uv`, `env -S`, or a command
+  that uses `$(...)`
+- the variable changed in a way the hook does not look for, because agents
+  rarely write it: `read`, `printf -v`, `let`, a `for` loop variable, a name
+  held in another variable (`unset "$name"`), or an assignment that bash
+  ignores because the variable is already read-only
+  (`readonly UV_NO_BUILD=0; UV_NO_BUILD=1 uv sync`)
 - a session that starts without the variable, or an agent that edits the hook
 
 To enforce it, put the limit where the agent cannot change it, for example a
