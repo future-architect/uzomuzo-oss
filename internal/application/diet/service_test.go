@@ -53,6 +53,10 @@ func (s *stubSourceAnalyzer) AnalyzePythonModuleCoupling(_ context.Context, _ st
 	return nil, nil
 }
 
+func (s *stubSourceAnalyzer) AnalyzeJavaPackageCoupling(_ context.Context, _ string, _, _ map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error) {
+	return nil, nil
+}
+
 // --- Tests ---
 
 func TestParsePURLParts(t *testing.T) {
@@ -773,6 +777,10 @@ func (s *retrySourceAnalyzer) AnalyzePythonModuleCoupling(_ context.Context, _ s
 	return nil, nil
 }
 
+func (s *retrySourceAnalyzer) AnalyzeJavaPackageCoupling(_ context.Context, _ string, _, _ map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error) {
+	return nil, nil
+}
+
 func TestRun_WheelFallback(t *testing.T) {
 	t.Parallel()
 
@@ -1007,6 +1015,20 @@ func TestRun_RuntimeDepsNotFlaggedAsUnused(t *testing.T) {
 		{
 			name:           "MySQL JDBC driver recognized as runtime",
 			purl:           "pkg:maven/mysql/mysql-connector-j@9.0.0",
+			wantScope:      domaindiet.ScopeRuntime,
+			wantIsUnused:   false,
+			wantAPIBreadth: 1,
+		},
+		{
+			name:           "MySQL JDBC driver under its current groupId recognized as runtime",
+			purl:           "pkg:maven/com.mysql/mysql-connector-j@9.1.0",
+			wantScope:      domaindiet.ScopeRuntime,
+			wantIsUnused:   false,
+			wantAPIBreadth: 1,
+		},
+		{
+			name:           "Oracle JDBC driver for Java 8 recognized as runtime",
+			purl:           "pkg:maven/com.oracle.database.jdbc/ojdbc8@23.5.0.24.07",
 			wantScope:      domaindiet.ScopeRuntime,
 			wantIsUnused:   false,
 			wantAPIBreadth: 1,

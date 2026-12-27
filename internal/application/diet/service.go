@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,11 @@ type SourceAnalyzer interface {
 	// AnalyzePythonModuleCoupling reads only Python files. modules maps PURL ->
 	// dotted module names; "a.b" also matches "from a import b".
 	AnalyzePythonModuleCoupling(ctx context.Context, sourceRoot string, modules map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error)
+	// AnalyzeJavaPackageCoupling reads only Java files and, unlike AnalyzeCoupling,
+	// matches wildcard imports of one-word packages. packages maps PURL -> known
+	// package or class names, matched with their case; "a.B" also matches
+	// "import a.*".
+	AnalyzeJavaPackageCoupling(ctx context.Context, sourceRoot string, importPaths, packages map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error)
 }
 
 // GraphAnalyzer abstracts dependency graph analysis from an SBOM.
@@ -124,8 +130,10 @@ func (s *Service) Run(ctx context.Context, input DietInput) (*domaindiet.DietPla
 			// Gate on couplingErr (not couplingResults) because AnalyzeCoupling
 			// returns (nil, nil) when no imports matched — that nil map is exactly
 			// the scenario the wheel fallback should recover from.
+			var namespacePaths map[string][]string
 			if s.pypiResolver != nil && couplingErr == nil {
-				retryPaths, namespacePaths := s.resolveUnmatchedPyPI(ctx, graphResult.DirectDeps, couplingResults)
+				var retryPaths map[string][]string
+				retryPaths, namespacePaths = s.resolveUnmatchedPyPI(ctx, graphResult.DirectDeps, couplingResults)
 				if len(retryPaths) > 0 {
 					slog.Info("Phase 2.5: Retrying coupling with wheel-resolved import names", "count", len(retryPaths))
 
@@ -166,8 +174,11 @@ func (s *Service) Run(ctx context.Context, input DietInput) (*domaindiet.DietPla
 						slog.Info("Phase 2.5 complete", "resolved", len(retryCoupling))
 					}
 				}
+			}
+			if couplingErr == nil {
 				measured := couplingResults != nil
 				couplingResults = s.addNamespaceCoupling(ctx, input.SourceRoot, namespacePaths, couplingResults)
+				couplingResults = s.addMavenJarCoupling(ctx, input.SourceRoot, graphResult.DirectDeps, couplingResults)
 				if !measured {
 					leaveUnjudged(graphResult.DirectDeps, couplingResults)
 				}
@@ -448,6 +459,53 @@ func (s *Service) addNamespaceCoupling(
 	paths map[string][]string,
 	coupling map[string]*domaindiet.CouplingAnalysis,
 ) map[string]*domaindiet.CouplingAnalysis {
+	return addUnmatchedCoupling(ctx, sourceRoot, paths, coupling, s.sourceAnalyzer.AnalyzePythonModuleCoupling)
+}
+
+// addMavenJarCoupling adds results for the Maven dependencies that coupling
+// does not have yet, using mavenJarPackages and, for "import scala.*", one-word
+// packages. Like addNamespaceCoupling it is a
+// separate analysis: in the shared one, a name such as "graphql" would also match
+// JavaScript and Python imports and change what those are credited to (#547).
+func (s *Service) addMavenJarCoupling(
+	ctx context.Context,
+	sourceRoot string,
+	directDeps []string,
+	coupling map[string]*domaindiet.CouplingAnalysis,
+) map[string]*domaindiet.CouplingAnalysis {
+	var mavenDeps []string
+	for _, purl := range directDeps {
+		if _, ecosystem, _ := parsePURLParts(purl); ecosystem == "maven" {
+			mavenDeps = append(mavenDeps, purl)
+		}
+	}
+	importPaths := buildImportPaths(mavenDeps)
+	isOneWord := func(path string) bool { return !strings.Contains(path, ".") }
+	unmatched := make(map[string][]string)
+	for _, purl := range mavenDeps {
+		name, _, _ := parsePURLParts(purl)
+		packages := mavenJarPackages[strings.ToLower(name)]
+		if len(packages) > 0 || slices.ContainsFunc(importPaths[purl], isOneWord) {
+			unmatched[purl] = packages
+		}
+	}
+	return addUnmatchedCoupling(ctx, sourceRoot, unmatched, coupling,
+		func(ctx context.Context, sourceRoot string, packages map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error) {
+			// importPaths has all Maven dependencies so that a longer groupId still
+			// wins: io.reactivex.rxjava3 is not a use of RxJava 2 ("io.reactivex").
+			return s.sourceAnalyzer.AnalyzeJavaPackageCoupling(ctx, sourceRoot, importPaths, packages)
+		})
+}
+
+// addUnmatchedCoupling runs analyze for the PURLs in paths that coupling does
+// not have yet and adds their results. Existing results are never changed.
+func addUnmatchedCoupling(
+	ctx context.Context,
+	sourceRoot string,
+	paths map[string][]string,
+	coupling map[string]*domaindiet.CouplingAnalysis,
+	analyze func(context.Context, string, map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error),
+) map[string]*domaindiet.CouplingAnalysis {
 	maps.DeleteFunc(paths, func(purl string, _ []string) bool {
 		_, found := coupling[purl]
 		return found
@@ -455,11 +513,15 @@ func (s *Service) addNamespaceCoupling(
 	if len(paths) == 0 {
 		return coupling
 	}
-	added, err := s.sourceAnalyzer.AnalyzePythonModuleCoupling(ctx, sourceRoot, paths)
+	added, err := analyze(ctx, sourceRoot, paths)
 	if err != nil {
-		slog.Warn("Phase 2.5 namespace analysis failed, continuing without it", "error", err)
+		slog.Warn("Phase 2.5 analysis of unmatched dependencies failed, continuing without it", "error", err)
 		return coupling
 	}
+	maps.DeleteFunc(added, func(purl string, _ *domaindiet.CouplingAnalysis) bool {
+		_, wanted := paths[purl]
+		return !wanted
+	})
 	if len(added) == 0 {
 		return coupling
 	}
