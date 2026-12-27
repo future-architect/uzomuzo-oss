@@ -18,10 +18,11 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 
 try:
@@ -40,6 +41,7 @@ UV_SYSTEM_CONFIG = "/etc/uv/uv.toml"
 
 SCAN_TIMEOUT_SECONDS = 50
 COMMAND_LOG_LIMIT = 500
+REQUIREMENTS_SIZE_LIMIT = 5_000_000  # bytes, for all requirements files of one command together
 # The only place that says how to get uzomuzo: change it here when a new way to install is published.
 INSTALL_HELP = ("to install uzomuzo, download a release from https://github.com/future-architect/uzomuzo-oss/releases/latest "
                 "or run `go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo@latest`, and put it on PATH")
@@ -954,7 +956,7 @@ def _changes_ban(head: str, args: list[str], keeps: bool | None) -> bool:
 def _honors_build_ban(head: str, args: list[str]) -> bool:
     """True for a uv command that would refuse source builds while UV_NO_BUILD is set."""
     head = _plain_name(head)
-    if args[-1:] in ([h] for h in _HELP) and (not args[:-1] if head == "uvx" else args[:-1] in (["run"], ["tool", "run"])):
+    if args[-1:] in ([h] for h in _HELP) and (not args[:-1] if head == "uvx" else args[:-1] in (["run"], ["tool", "run"], ["tool", "install"], ["tool", "upgrade"])):
         return False  # any other word could be the program that gets the option
     if head != "uv":
         return head == "uvx"
@@ -1527,10 +1529,12 @@ def _pip_install(args: list[str], shell: Shell, result: Extraction, uv: bool, pr
         positional, options = split_options(args, _PIP_VALUE_OPTS, abbreviations=True, flags=_PIP_FLAG_OPTS)
     for opt in ("-r", "--requirement", "--requirements"):
         for path in options.get(opt, []):
-            result.notes.append(f"not checked: requirements file `{_redact(path, 200)}` is not read")
+            result.notes.append(f"not checked: the packages listed in requirements file `{_redact(path, 200)}`")
     for opt in ("-e", "--editable"):
         for path in filter(None, options.get(opt, [])):  # for `uv add` it is a flag without a value
             result.notes.append(f"not checked: editable install `{_redact(path, 200)}`")
+    if not positional:
+        return
     override = _uv_override(options, shell, uv_pip) if uv else _pip_override(options, shell, prog)
     for spec in positional:
         pkg = parse_pip_spec(spec)
@@ -1587,7 +1591,12 @@ def _pep440_numbers(version: str) -> str:
     return re.sub(r"\d+", lambda m: str(int(m.group(0))), version)
 
 
-_UNREADABLE_FILE = "unreadable-file"  # stands for the index URLs of a file that the hook cannot read
+# These stand for the index URLs of a file that the hook cannot read or does not read.
+_UNREADABLE_FILE = "unreadable-file"
+_TOO_LARGE_FILE = "too-large-file"
+# A line of a requirements file that is not an option: a requirement, a path or a URL.
+_REQUIREMENT_LINE = re.compile(r"[A-Za-z0-9][\w.-]*\s*(?:\[[^\]]*\])?\s*(?:$|[(;@<>]|[!~=]=|--\w)|[^\s\[\"'=]*/")
+_SCRIPT_START = "# /// script"
 
 
 def _requirements_urls(files: Sequence[str], shell: Shell, home: str) -> list[str]:
@@ -1595,28 +1604,55 @@ def _requirements_urls(files: Sequence[str], shell: Shell, home: str) -> list[st
     urls: list[str] = []
     todo = [_resolve(f, shell, home) for f in files if f]
     seen: set[str] = set()
+    size = 0
     while todo:
         path = todo.pop()
         if path in seen:
             continue
-        if path is None or path.endswith((".toml", ".py", ".cfg")):
+        if path is None:
             return [_UNREADABLE_FILE]
         seen.add(path)
         try:
+            info = os.stat(path)
+            if not stat.S_ISREG(info.st_mode):
+                return [_UNREADABLE_FILE]
+            size += info.st_size
+            if size > REQUIREMENTS_SIZE_LIMIT:
+                return [_TOO_LARGE_FILE]
             with open(path, encoding="utf-8") as fh:
-                text = re.sub(r"(^|\s)#.*$", "", re.sub(r"\\\r?\n", "", fh.read()), flags=re.MULTILINE)
-            lines = [shlex.split(line) for line in text.splitlines() if line.lstrip().startswith("-")]
+                for line in _requirements_lines(fh):
+                    if not line.startswith("-"):
+                        if not _REQUIREMENT_LINE.match(line):
+                            return [_UNREADABLE_FILE]  # `-r pyproject.toml`, `-r setup.py` or a script
+                        continue
+                    _, options = split_options(shlex.split(line), _PIP_VALUE_OPTS, abbreviations=True, flags=_PIP_FLAG_OPTS)
+                    if "--no-index" in options:
+                        urls.append("no-index")
+                    for opt in ("-i", "--index-url", "--extra-index-url", "-f", "--find-links"):
+                        urls.extend(options.get(opt, []))
+                    for opt in _REQUIREMENTS_OPTS:
+                        todo += [_resolve(f, shell, home, os.path.dirname(path)) for f in options.get(opt, [])]
         except (OSError, ValueError):
             return [_UNREADABLE_FILE]
-        for line in lines:
-            _, options = split_options(line, _PIP_VALUE_OPTS, abbreviations=True, flags=_PIP_FLAG_OPTS)
-            if "--no-index" in options:
-                urls.append("no-index")
-            for opt in ("-i", "--index-url", "--extra-index-url", "-f", "--find-links"):
-                urls.extend(options.get(opt, []))
-            for opt in _REQUIREMENTS_OPTS:
-                todo += [_resolve(f, shell, home, os.path.dirname(path)) for f in options.get(opt, [])]
     return urls
+
+
+def _requirements_lines(fh: Iterator[str]) -> Iterator[str]:
+    """Lines as pip reads them: joined at a final backslash, except in a comment line, and without comments."""
+    joined: list[str] = []
+    for line in (part for raw in fh for part in raw.splitlines()):
+        comment = line.lstrip().startswith("#")
+        if line.startswith(_SCRIPT_START):
+            yield line  # uv reads the settings of a script; this line matches no requirement
+        if line.endswith("\\") and not comment:
+            joined.append(line[:-1])
+            continue
+        text = re.sub(r"(^|\s)#.*$", "", "".join([*joined, "" if comment else line])).strip()
+        joined = []
+        if text:
+            yield text
+    if "".join(joined).strip():
+        yield "".join(joined).strip()
 
 
 _REQUIREMENTS_OPTS = ("-r", "--requirement", "--requirements", "-c", "--constraint", "--constraints", "--override", "--overrides")
@@ -1633,7 +1669,7 @@ def _pip_conf_values(path: str, skip_index_url: bool = False) -> tuple[list[str]
         return [], [], True
     urls: list[str] = []
     files: list[str] = []
-    for section in parser.sections():
+    for section in (name for name in parser.sections() if name in ("global", "install")):
         for option in parser.options(section):
             key = option.replace("_", "-")
             if key in ("requirement", "constraint"):
@@ -1757,30 +1793,37 @@ def _uv_override(options: dict[str, list[str]], shell: Shell, uv_pip: bool = Fal
     sources += [(os.path.join(xdg or os.path.join(home, ".config"), "uv", "uv.toml"), ()), (config_path, ()), (UV_SYSTEM_CONFIG, ())]
     sources += [(os.path.join(d, "uv", "uv.toml"), ())
                 for d in (_env_get(env, "XDG_CONFIG_DIRS") or "/etc/xdg").split(":") if d.startswith("/")]
+    scripts: list[str] = []
+    for script in options.get("--script", []):
+        script_path = _resolve(script, shell, home, base or "")
+        if script_path is None:
+            return "package index configuration unknown (a config path cannot be expanded)"
+        scripts.append(script_path)
+        sources.append((script_path, ("tool", "uv")))
     if uv_pip:
         # `[pip]` settings belong to `uv pip` only; `uv add` and `uv sync` never read them.
         sources += [(path, section + ("pip",)) for path, section in sources]
     for path, section in sources:
         if not path or not os.path.exists(path):
             continue
-        found, unreadable = _uv_toml_urls(path, section, skip_index_url=replaced, skip_default_index=new_default)
+        found, unreadable = _uv_toml_urls(path, section, skip_index_url=replaced, skip_default_index=new_default,
+                                          script=path in scripts)
         if unreadable:
             return "uv configuration unreadable"
         urls.extend(found)
-    for script in options.get("--script", []):
-        urls.extend(_script_urls(_resolve(script, shell, home, base or "")))
     return _first_non_public(urls + _requirements_urls(files, replace(shell, cwd=base or shell.cwd), home))
 
 
-def _script_urls(path: str | None) -> list[str]:
-    """A script can carry its own `[tool.uv]` settings in comments; the hook only sees that they are there."""
-    try:
-        with open(path or "", encoding="utf-8") as fh:
-            return [_UNREADABLE_FILE] if re.search(r"^#.*\btool\b.*\buv\b", fh.read(), re.MULTILINE) else []
-    except FileNotFoundError:
-        return [] if path else [_UNREADABLE_FILE]
-    except (OSError, UnicodeDecodeError):
-        return [_UNREADABLE_FILE]
+def _script_metadata(text: str) -> str:
+    """The TOML in a script's PEP 723 `# /// script` comment block; "" when there is no block."""
+    lines = text.splitlines()
+    if _SCRIPT_START not in lines:
+        return ""
+    block = list(itertools.takewhile(lambda line: line.startswith("#"), lines[lines.index(_SCRIPT_START) + 1:]))
+    end = max((i for i, line in enumerate(block) if line == "# ///"), default=-1)
+    if end < 0:
+        raise ValueError("unclosed block")
+    return "\n".join(line[2:] for line in block[:end])
 
 
 def _nearest_dir_with(start: str, names: tuple[str, ...]) -> str:
@@ -1796,12 +1839,13 @@ def _nearest_dir_with(start: str, names: tuple[str, ...]) -> str:
 
 
 def _uv_toml_urls(path: str, section: tuple[str, ...], skip_index_url: bool = False,
-                  skip_default_index: bool = False) -> tuple[list[str], bool]:
+                  skip_default_index: bool = False, script: bool = False) -> tuple[list[str], bool]:
     if tomllib is None:
         return [], True
     try:
-        with open(path, "rb") as fh:
-            doc = tomllib.load(fh)
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        doc = tomllib.loads(_script_metadata(text) if script else text)
     except (OSError, ValueError):
         return [], True
     for key in section:
@@ -1829,7 +1873,9 @@ def _first_non_public(urls: list[str]) -> str:
         if url == "no-index":
             return "--no-index (packages come from local files)"
         if url == _UNREADABLE_FILE:
-            return "package index configuration unknown (a requirements file or script may set an index)"
+            return "package index configuration unknown (a requirements file could not be read)"
+        if url == _TOO_LARGE_FILE:
+            return "package index configuration unknown (a requirements file is too large to read)"
         if _host(url) not in PUBLIC_PYPI_HOSTS:
             return f"package index override ({_host(url) or 'local path'})"
     return ""

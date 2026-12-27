@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import tracemalloc
 import types
 import unittest
 from unittest import mock
@@ -2069,6 +2070,7 @@ class PrivateSourceTest(unittest.TestCase):
             ("uv add lib", root, relay, "m"),
             ("uv add lib", {"uv.toml": plain, "m/pyproject.toml": "[project]\n"}, relay, "m"),
             ("uv add lib", {"sys/uv/uv.toml": plain}, {**relay, "XDG_CONFIG_DIRS": "{d}/sys"}, ""),
+            ("uv add lib --config-file uv.conf", {"uv.conf": plain}, relay, ""),
             ("uv add lib --script s.py", {"s.py": "# /// script\n# [[tool.uv.index]]\n# url = 'x'\n# ///\n"}, relay, ""),
         ]
         for command, files, env, cwd in cases:
@@ -2110,6 +2112,47 @@ class PrivateSourceTest(unittest.TestCase):
         for text in ("six==1.16.0 --hash=sha256:x  # -i nothing\n", f"-i {self.PYPI}\nsix\n", "-r r.txt\n", ""):
             with self.subTest(public=text):
                 self.assertEqual(self.sent("pip install -r r.txt lib", {"r.txt": text}, pip), [True])
+
+    def test_settings_that_pip_and_uv_do_not_use_do_not_stop_the_check(self):
+        pip, uv = {"PIP_INDEX_URL": self.PYPI}, {"UV_DEFAULT_INDEX": self.PYPI}
+        block = "# /// script\n# dependencies = []\n{}# ///\n"
+        cases = [
+            ("pip install lib", {".config/pip/pip.conf": f"[download]\nconstraint = pins.txt\nextra-index-url = {self.CORP}\n"}, pip),
+            ("pip install -c pins.cfg lib", {"pins.cfg": "requests==2.32.3\n"}, pip),
+            ("pip install -c pins.toml lib", {"pins.toml": "a[b]>=1; python_version>'3'\n./x\nc @ https://e.example/c.whl\n"}, pip),
+            ("uv add --script s.py lib", {"s.py": "# This tool uses uv\nprint()\n"}, uv),
+            ("uv add --script s.py lib", {"s.py": block.format("# # tool.uv\n")}, uv),
+            ("uv add --script s.py lib", {"s.py": block.format("") + "# [[tool.uv.index]]\n# url = 'x'\n"}, uv),
+            ("uv add --script s.py lib", {"s.py": block.format(f"# [[tool.uv.index]]\n# url = '{self.PYPI}'\n")}, uv),
+        ]
+        for command, files, env in cases:
+            with self.subTest(command=command, files=files):
+                self.assertEqual(self.sent(command, files, env), [True])
+
+    def test_files_that_may_set_an_index_are_judged_by_content(self):
+        for name in ("r.txt", "x.cfg"):
+            for text in ("[project]\ndependencies = []\n", "from setuptools import setup\nsetup()\n", "x = 1\n",
+                         "# /// script\n# ///\n", f"# note \\\n--extra-index-url {self.CORP}\n"):
+                with self.subTest(name=name, text=text):
+                    self.assertEqual(self.sent(f"uv pip install -r {name} lib", {name: text}, {"UV_DEFAULT_INDEX": self.PYPI}), [False])
+        broken = "# /// script\n# [[tool.uv.index]]\n# url = 'x'\n"
+        self.assertEqual(self.sent("uv add --script s.py lib", {"s.py": broken}, {"UV_DEFAULT_INDEX": self.PYPI}), [False])
+
+    def test_large_requirements_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "r.txt")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.writelines(f"package-{i}==1.0.0\n" for i in range(50000))
+            env = {"PIP_INDEX_URL": self.PYPI}
+            tracemalloc.start()
+            self.assertFalse(guard.extract("pip install -r r.txt lib", env, d, d).packages[0].skip)
+            peak = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            self.assertLess(peak, 500_000)
+            with mock.patch.object(guard, "REQUIREMENTS_SIZE_LIMIT", 1000):
+                self.assertIn("too large", guard.extract("pip install -r r.txt lib", env, d, d).packages[0].skip)
+            with mock.patch("builtins.open", side_effect=AssertionError("opened")):
+                self.assertEqual(len(guard.extract("pip install -r r.txt", env, d, d).notes), 1)  # nothing to decide
 
     def test_a_backslash_in_a_registry_url_is_not_trusted(self):
         for host in ("npm.flatt.tech", "registry.npmjs.org"):
@@ -2215,7 +2258,7 @@ class SubcommandTest(unittest.TestCase):
 
     def test_uv_help_and_the_build_ban(self):
         ban = {"UV_NO_BUILD": "1"}
-        for command in ("uv run --help", "sfw uv run --help", "aikido-uv run -h", "uv tool run --help", "uvx --help"):
+        for command in ("uv run --help", "sfw uv run --help", "aikido-uv run -h", "uv tool run --help", "uvx --help", "uv tool install --help", "uv tool upgrade -h"):
             with self.subTest(command=command):
                 self.assertEqual(pkgs(f"UV_NO_BUILD=0 {command}", ban)[1].asks, [])
         for command in ("uv run x.py --help", "uv run -- --help", "uv run --isolated x.py --help", "uvx demo --help",

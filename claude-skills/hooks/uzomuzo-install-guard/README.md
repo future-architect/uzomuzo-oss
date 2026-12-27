@@ -237,7 +237,7 @@ is read as that option's value when an install follows it, unless it is a
 command of the manager; so a pnpm or yarn script run without `run`
 (`yarn --silent lint add x`) can be mistaken for an install.
 npm and uv only print their usage when the last word is `--help` or `-h`
-(`npm install x --help`), so nothing is checked. The hook relies on this only
+(`npm install x --help`), so no package is checked. The hook relies on this only
 when the command has no other option and no `$`, glob or brace, because
 `npm install x --help false`, `--help --no-usage` and `-- --help` still
 install; otherwise, and for the other managers, the command is checked as an
@@ -301,7 +301,8 @@ so names are not sent (installs inside them are still read): `if`, `for`,
 `unset -f` removes a function and `unset -n` a name reference, so the variable
 itself, or the one the reference points to, stays.
 
-Not read (the hook adds a note instead): requirements files (`-r`), editable
+Not read (the hook adds a note instead): the packages listed in requirements
+files (`-r`; only the index options in them are read), editable
 installs (`-e`), paths, tarballs, URLs and git specs (for example a package
 installed from a CDN URL), GitHub shorthand (`user/repo`, also after an
 alias: `x@user/repo`), `npm install`
@@ -367,14 +368,16 @@ it does not send the name either.
   `[[index]]` with `default = true` is replaced only by `--default-index` or
   `UV_DEFAULT_INDEX`, and only if it has no `name`: `[tool.uv.sources]` can
   still send a package to a named one. Every other index in a config file
-  counts. A script given to `uv add --script` that has its own `[tool.uv]`
-  settings makes the index unknown.
+  counts. For `uv add --script`, the `[tool.uv]` settings in the script's own
+  `# /// script` block are read in the same way.
 - requirements and constraints files (`-r`, `-c`, `--overrides`,
   `PIP_REQUIREMENT`, `PIP_CONSTRAINT`, `UV_CONSTRAINT`, `UV_OVERRIDE`, and the
   same settings in `pip.conf`): an index set in such a file applies to every
   package in the command, so its index options are read, also in the files it
-  includes. A file that is missing, remote, or not a plain requirements file
-  makes the index unknown.
+  includes. The packages listed in it are not looked up. A file that is missing,
+  remote, or has lines that are not requirements (`pyproject.toml`, `setup.py`,
+  a script) makes the index unknown, and so do files of more than 5 MB together.
+  In `pip.conf`, only the `[global]` and `[install]` sections are read.
 - npm's global config is looked for as `etc/npmrc` under every directory that
   can be its prefix (the `prefix` setting, `PREFIX`, where `npm` and `node` are
   on `PATH`, `/`, `/usr` and `/usr/local`), unless `--globalconfig` names it.
