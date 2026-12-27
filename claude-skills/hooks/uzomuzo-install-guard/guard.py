@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import urllib.parse
@@ -35,6 +36,7 @@ NONE = ""
 # The flatt.tech hosts are Takumi Guard, a relay that serves only public packages. See ADR-0046 before adding a host.
 PUBLIC_NPM_HOSTS = {"registry.npmjs.org", "registry.yarnpkg.com", "npm.flatt.tech"}
 PUBLIC_PYPI_HOSTS = {"pypi.org", "pypi.python.org", "files.pythonhosted.org", "pypi.flatt.tech"}
+UV_SYSTEM_CONFIG = "/etc/uv/uv.toml"
 
 SCAN_TIMEOUT_SECONDS = 50
 COMMAND_LOG_LIMIT = 500
@@ -1344,7 +1346,7 @@ def _read_npmrc(path: str) -> dict[str, str] | None:
                     continue
                 key, eq, val = line.partition("=")
                 if eq:
-                    entries[key.strip()] = val.strip()
+                    entries[key.strip().strip("\"'")] = val.strip()
     except (OSError, UnicodeDecodeError):
         return None
     return entries
@@ -1375,12 +1377,13 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell, manage
         # A scope registry for another scope on the command line: treated as private for every name.
         if key.lower().endswith(":registry") and value and _host(value) not in PUBLIC_NPM_HOSTS:
             return f"registry override ({_host(value) or 'unparsable URL'})"
-    tail: list[dict[str, str]] = []
-    for path in (userconfig, globalconfig):
-        entries = _read_npmrc(path) if path else {}
-        if entries is None:
-            return "npm configuration unreadable"
-        tail.append(entries)
+    user = _read_npmrc(userconfig)
+    globals_ = [globalconfig] if globalconfig else _npm_global_configs([*configs, user or {}], shell, home)
+    if globals_ is None:
+        return "registry configuration unknown (a config path cannot be expanded)"
+    global_entries = [_read_npmrc(path) for path in globals_] or [{}]
+    if user is None or None in global_entries:
+        return "npm configuration unreadable"
     # The project .npmrc is the one in npm's local prefix: --prefix when given,
     # otherwise the nearest directory up from cwd with package.json or node_modules.
     # npm moves the prefix up to a workspace root, so every higher directory with
@@ -1411,10 +1414,82 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell, manage
         entries = _read_npmrc(os.path.join(project, ".npmrc")) if project else {}
         if entries is None:
             return "npm configuration unreadable"
-        registry = _npm_registry(configs + [entries] + tail, scope)
-        if registry and _host(registry) not in PUBLIC_NPM_HOSTS:
-            return f"registry override ({_host(registry) or 'unparsable URL'})"
+        for last in global_entries:  # more than one when the hook cannot tell which file npm reads
+            registry = _npm_registry([*configs, entries, user, last], scope)
+            if registry and _host(registry) not in PUBLIC_NPM_HOSTS:
+                return f"registry override ({_host(registry) or 'unparsable URL'})"
+    if manager in ("yarn", "pnpm"):
+        for registry in _own_registries(manager, scope, shell, home, prefix_dir or shell.cwd):
+            if _host(registry) not in PUBLIC_NPM_HOSTS:
+                return f"{manager} registry override ({_host(registry) or 'unparsable URL'})"
     return ""
+
+
+def _npm_global_configs(configs: list[dict[str, str]], shell: Shell, home: str) -> list[str] | None:
+    """The files that can be npm's global config: `etc/npmrc` under each directory that can be its prefix."""
+    prefixes = {"/", "/usr", "/usr/local"}
+    for value in [v for c in configs for v in (_get_ci(c, "prefix"), c.get("C", ""))] + [_env_get(shell.env, "PREFIX")]:
+        prefix = _resolve(value.replace("${HOME}", home), shell, home)
+        if prefix is None:
+            return None
+        prefixes.add(prefix)
+    for prog in ("npm", "node"):
+        found = shutil.which(prog, path=_env_get(shell.env, "PATH"))
+        for path in (found, os.path.realpath(found)) if found else ():
+            prefixes.add(os.path.dirname(os.path.dirname(path)))
+    return [f for f in (os.path.join(p, "etc", "npmrc") for p in sorted(prefixes - {""})) if os.path.exists(f)]
+
+
+_YARN_BERRY_SERVER = re.compile(r"""npmRegistryServer["']?\s*:\s*["']?([^"'\s,}]*)""")
+_YARN_CLASSIC_REGISTRY = re.compile(r"""^\s*["']?(@[^"'\s:]+:)?registry["']?\s+["']?([^"'\s]*)""", re.MULTILINE)
+_PNPM_REGISTRY_BLOCK = re.compile(r"""^["']?(?:registry|registries|_auth)["']?\s*:.*(?:\n(?:[ \t].*)?)*""", re.MULTILINE)
+_YAML_COMMENT = re.compile(r"(?:^|(?<=\s))#.*$", re.MULTILINE)
+
+
+def _own_registries(manager: str, scope: str, shell: Shell, home: str, start: str) -> list[str]:
+    """Registries from the settings files that only yarn or pnpm reads, taken from the text without a YAML parser.
+
+    A value that applies to one scope counts for every scoped name; any other value counts for every name.
+    """
+    config = _resolve(_env_get(shell.env, "XDG_CONFIG_HOME"), shell, home) or os.path.join(home, ".config")
+    names = (".yarnrc.yml", ".yarnrc") if manager == "yarn" else ("pnpm-workspace.yaml",)
+    paths = [os.path.join(d, name) for d in [*_parents(start), home] for name in names]
+    if manager == "pnpm":
+        paths += [os.path.join(config, "pnpm", name) for name in ("config.yaml", "rc", "auth.ini")]
+    urls = [v for v in (_env_get(shell.env, f"{manager}_{key}") for key in ("npm_registry_server", "config_registry")) if v]
+    for path in dict.fromkeys(paths):
+        if not os.path.exists(path):
+            continue
+        name = os.path.basename(path)
+        if name in ("rc", "auth.ini"):
+            entries = _read_npmrc(path)
+            urls.append("") if entries is None else urls.extend(filter(None, [_npm_registry([entries], scope)]))
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = _YAML_COMMENT.sub("", fh.read())
+        except (OSError, UnicodeDecodeError):
+            return [""]
+        if name == ".yarnrc.yml":
+            for m in _YARN_BERRY_SERVER.finditer(text):
+                nested = text[:m.start()].rpartition("\n")[2].strip("\"'") != ""
+                if scope or not (nested and "npmScopes" in text):
+                    urls.append(m.group(1))
+        elif name == ".yarnrc":
+            urls += [m.group(2) for m in _YARN_CLASSIC_REGISTRY.finditer(text) if scope or not m.group(1)]
+        else:
+            for line in "\n".join(_PNPM_REGISTRY_BLOCK.findall(text)).splitlines():
+                if scope or not line.lstrip().lstrip("\"'").startswith("@"):
+                    urls += re.findall(r"""https?://[^"'\s,}]+""", line, re.IGNORECASE)
+    return urls
+
+
+def _parents(start: str) -> list[str]:
+    """start and every directory above it."""
+    found = [start]
+    while os.path.dirname(found[-1]) != found[-1]:
+        found.append(os.path.dirname(found[-1]))
+    return found
 
 
 def _npm_global(cli: dict[str, str], env: dict[str, str]) -> bool:
@@ -1512,19 +1587,57 @@ def _pep440_numbers(version: str) -> str:
     return re.sub(r"\d+", lambda m: str(int(m.group(0))), version)
 
 
-def _pip_conf_values(path: str, skip_index_url: bool = False) -> tuple[list[str], bool]:
-    """Read index URLs from one pip.conf. Returns (urls, unreadable)."""
+_UNREADABLE_FILE = "unreadable-file"  # stands for the index URLs of a file that the hook cannot read
+
+
+def _requirements_urls(files: Sequence[str], shell: Shell, home: str) -> list[str]:
+    """Index URLs set in requirements and constraints files; pip and uv use them for every package in the command."""
+    urls: list[str] = []
+    todo = [_resolve(f, shell, home) for f in files if f]
+    seen: set[str] = set()
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        if path is None or path.endswith((".toml", ".py", ".cfg")):
+            return [_UNREADABLE_FILE]
+        seen.add(path)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = re.sub(r"(^|\s)#.*$", "", re.sub(r"\\\r?\n", "", fh.read()), flags=re.MULTILINE)
+            lines = [shlex.split(line) for line in text.splitlines() if line.lstrip().startswith("-")]
+        except (OSError, ValueError):
+            return [_UNREADABLE_FILE]
+        for line in lines:
+            _, options = split_options(line, _PIP_VALUE_OPTS, abbreviations=True, flags=_PIP_FLAG_OPTS)
+            if "--no-index" in options:
+                urls.append("no-index")
+            for opt in ("-i", "--index-url", "--extra-index-url", "-f", "--find-links"):
+                urls.extend(options.get(opt, []))
+            for opt in _REQUIREMENTS_OPTS:
+                todo += [_resolve(f, shell, home, os.path.dirname(path)) for f in options.get(opt, [])]
+    return urls
+
+
+_REQUIREMENTS_OPTS = ("-r", "--requirement", "--requirements", "-c", "--constraint", "--constraints", "--override", "--overrides")
+
+
+def _pip_conf_values(path: str, skip_index_url: bool = False) -> tuple[list[str], list[str], bool]:
+    """Read index URLs and requirements files from one pip.conf. Returns (urls, files, unreadable)."""
     if not os.path.exists(path):
-        return [], False
+        return [], [], False
     parser = configparser.RawConfigParser()
     try:
         parser.read(path, encoding="utf-8")
     except (configparser.Error, OSError, UnicodeDecodeError):
-        return [], True
+        return [], [], True
     urls: list[str] = []
+    files: list[str] = []
     for section in parser.sections():
         for option in parser.options(section):
             key = option.replace("_", "-")
+            if key in ("requirement", "constraint"):
+                files.extend(parser.get(section, option).split())
             if key not in ("index-url", "extra-index-url", "find-links", "no-index"):
                 continue
             value = parser.get(section, option)
@@ -1533,7 +1646,7 @@ def _pip_conf_values(path: str, skip_index_url: bool = False) -> tuple[list[str]
                     urls.append("no-index")
             elif not (key == "index-url" and skip_index_url):
                 urls.extend(value.split())
-    return urls, False
+    return urls, files, False
 
 
 def _truthy(value: str) -> bool:
@@ -1567,6 +1680,9 @@ def _pip_override(options: dict[str, list[str]], shell: Shell, prog: str = "") -
     if not isolated:
         for key in ("PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS") + (() if cli_index else ("PIP_INDEX_URL",)):
             urls.extend(_env_get(env, key).split())
+    files = [f for opt in _REQUIREMENTS_OPTS for f in options.get(opt, [])]
+    if not isolated:
+        files += [f for key in ("PIP_REQUIREMENT", "PIP_CONSTRAINT") for f in _env_get(env, key).split()]
     config_file = _resolve(_env_get(env, "PIP_CONFIG_FILE"), shell, home)
     xdg = _resolve(_env_get(env, "XDG_CONFIG_HOME"), shell, home)
     venv = _resolve(_env_get(env, "VIRTUAL_ENV"), shell, home)
@@ -1574,7 +1690,7 @@ def _pip_override(options: dict[str, list[str]], shell: Shell, prog: str = "") -
     if None in (config_file, xdg, venv, prog_path):
         return "package index configuration unknown (a config path cannot be expanded)"
     if config_file == os.devnull:
-        return _first_non_public(urls)  # pip reads no configuration file at all
+        return _first_non_public(urls + _requirements_urls(files, shell, home))  # pip reads no configuration file at all
     paths = [config_file] if config_file else []
     paths += ["/etc/pip.conf", "/etc/xdg/pip/pip.conf"]
     if not isolated:
@@ -1588,11 +1704,12 @@ def _pip_override(options: dict[str, list[str]], shell: Shell, prog: str = "") -
         if os.path.exists(os.path.join(root, "pyvenv.cfg")):
             paths.append(os.path.join(root, "pip.conf"))
     for path in paths:
-        found, unreadable = _pip_conf_values(path, skip_index_url=bool(cli_index or env_index))
+        found, more_files, unreadable = _pip_conf_values(path, skip_index_url=bool(cli_index or env_index))
         if unreadable:
             return "pip configuration unreadable"
         urls.extend(found)
-    return _first_non_public(urls)
+        files.extend(more_files)
+    return _first_non_public(urls + _requirements_urls(files, shell, home))
 
 
 def _uv_index_url(value: str) -> str:
@@ -1618,9 +1735,12 @@ def _uv_override(options: dict[str, list[str]], shell: Shell, uv_pip: bool = Fal
         urls.extend(_uv_index_url(v) for v in options.get(opt, []))
     for key in ("UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_DEFAULT_INDEX", "UV_INDEX", "UV_FIND_LINKS"):
         urls.extend(_uv_index_url(v) for v in _env_get(env, key).split())
-    # A default index from the command line or environment replaces the one in a config file.
-    replaced = any(options.get(o) for o in ("-i", "--index-url", "--default-index")) or any(
-        _env_get(env, k).strip() for k in ("UV_INDEX_URL", "UV_DEFAULT_INDEX"))
+    files = [f for opt in _REQUIREMENTS_OPTS for f in options.get(opt, [])]
+    files += [f for key in ("UV_CONSTRAINT", "UV_OVERRIDE") for f in _env_get(env, key).split()]
+    # A default index from the command line or environment replaces `index-url` in a config file. Only the newer
+    # spelling also replaces an `[[index]]` that is the default.
+    new_default = bool(options.get("--default-index") or _env_get(env, "UV_DEFAULT_INDEX").strip())
+    replaced = new_default or bool(options.get("-i") or options.get("--index-url") or _env_get(env, "UV_INDEX_URL").strip())
     xdg = _resolve(_env_get(env, "XDG_CONFIG_HOME"), shell, home)
     # --directory moves uv before it reads anything; --project names the project inside it.
     base = _resolve((options.get("--directory") or [""])[-1], shell, home)
@@ -1631,22 +1751,36 @@ def _uv_override(options: dict[str, list[str]], shell: Shell, uv_pip: bool = Fal
         return "package index configuration unknown (a config path cannot be expanded)"
     if config_path and not os.path.exists(config_path):
         return "package index configuration unknown (the named config file is missing)"  # uv stops with an error
-    project = _nearest_dir_with(project or base or shell.cwd, ("pyproject.toml", "uv.toml"))
-    sources = [(os.path.join(project, "pyproject.toml"), ("tool", "uv")),
-               (os.path.join(project, "uv.toml"), ()),
-               (os.path.join(xdg or os.path.join(home, ".config"), "uv", "uv.toml"), ()),
-               (config_path, ())]
+    # uv reads the nearest directory that has settings, and the workspace root above it.
+    sources = [src for d in _parents(project or base or shell.cwd)
+               for src in ((os.path.join(d, "pyproject.toml"), ("tool", "uv")), (os.path.join(d, "uv.toml"), ()))]
+    sources += [(os.path.join(xdg or os.path.join(home, ".config"), "uv", "uv.toml"), ()), (config_path, ()), (UV_SYSTEM_CONFIG, ())]
+    sources += [(os.path.join(d, "uv", "uv.toml"), ())
+                for d in (_env_get(env, "XDG_CONFIG_DIRS") or "/etc/xdg").split(":") if d.startswith("/")]
     if uv_pip:
         # `[pip]` settings belong to `uv pip` only; `uv add` and `uv sync` never read them.
         sources += [(path, section + ("pip",)) for path, section in sources]
     for path, section in sources:
         if not path or not os.path.exists(path):
             continue
-        found, unreadable = _uv_toml_urls(path, section, skip_default_index=replaced)
+        found, unreadable = _uv_toml_urls(path, section, skip_index_url=replaced, skip_default_index=new_default)
         if unreadable:
             return "uv configuration unreadable"
         urls.extend(found)
-    return _first_non_public(urls)
+    for script in options.get("--script", []):
+        urls.extend(_script_urls(_resolve(script, shell, home, base or "")))
+    return _first_non_public(urls + _requirements_urls(files, replace(shell, cwd=base or shell.cwd), home))
+
+
+def _script_urls(path: str | None) -> list[str]:
+    """A script can carry its own `[tool.uv]` settings in comments; the hook only sees that they are there."""
+    try:
+        with open(path or "", encoding="utf-8") as fh:
+            return [_UNREADABLE_FILE] if re.search(r"^#.*\btool\b.*\buv\b", fh.read(), re.MULTILINE) else []
+    except FileNotFoundError:
+        return [] if path else [_UNREADABLE_FILE]
+    except (OSError, UnicodeDecodeError):
+        return [_UNREADABLE_FILE]
 
 
 def _nearest_dir_with(start: str, names: tuple[str, ...]) -> str:
@@ -1661,7 +1795,8 @@ def _nearest_dir_with(start: str, names: tuple[str, ...]) -> str:
         d = parent
 
 
-def _uv_toml_urls(path: str, section: tuple[str, ...], skip_default_index: bool = False) -> tuple[list[str], bool]:
+def _uv_toml_urls(path: str, section: tuple[str, ...], skip_index_url: bool = False,
+                  skip_default_index: bool = False) -> tuple[list[str], bool]:
     if tomllib is None:
         return [], True
     try:
@@ -1675,14 +1810,14 @@ def _uv_toml_urls(path: str, section: tuple[str, ...], skip_default_index: bool 
         return [], False
     urls: list[str] = []
     for key in ("index-url", "extra-index-url", "find-links"):
-        if key == "index-url" and skip_default_index:
+        if key == "index-url" and skip_index_url:
             continue
         value = doc.get(key)
         urls.extend(value if isinstance(value, list) else [value] if isinstance(value, str) else [])
     for entry in doc.get("index", []) if isinstance(doc.get("index"), list) else []:
         if isinstance(entry, dict) and isinstance(entry.get("url"), str):
-            if skip_default_index and entry.get("default") is True:
-                continue
+            if skip_default_index and entry.get("default") is True and "name" not in entry:
+                continue  # a named index stays in use for the packages that `[tool.uv.sources]` sends to it
             urls.append(entry["url"])
     if doc.get("no-index"):
         urls.append("no-index")
@@ -1693,6 +1828,8 @@ def _first_non_public(urls: list[str]) -> str:
     for url in urls:
         if url == "no-index":
             return "--no-index (packages come from local files)"
+        if url == _UNREADABLE_FILE:
+            return "package index configuration unknown (a requirements file or script may set an index)"
         if _host(url) not in PUBLIC_PYPI_HOSTS:
             return f"package index override ({_host(url) or 'local path'})"
     return ""
@@ -1716,6 +1853,8 @@ def _get_ci(cfg: dict[str, str], key: str) -> str:
 
 
 def _host(url: str) -> str:
+    if "\\" in url:
+        return ""  # npm and uv read a backslash as `/`, so the host is not the one Python finds
     try:
         return (urllib.parse.urlsplit(url.strip()).hostname or "").rstrip(".").lower()
     except ValueError:

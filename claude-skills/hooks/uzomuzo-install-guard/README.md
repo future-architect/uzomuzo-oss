@@ -356,25 +356,51 @@ it does not send the name either.
   still add up). `PIP_CONFIG_FILE=/dev/null` turns off every config file, and
   `--isolated` ignores `PIP_*` variables and the user's config files.
 - uv: its own options and `UV_*` variables, `--config-file`/`UV_CONFIG_FILE`,
-  `[tool.uv]` in `pyproject.toml` and `uv.toml` in the nearest directory that
-  has either file, searched upwards from the working directory (or from
-  `--directory`, then `--project`), and the user `uv.toml`. For `uv pip
-  install`, the `[pip]` section (`[tool.uv.pip]` in `pyproject.toml`) of each
-  of those files is read too, including `--config-file`; `uv add` does not read
-  it. uv does not read pip's settings, and pip does not read uv's. An index
-  from `--index-url`/`-i`/`--default-index` or `UV_INDEX_URL`/`UV_DEFAULT_INDEX`
-  replaces the default index of a config file (`index-url`, or an `[[index]]`
-  with `default = true`); extra indexes in a config file still count.
+  `[tool.uv]` in `pyproject.toml` and `uv.toml` in the working directory (or
+  `--directory`, then `--project`) and every directory above it, the user
+  `uv.toml`, and the system ones (`/etc/uv/uv.toml` and `uv/uv.toml` under
+  `XDG_CONFIG_DIRS`). For `uv pip install`, the `[pip]` section
+  (`[tool.uv.pip]` in `pyproject.toml`) of each of those files is read too;
+  `uv add` does not read it. uv does not read pip's settings, and pip does not
+  read uv's. An index from `--index-url`/`-i`/`--default-index` or
+  `UV_INDEX_URL`/`UV_DEFAULT_INDEX` replaces `index-url` in a config file. An
+  `[[index]]` with `default = true` is replaced only by `--default-index` or
+  `UV_DEFAULT_INDEX`, and only if it has no `name`: `[tool.uv.sources]` can
+  still send a package to a named one. Every other index in a config file
+  counts. A script given to `uv add --script` that has its own `[tool.uv]`
+  settings makes the index unknown.
+- requirements and constraints files (`-r`, `-c`, `--overrides`,
+  `PIP_REQUIREMENT`, `PIP_CONSTRAINT`, `UV_CONSTRAINT`, `UV_OVERRIDE`, and the
+  same settings in `pip.conf`): an index set in such a file applies to every
+  package in the command, so its index options are read, also in the files it
+  includes. A file that is missing, remote, or not a plain requirements file
+  makes the index unknown.
+- npm's global config is looked for as `etc/npmrc` under every directory that
+  can be its prefix (the `prefix` setting, `PREFIX`, where `npm` and `node` are
+  on `PATH`, `/`, `/usr` and `/usr/local`), unless `--globalconfig` names it.
+- yarn: `npmRegistryServer` and `npmScopes` in `.yarnrc.yml`, the registries in
+  `.yarnrc`, and `YARN_NPM_REGISTRY_SERVER`. pnpm: `registry` and `registries`
+  in `pnpm-workspace.yaml`, `config.yaml`, `rc` and `auth.ini` in
+  `~/.config/pnpm`, and `pnpm_config_registry`. These files are looked for in
+  the project directory, every directory above it and the home directory. They
+  are searched as text, not parsed: if one scope has a private registry in one
+  of the YAML files or `.yarnrc`, no scoped name is sent.
 
-Not read, so a private name can still be sent to uzomuzo in these cases: the
-npm global config file at its default place (only `--globalconfig` and
-`npm_config_globalconfig` are read), npm's `prefix` setting from the
-environment or an `.npmrc`, abbreviations of npm options other than
-`--registry`, `.yarnrc.yml` (`npmRegistryServer`) and other pnpm or yarn
-settings outside `.npmrc`, a `tag` set in an `.npmrc`, the `pip.conf` of a virtual environment that is
-active only through `PATH` (plain `pip` with no `VIRTUAL_ENV`), uv's system
-config (`/etc/uv/uv.toml`), and uv settings in a directory above the nearest
-`pyproject.toml` or `uv.toml`.
+When several of these could apply and the hook cannot tell which one the
+package manager uses, one private registry among them is enough to not send
+the name.
+
+Not read, so a private name can still be sent to uzomuzo in these cases: npm's
+built-in `npmrc` next to npm itself, `prefix` values other than the ones above,
+abbreviations of npm options other than `--registry`, `YARN_RC_FILENAME`,
+pnpm's scope registries and `_auth` given in `pnpm_config_*` variables, pnpm's
+global settings outside `~/.config/pnpm` or `$XDG_CONFIG_HOME/pnpm` (macOS and
+Windows use other places), a `tag` set in an `.npmrc`, the `pip.conf` of a
+virtual environment that is active only through `PATH` (plain `pip` with no
+`VIRTUAL_ENV`), and `UV_PROJECT` and `UV_WORKING_DIR`. How npm 12.2.3,
+pip and uv 0.12.16 use the settings above was checked against local servers,
+except `/etc/uv/uv.toml`; that one and the yarn and pnpm settings follow the
+documentation.
 
 An override that points at `registry.npmjs.org`, `registry.yarnpkg.com` or
 `pypi.org` is not treated as private. Neither is Takumi Guard, which relays only
