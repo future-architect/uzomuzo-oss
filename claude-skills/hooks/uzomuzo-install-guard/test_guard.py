@@ -2216,6 +2216,8 @@ class PrivateSourceTest(unittest.TestCase):
             (pnpm, "pnpm-workspace.yaml", f"{{packages: [], registry: '{corp}'}}\n"),
             (pnpm, "pnpm-workspace.yaml", f"x: &private {corp}\nregistry: *private\n"),
             (pnpm, "pnpm-workspace.yaml", "registry: ${REG}\n"),
+            (pnpm, "pnpm-workspace.yaml", f'{{"regist\\u0072y": "{corp}"}}\n'),
+            (yarn, ".yarnrc.yml", f'"npmRegistry\\u0053erver": "{corp}"\n'),
             (pnpm, "pnpm-workspace.yaml", "registry: >-\n  ${REG}\n"),
             (pnpm, "pnpm-workspace.yaml", f"registry: >-\n  {corp}\n"),
             (pnpm, "pnpm-workspace.yaml", 'registry: "https:\\/\\/pkg.corp.example/"\n'),
