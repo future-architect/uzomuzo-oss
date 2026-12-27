@@ -194,7 +194,7 @@ golangci-lint run
 |----------|---------|---------|
 | `ci.yml` | push / PR (doc-examples: manual dispatch only) | Build, test, lint; doc-examples refresh when triggered by hand |
 | `dependency-scan.yml` | Monthly cron / manual dispatch | Trivy SBOM generation + `uzomuzo scan` with issue creation |
-| `release.yml` | Tag push | GoReleaser + cosign signing |
+| `release.yml` | Tag push | GoReleaser + cosign signing, then the Homebrew cask ([setup](publishing.md)) |
 | `codeql.yml` | push / PR / weekly | CodeQL security analysis |
 | `scorecard.yml` | Weekly | OpenSSF Scorecard |
 
