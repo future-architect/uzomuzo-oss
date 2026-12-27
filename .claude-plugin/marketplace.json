@@ -1,0 +1,15 @@
+{
+  "name": "uzomuzo-oss",
+  "description": "Claude Code plugin for uzomuzo, a scanner for unmaintained and malicious open source dependencies",
+  "owner": {
+    "name": "Future Architect",
+    "url": "https://github.com/future-architect"
+  },
+  "plugins": [
+    {
+      "name": "uzomuzo",
+      "source": "./claude-skills",
+      "description": "Checks npm and PyPI packages with uzomuzo before Claude Code installs them"
+    }
+  ]
+}

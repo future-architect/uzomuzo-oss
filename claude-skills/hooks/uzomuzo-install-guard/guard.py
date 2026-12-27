@@ -32,11 +32,16 @@ DENY = "deny"
 ASK = "ask"
 NONE = ""
 
-PUBLIC_NPM_HOSTS = {"registry.npmjs.org", "registry.yarnpkg.com"}
-PUBLIC_PYPI_HOSTS = {"pypi.org", "pypi.python.org", "files.pythonhosted.org"}
+# The flatt.tech hosts are Takumi Guard, a relay that serves only public packages. See ADR-0046 before adding a host.
+PUBLIC_NPM_HOSTS = {"registry.npmjs.org", "registry.yarnpkg.com", "npm.flatt.tech"}
+PUBLIC_PYPI_HOSTS = {"pypi.org", "pypi.python.org", "files.pythonhosted.org", "pypi.flatt.tech"}
 
 SCAN_TIMEOUT_SECONDS = 50
 COMMAND_LOG_LIMIT = 500
+# The only place that says how to get uzomuzo: change it here when a new way to install is published.
+INSTALL_HELP = ("to install uzomuzo, download a release from https://github.com/future-architect/uzomuzo-oss/releases/latest "
+                "or run `go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo@latest`, and put it on PATH")
+SCANNER_MISSING = "uzomuzo could not run (not found)"
 
 _NPM_EXACT = re.compile(r"^=?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?$")
 _NPM_NAME = re.compile(r"^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$", re.IGNORECASE)
@@ -75,11 +80,13 @@ _NPM_VALUE_OPTS = {
 }
 _NPM_INSTALL_SUBCOMMANDS = {"install", "i", "add", "in", "isntall", "ins", "inst", "insta", "instal", "isnt",
                             "isnta", "isntal"}
+_NPM_LOCKFILE_SUBCOMMANDS = {"ci", "clean-install", "ic", "install-clean", "isntall-clean",
+                             "cit", "install-ci-test", "clean-install-test", "sit"}
 # Subcommands the hook acts on, per manager. Used to tell an unknown global
 # option's value (`npm --fetch-retries 2 i x`) from the subcommand.
 _KNOWN_SUBCOMMANDS = {
-    "npm": _NPM_INSTALL_SUBCOMMANDS | {"exec", "x", "config", "c", "set"},
-    "pnpm": {"add", "install", "i", "dlx", "config", "set"},
+    "npm": _NPM_INSTALL_SUBCOMMANDS | _NPM_LOCKFILE_SUBCOMMANDS | {"exec", "x", "config", "c", "set"},
+    "pnpm": {"add", "install", "i", "ci", "dlx", "config", "set"},
     "yarn": {"add", "global", "dlx", "config"},
     "pip": {"install", "config"},
     "uv": {"pip", "add"},
@@ -646,7 +653,7 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
             _forget_context(shell)
             return
         seg = inner
-    head = os.path.basename(seg[0])
+    head = _plain_name(os.path.basename(seg[0]))
     if _changes_config(head, seg[1:]):
         # A configuration change in the same command line: later installs may use another registry.
         shell.env_known = False
@@ -912,6 +919,7 @@ def _changes_ban(head: str, args: list[str], keeps: bool | None) -> bool:
 
 def _honors_build_ban(head: str, args: list[str]) -> bool:
     """True for a uv command that would refuse source builds while UV_NO_BUILD is set."""
+    head = _plain_name(head)
     if head != "uv":
         return head == "uvx"
     words, _ = split_options(args, _UV_VALUE_OPTS)
@@ -926,10 +934,19 @@ def _honors_build_ban(head: str, args: list[str]) -> bool:
 
 _SHELL_STATE_HEADS = {"cd", "pushd", "popd", "export", "unset", "eval", "source", ".", "declare", "typeset", "readonly", "local"}
 # Commands that run the rest of their arguments as a command with the same directory and environment.
-_WRAPPERS = {"timeout", "nice", "nohup", "time"}
+# `sfw` is Socket Firewall Free, `safe-chain` is Aikido Safe Chain.
+_WRAPPERS = {"timeout", "nice", "nohup", "time", "sfw", "safe-chain"}
 _WRAPPER_VALUE_OPTS = {"timeout": {"-s", "--signal", "-k", "--kill-after"}, "nice": {"-n", "--adjustment"},
-                       "nohup": set(), "time": set()}
-_WRAPPER_FLAGS = {"timeout": None, "nice": None, "nohup": set(), "time": {"-p"}}  # None: any other option is a flag
+                       "nohup": set(), "time": set(), "sfw": set(), "safe-chain": set()}
+_WRAPPER_FLAGS = {"timeout": None, "nice": None, "nohup": set(), "time": {"-p"},  # None: any other option is a flag
+                  "sfw": set(), "safe-chain": set()}
+_SAFE_CHAIN_COMMANDS = {f"aikido-{m}": m for m in (
+    "npm", "npx", "yarn", "pnpm", "bun", "bunx", "pip", "pip3", "python", "python3", "uv", "uvx", "poetry", "pipx", "pdm")}
+
+
+def _plain_name(head: str) -> str:
+    """Read Safe Chain's `aikido-npm` as `npm`; other names are returned unchanged."""
+    return _SAFE_CHAIN_COMMANDS.get(head, head)
 
 
 def _unwrap(wrapper: str, args: list[str]) -> list[str] | None:
@@ -1016,7 +1033,7 @@ def _change_dir(shell: Shell, args: list[str], env: dict[str, str]) -> None:
 
 def _looks_like_install(text: str) -> bool:
     return bool(re.search(r"\b(npm|pnpm|yarn|pip3?|uv|bun|pipx|poetry|pdm)\b.*\b(install|i|add)\b"
-                          r"|\b(npx|bunx|uvx)\b", text))
+                          r"|\b(npx|bunx|uvx)\b|\bp?npm\s+ci\b", text))
 
 
 def _subcommand(args: list[str], value_opts: set[str], manager: str) -> tuple[str, list[str], list[str]]:
@@ -1076,17 +1093,24 @@ def _npm_normalize(args: list[str]) -> list[str]:
     return out
 
 
+_LOCKFILE_NOTE = "not checked: `{}` installs from the lockfile, and none of its packages were looked up"
+
+
 def _extract_segment(head: str, args: list[str], shell: Shell, result: Extraction, prog: str = "") -> None:
     if head == "npm":
         sub, pre, rest = _subcommand(_npm_normalize(args), _NPM_VALUE_OPTS, "npm")
         if sub in _NPM_INSTALL_SUBCOMMANDS:
             _npm_install(pre + rest, shell, result, "npm", _NPM_VALUE_OPTS)
+        elif sub in _NPM_LOCKFILE_SUBCOMMANDS:
+            result.notes.append(_LOCKFILE_NOTE.format(f"npm {sub}"))
         elif sub in ("exec", "x"):
             result.notes.append(f"not checked: `npm {sub}` is not read")
     elif head == "pnpm":
         sub, pre, rest = _subcommand(_npm_normalize(args), _PNPM_VALUE_OPTS, head)
         if sub in ("add", "install", "i"):  # `pnpm install <name>` adds the package, like `pnpm add`
             _npm_install(pre + rest, shell, result, head, _PNPM_VALUE_OPTS)
+        elif sub == "ci":
+            result.notes.append(_LOCKFILE_NOTE.format("pnpm ci"))
         elif sub == "dlx":
             result.notes.append("not checked: `pnpm dlx` is not read")
     elif head == "yarn":
@@ -1686,6 +1710,8 @@ def run_scan(purls: list[str], uzomuzo: str, timeout: float) -> tuple[dict[str, 
         )
     except subprocess.TimeoutExpired:
         return {}, f"uzomuzo timed out after {int(timeout)}s"
+    except FileNotFoundError:
+        return {}, SCANNER_MISSING
     except (OSError, ValueError) as exc:
         return {}, f"uzomuzo could not run ({type(exc).__name__})"
     try:
@@ -1989,7 +2015,12 @@ def run(payload: object, env: dict[str, str]) -> dict | None:
     except Exception as exc:  # a failed scan must not drop a question about the command itself
         findings = []
         extraction.notes.append(f"the scan failed ({type(exc).__name__}); nothing was checked")
-    output = combine(findings, extraction.notes, extraction.asks)
+    missing = any(SCANNER_MISSING in f.note for f in findings)
+    help_note = [f"tell the person that these packages were not checked, and do not install uzomuzo unasked; {INSTALL_HELP}"]
+    output = combine(findings, extraction.notes + (help_note if missing else []), extraction.asks)
+    if missing and output:
+        output["systemMessage"] = ("uzomuzo install guard: the packages in this command were not checked, because "
+                                   f"uzomuzo was not found; {INSTALL_HELP}")
     if env.get("UZOMUZO_INSTALL_GUARD_ASK") == DENY:
         _refuse_instead_of_asking(output)
     write_log(log_path(env, home), payload, command, extraction, findings, output)

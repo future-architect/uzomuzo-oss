@@ -1928,5 +1928,162 @@ class ConnectorAndConfigPrecedenceTest(unittest.TestCase):
             self.assertEqual(self.skipped("uv add x", {"UV_INDEX_URL": self.PUB}, cwd=d, home=d), [("x", True)])
 
 
+class LayeredToolsTest(unittest.TestCase):
+    """Takumi Guard, Socket Firewall Free and Aikido Safe Chain used together with this hook. See ADR-0046."""
+
+    NPM = "https://npm.flatt.tech/"
+    PYPI = "https://pypi.flatt.tech/simple/"
+    PRIV = "https://npm.corp.example/"
+
+    def checked(self, command, env=None, npmrc=""):
+        with tempfile.TemporaryDirectory() as d:
+            if npmrc:
+                with open(os.path.join(d, ".npmrc"), "w", encoding="utf-8") as fh:
+                    fh.write(npmrc)
+            e = guard.extract(command, env or {}, d, d)
+            return [(p.name, not p.skip) for p in e.packages]
+
+    def test_public_relays_are_checked(self):
+        cases = [
+            ("npm i chalk@5.6.1", {}, f"registry={self.NPM}\n//npm.flatt.tech/:_authToken=x\n", "chalk"),
+            (f"npm i chalk --registry {self.NPM}", {}, "", "chalk"),
+            (f"npm i @a/b --@a:registry={self.NPM}", {}, "", "@a/b"),
+            ("pnpm add chalk", {"npm_config_registry": self.NPM}, "", "chalk"),
+            ("pip install six", {"PIP_INDEX_URL": "https://token:x@pypi.flatt.tech/simple/"}, "", "six"),
+            ("uv add six", {"UV_DEFAULT_INDEX": self.PYPI}, "", "six"),
+        ]
+        for command, env, npmrc, name in cases:
+            with self.subTest(command=command):
+                self.assertEqual(self.checked(command, env, npmrc), [(name, True)])
+
+    def test_private_names_behind_a_relay_are_still_not_sent(self):
+        cases = [
+            ("npm i @corp/lib", {}, f"registry={self.NPM}\n@corp:registry={self.PRIV}\n"),
+            (f"npm i lib --registry {self.NPM} --@corp:registry={self.PRIV}", {}, ""),
+            (f"npm i lib --registry {self.PRIV}", {}, f"registry={self.NPM}\n"),
+            ("pip install lib", {"PIP_INDEX_URL": self.PYPI, "PIP_EXTRA_INDEX_URL": "https://pypi.corp.example/simple"}, ""),
+            ("uv add lib --index https://pypi.corp.example/simple", {"UV_DEFAULT_INDEX": self.PYPI}, ""),
+        ]
+        for command, env, npmrc in cases:
+            with self.subTest(command=command):
+                self.assertEqual([sent for _, sent in self.checked(command, env, npmrc)], [False])
+
+    def test_relay_hosts_match_exactly_and_per_ecosystem(self):
+        for url in ("https://x.npm.flatt.tech/", "https://npm.flatt.tech.example/", "https://flatt.tech/",
+                    "https://npm.flatt.tech@corp.example/", "https://corp.example/npm.flatt.tech/", self.PYPI):
+            with self.subTest(url=url):
+                self.assertEqual(self.checked("npm i lib", {"npm_config_registry": url}), [("lib", False)])
+        self.assertEqual(self.checked("pip install lib", {"PIP_INDEX_URL": self.NPM}), [("lib", False)])
+
+    def test_firewall_prefixes_are_read(self):
+        npm, pypi = [("npm", "chalk", "exact", "5.6.1")], [("pypi", "six", "none", "")]
+        cases = [
+            ("sfw npm install chalk@5.6.1", npm), ("sfw yarn add chalk@5.6.1", npm), ("sfw pnpm add chalk@5.6.1", npm),
+            ("timeout 60 sfw npm i chalk@5.6.1", npm), ("CI=1 /usr/local/bin/sfw npm i chalk@5.6.1", npm),
+            ("sfw pip install six", pypi), ("sfw uv pip install six", pypi),
+            ("npm i chalk@5.6.1 --safe-chain-logging=verbose", npm),
+            ("safe-chain npm install chalk@5.6.1", npm), ("aikido-npm install chalk@5.6.1", npm),
+            ("aikido-npx chalk@5.6.1", npm), ("aikido-pip3 install six", pypi), ("aikido-python3 -m pip install six", pypi),
+            ("aikido-uv add six", pypi),
+        ]
+        for command, want in cases:
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[0], want)
+
+    def test_firewall_prefixes_keep_the_registry_rules(self):
+        for command in ("sfw npm i lib", "safe-chain npm i lib", "aikido-npm i lib"):
+            with self.subTest(command=command):
+                self.assertEqual(self.checked(command, {}, f"registry={self.PRIV}\n"), [("lib", False)])
+        for prefix in ("sfw npm", "safe-chain npm", "aikido-npm"):
+            with self.subTest(prefix=prefix):
+                command = f"{prefix} config set registry {self.PRIV}; npm i lib"
+                self.assertEqual(self.checked(command), [("lib", False)])
+
+    def test_only_package_managers_lose_the_safe_chain_prefix(self):
+        command = "aikido-export npm_config_registry=https://registry.npmjs.org/; npm i lib"
+        self.assertEqual(self.checked(command, {}, f"registry={self.PRIV}\n"), [("lib", False)])
+
+    def test_unread_firewall_forms_leave_a_note(self):
+        for command in ("sfw --unknown npm i chalk", "safe-chain --unknown npm i chalk", "sudo sfw npm i chalk"):
+            with self.subTest(command=command):
+                got, e = pkgs(command)
+                self.assertEqual(got, [])
+                self.assertTrue(any("not read" in n for n in e.notes), e.notes)
+
+    def test_firewall_prefixes_keep_the_build_ban_question(self):
+        for command in ("UV_NO_BUILD=0 sfw uv sync", "UV_NO_BUILD=0 safe-chain uv sync", "UV_NO_BUILD=0 aikido-uv sync"):
+            with self.subTest(command=command):
+                self.assertTrue(pkgs(command, {"UV_NO_BUILD": "1"})[1].asks)
+
+    def test_lockfile_installs_leave_a_note(self):
+        for command in ("npm ci", "npm clean-install", "npm ic", "npm cit", "npm --prefix app ci --omit=dev",
+                        "npm --fetch-retries 2 ci", "sfw npm ci", "pnpm ci"):
+            with self.subTest(command=command):
+                got, e = pkgs(command)
+                self.assertEqual(got, [])
+                self.assertEqual(len(e.notes), 1)
+                self.assertIn("installs from the lockfile", e.notes[0])
+        self.assertIn("not checked", pkgs("sudo npm ci")[1].notes[0])
+        for command in ("npm run ci", "sudo npm run ci", "npm view ci"):
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[1].notes, [])
+
+
+class MissingScannerTest(unittest.TestCase):
+    def output(self, command: str, **extra: str) -> dict:
+        with tempfile.TemporaryDirectory() as d:
+            env = {"PATH": d, "HOME": d, "UZOMUZO_INSTALL_GUARD_LOG": os.path.join(d, "l.jsonl"), **extra}
+            payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": d}
+            proc = subprocess.run([sys.executable, os.path.join(HERE, "guard.py")], input=json.dumps(payload),
+                                  capture_output=True, text=True, env=env, check=True)
+            return json.loads(proc.stdout)
+
+    def test_person_and_agent_are_told_once_how_to_install(self):
+        for extra in ({}, {"UZOMUZO_INSTALL_GUARD_ASK": "deny"}):
+            with self.subTest(extra=extra):
+                out = self.output("npm i a@1.0.0 b && pip install c", **extra)
+                hook = out["hookSpecificOutput"]
+                self.assertNotIn("permissionDecision", hook)
+                for name in ("a@1.0.0", "b", "c"):
+                    self.assertIn(f"not checked: {name}", hook["additionalContext"])
+                self.assertEqual(hook["additionalContext"].count(guard.INSTALL_HELP), 1)
+                self.assertIn("were not checked", out["systemMessage"])
+                self.assertIn(guard.INSTALL_HELP, out["systemMessage"])
+
+    def test_no_install_help_when_nothing_would_be_scanned(self):
+        out = self.output("npm i a --registry https://npm.corp.example/")
+        self.assertNotIn("systemMessage", out)
+        self.assertNotIn(guard.INSTALL_HELP, out["hookSpecificOutput"]["additionalContext"])
+
+
+class PluginTest(unittest.TestCase):
+    ROOT = os.path.dirname(os.path.dirname(HERE))  # claude-skills/
+
+    def load(self, *parts):
+        with open(os.path.join(*parts), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_manifests_point_at_the_files_used_for_a_manual_install(self):
+        repo = os.path.dirname(self.ROOT)
+        entry, = self.load(repo, ".claude-plugin", "marketplace.json")["plugins"]
+        self.assertEqual(os.path.realpath(os.path.join(repo, entry["source"])), os.path.realpath(self.ROOT))
+        manifest = self.load(self.ROOT, ".claude-plugin", "plugin.json")
+        self.assertEqual(manifest["name"], entry["name"])
+        for skill in manifest["skills"]:
+            self.assertTrue(os.path.isfile(os.path.join(self.ROOT, skill, "SKILL.md")), skill)
+
+    def test_hook_command_runs_this_guard(self):
+        group, = self.load(self.ROOT, "hooks", "hooks.json")["hooks"]["PreToolUse"]
+        hook, = group["hooks"]
+        self.assertEqual(group["matcher"], "Bash")
+        self.assertGreater(hook["timeout"], guard.SCAN_TIMEOUT_SECONDS)
+        payload = {"tool_name": "Bash", "tool_input": {"command": "npm ci"}, "cwd": "/"}
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, HOME=d, CLAUDE_PLUGIN_ROOT=self.ROOT, UZOMUZO_INSTALL_GUARD_LOG=os.path.join(d, "l.jsonl"))
+            proc = subprocess.run(["sh", "-c", hook["command"]], input=json.dumps(payload), capture_output=True,
+                                  text=True, env=env, check=True)
+        self.assertIn("installs from the lockfile", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

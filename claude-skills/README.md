@@ -1,5 +1,13 @@
 # Claude Code Skills for Dependency Diet
 
+To add the [install guard hook](#hooks) and the `scan-before-add` skill as a Claude Code plugin (Claude Code 2.1.292 or later):
+
+```bash
+claude plugin install uzomuzo --marketplace future-architect/uzomuzo-oss
+```
+
+In a session, use `/plugin install uzomuzo --marketplace future-architect/uzomuzo-oss`. Both need `uzomuzo` on `PATH` ([Installation](https://github.com/future-architect/uzomuzo-oss#installation)); the hook also needs Python 3.11 or later. The `diet-*` skills are not part of the plugin; see [Setup](#setup).
+
 Reusable [Claude Code](https://claude.ai/code) skills for dependency analysis. These implement the "Detection with a tool, Analysis with an LLM" workflow.
 
 ## Skills
@@ -89,9 +97,26 @@ The skill accepts PURLs for every ecosystem `uzomuzo scan` supports. See "What h
 
 ### `uzomuzo-install-guard` — Check `npm` and `pip` Installs Before They Run
 
-`/scan-before-add` runs only when the agent chooses to follow it. This Claude Code `PreToolUse` hook runs on every shell command instead: it reads the package names in `npm`, `pnpm`, `yarn`, `npx`, `pip` and `uv` install commands, scans them with `uzomuzo scan`, refuses a version with a malicious-package record, and asks you when the version to be installed cannot be pinned down or when a `uv` command turns off the session's ban on source builds (`UV_NO_BUILD`). It never grants permission on its own. See [`hooks/uzomuzo-install-guard/README.md`](hooks/uzomuzo-install-guard/README.md) for the settings snippet, the decision table and what it does not read.
+`/scan-before-add` runs only when the agent chooses to follow it. This Claude Code `PreToolUse` hook runs on every shell command instead: it reads the package names in `npm`, `pnpm`, `yarn`, `npx`, `pip` and `uv` install commands, scans them with `uzomuzo scan`, refuses a version with a malicious-package record, and asks you when the version to be installed cannot be pinned down or when a `uv` command turns off the session's ban on source builds (`UV_NO_BUILD`). It never grants permission on its own.
+
+It can be used together with tools that act on the download:
+
+| Tool | Role |
+|---|---|
+| this hook | reads the command before it runs; checks the packages named in it and can ask you |
+| [Takumi Guard](https://shisho.dev/docs/t/guard/) | registry proxy; answers 403 for packages on its blocklist |
+| [Socket Firewall Free](https://github.com/SocketDev/sfw-free) | `sfw` prefix; filters the package manager's network traffic |
+| [Aikido Safe Chain](https://github.com/AikidoSec/safe-chain) | local proxy started by shell functions; checks each download, including dependencies of dependencies |
+
+[Using it with other install-time tools](hooks/uzomuzo-install-guard/README.md#using-it-with-other-install-time-tools) has the details, and [`hooks/uzomuzo-install-guard/README.md`](hooks/uzomuzo-install-guard/README.md) has the plugin and manual setup, the decision table and what it does not read.
 
 ## Setup
+
+### Plugin
+
+The command at the top of this page installs the hook and `scan-before-add`; in a session the skill is `/uzomuzo:scan-before-add`. If you copied either of them before, remove that copy, so that a command is not checked twice.
+
+Maintainers: raise `version` in `claude-skills/.claude-plugin/plugin.json` whenever the hook or the skill changes. Installed plugins stay on the old copy until it does.
 
 ### For your own project
 

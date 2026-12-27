@@ -15,7 +15,24 @@ Older versions are not tested; without `tomllib` the hook cannot read
 `pyproject.toml` or `uv.toml`, so a `uv` install in a directory with either
 file would not be checked.
 
+If `uzomuzo` is not found, the hook does not download it. The install command
+is not stopped; you see a warning that its packages were not checked and how to
+install uzomuzo, and Claude is told the same.
+
 ## Install
+
+As a Claude Code plugin, which also adds the
+[`scan-before-add`](../../scan-before-add/SKILL.md) skill (Claude Code 2.1.292
+or later):
+
+```bash
+claude plugin install uzomuzo --marketplace future-architect/uzomuzo-oss
+```
+
+Restart the session afterwards. Use the plugin or the manual setup below, not
+both: with both, every install command is checked twice.
+
+### Without the plugin
 
 Copy `guard.py` somewhere stable and add this to `.claude/settings.json`
 (project) or `~/.claude/settings.json` (user):
@@ -45,6 +62,28 @@ packages (Claude Code's normal permission rules apply); the question about the
 If only the second scan (the current release)
 did not finish, the first scan's result still decides: an `ask` from the
 `package_age` the first scan reported still stands.
+
+## Using it with other install-time tools
+
+The hook reads the command before it runs, so it can be used together with
+tools that act on the download. Each row says what that tool's own
+documentation describes (read on 2026-12-27).
+
+| Tool | Where it acts | What it looks at | How this hook works with it |
+|---|---|---|---|
+| this hook | before the command runs, on the packages named in it | OSV malicious-package records, first publish date, whether the name exists; asks you about version ranges | - |
+| [Takumi Guard](https://shisho.dev/docs/t/guard/) | a registry proxy that you set as the npm registry or the PyPI index | its own blocklist; a blocked package gets a 403 error | names served by `npm.flatt.tech` (npm) and `pypi.flatt.tech` (PyPI) are checked like public ones |
+| [Socket Firewall Free](https://github.com/SocketDev/sfw-free) | a prefix that filters the package manager's network traffic (`sfw npm install x`) | its README does not say which data it checks | the command after `sfw` is read |
+| [Aikido Safe Chain](https://github.com/AikidoSec/safe-chain) | a local proxy started by shell functions named `npm`, `pip` and so on | Aikido Intel malware data, dependencies of dependencies included; holds back versions published less than 48 hours ago by default | the command text stays `npm install x`, which is read as usual; `safe-chain npm ...` and `aikido-npm ...` are read too |
+
+This hook does not look at the dependencies of the packages in the command, or
+at lockfiles; the tools above see what is downloaded. In the other direction,
+the hook answers before anything is requested, can put a question to you, and
+tells the agent why. Using several together does not mean that every malicious
+package is stopped.
+
+The hook was run on these command forms and registry settings; it was not run
+with the three tools installed.
 
 ## What it decides
 
@@ -188,6 +227,8 @@ UTC.
 (`timeout 60 npm i x`, `nice -n 10 pip install x`); a wrapper option the hook
 does not know leaves a note instead, and a wrapped `cd`, `export` or other
 shell-state command makes the directory and registry unknown.
+`sfw` and `safe-chain` in front of a command are read through in the same way,
+and `aikido-npm`, `aikido-pip` and the like are read as `npm`, `pip` and so on.
 Commands joined with `&&`, `||`, `;` or `|` are read one by one; quoted
 punctuation (`echo '>'`) stays part of a word; line continuations, comments and
 redirections are removed; leading `VAR=value` assignments apply to that
@@ -251,7 +292,8 @@ Not read (the hook adds a note instead): requirements files (`-r`), editable
 installs (`-e`), paths, tarballs, URLs and git specs (for example a package
 installed from a CDN URL), GitHub shorthand (`user/repo`, also after an
 alias: `x@user/repo`), `npm install`
-and `pnpm install` without names (they install from `package.json`), commands
+and `pnpm install` without names (they install from `package.json`), `npm ci`
+and its aliases and `pnpm ci` (they install from the lockfile), commands
 under `sudo`, `doas`, `env`, `xargs`, `exec`, `corepack` or a nested shell
 (`sh -c`, `bash -c`, `env -C dir`), `npm exec`, `pnpm dlx`, `yarn dlx`, other
 installers (`bun add`, `bunx`, `pipx install`, `pipx run`, `poetry add`,
@@ -322,7 +364,11 @@ config (`/etc/uv/uv.toml`), and uv settings in a directory above the nearest
 `pyproject.toml` or `uv.toml`.
 
 An override that points at `registry.npmjs.org`, `registry.yarnpkg.com` or
-`pypi.org` is not treated as private. Notes name only the registry host; URLs
+`pypi.org` is not treated as private. Neither is Takumi Guard, which relays only
+public packages: `npm.flatt.tech` for npm and `pypi.flatt.tech` for PyPI, by
+exact host name. A scope registry or an extra index that points elsewhere still
+keeps the names from being sent. The list is fixed; see
+[ADR-0046](../../../docs/adr/0046-install-guard-public-relays.md). Notes name only the registry host; URLs
 are never shown with credentials.
 
 ## Decision log
