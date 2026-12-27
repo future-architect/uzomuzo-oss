@@ -17,10 +17,13 @@ import json
 import os
 import re
 import shlex
+import shutil
+import stat
 import subprocess
 import sys
+import textwrap
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 
 try:
@@ -32,11 +35,18 @@ DENY = "deny"
 ASK = "ask"
 NONE = ""
 
-PUBLIC_NPM_HOSTS = {"registry.npmjs.org", "registry.yarnpkg.com"}
-PUBLIC_PYPI_HOSTS = {"pypi.org", "pypi.python.org", "files.pythonhosted.org"}
+# The flatt.tech hosts are Takumi Guard, a relay that serves only public packages. See ADR-0046 before adding a host.
+PUBLIC_NPM_HOSTS = {"registry.npmjs.org", "registry.yarnpkg.com", "npm.flatt.tech"}
+PUBLIC_PYPI_HOSTS = {"pypi.org", "pypi.python.org", "files.pythonhosted.org", "pypi.flatt.tech"}
+UV_SYSTEM_CONFIG = "/etc/uv/uv.toml"
 
 SCAN_TIMEOUT_SECONDS = 50
 COMMAND_LOG_LIMIT = 500
+REQUIREMENTS_SIZE_LIMIT = 5_000_000  # bytes, for all requirements files of one command together
+# The only place that says how to get uzomuzo: change it here when a new way to install is published.
+INSTALL_HELP = ("to install uzomuzo, download a release from https://github.com/future-architect/uzomuzo-oss/releases/latest "
+                "or run `go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo@latest`, and put it on PATH")
+SCANNER_MISSING = "uzomuzo could not run (not found)"
 
 _NPM_EXACT = re.compile(r"^=?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?$")
 _NPM_NAME = re.compile(r"^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$", re.IGNORECASE)
@@ -75,11 +85,45 @@ _NPM_VALUE_OPTS = {
 }
 _NPM_INSTALL_SUBCOMMANDS = {"install", "i", "add", "in", "isntall", "ins", "inst", "insta", "instal", "isnt",
                             "isnta", "isntal"}
+_NPM_LOCKFILE_SUBCOMMANDS = {"ci", "clean-install", "ic", "install-clean", "isntall-clean",
+                             "cit", "install-ci-test", "clean-install-test", "sit"}
+# Every npm command and alias, and every other long option that takes a value, in npm 12.2.3.
+_NPM_COMMANDS = {
+    "access", "add", "approve-scripts", "audit", "author", "bugs", "c", "cache", "ci", "cit", "clean-install",
+    "clean-install-test", "completion", "config", "create", "ddp", "dedupe", "deny-scripts", "deprecate", "diff",
+    "dist-tag", "dist-tags", "docs", "doctor", "edit", "exec", "explain", "explore", "find", "find-dupes", "fund",
+    "get", "help", "help-search", "hlep", "home", "i", "ic", "in", "info", "init", "innit", "ins", "inst", "insta",
+    "instal", "install", "install-ci-test", "install-clean", "install-scripts", "install-test", "isnt", "isnta",
+    "isntal", "isntall", "isntall-clean", "issues", "it", "la", "link", "list", "ll", "ln", "login", "logout", "ls",
+    "ogr", "org", "outdated", "owner", "pack", "patch", "ping", "pkg", "prefix", "profile", "prune", "publish",
+    "query", "r", "rb", "rebuild", "remove", "repo", "restart", "rm", "root", "rum", "run", "run-script", "s",
+    "sbom", "se", "search", "set", "show", "sit", "stage", "start", "stop", "t", "team", "test", "token", "trust",
+    "tst", "u", "udpate", "un", "undeprecate", "uninstall", "unlink", "unpublish", "up", "update", "upgrade", "urn",
+    "v", "verison", "version", "view", "whoami", "why", "x",
+}
+_NPM_OTHER_VALUE_OPTS = {
+    "--_auth", "--access", "--allow-directory", "--allow-file", "--allow-git", "--allow-remote", "--allow-scripts",
+    "--also", "--audit-level", "--auth-type", "--before", "--ca", "--cache-max", "--cache-min", "--cafile",
+    "--call", "--cert", "--cidr", "--cpu", "--depth", "--diff", "--diff-dst-prefix", "--diff-src-prefix",
+    "--diff-unified", "--editor", "--expect-result-count", "--expires", "--extension-file", "--fetch-retries",
+    "--fetch-retry-factor", "--fetch-retry-maxtimeout", "--fetch-retry-mintimeout", "--fetch-timeout", "--git",
+    "--global-ignore-file", "--heading", "--https-proxy", "--init-author-email", "--init-author-name",
+    "--init-author-url", "--init-license", "--init-module", "--init-type", "--init-version", "--init.author.email",
+    "--init.author.name", "--init.author.url", "--init.license", "--init.module", "--init.version", "--key",
+    "--libc", "--local-address", "--location", "--lockfile-version", "--logs-dir", "--logs-max", "--name",
+    "--maxsockets", "--message", "--min-release-age", "--min-release-age-exclude", "--node-gyp", "--node-options",
+    "--noproxy", "--only", "--orgs", "--os", "--package", "--pack-destination", "--packages", "--patches-dir",
+    "--edit-dir", "--preid", "--provenance-file", "--proxy", "--replace-registry-host", "--sbom-format",
+    "--sbom-type", "--scope", "--scopes", "--packages-and-scopes-permission", "--orgs-permission", "--password",
+    "--token-description", "--script-shell", "--searchexclude", "--searchlimit", "--searchopts",
+    "--searchstaleness", "--shell", "--tag-version-prefix", "--to", "--umask", "--user-agent", "--viewer",
+    "--which",
+}
 # Subcommands the hook acts on, per manager. Used to tell an unknown global
 # option's value (`npm --fetch-retries 2 i x`) from the subcommand.
 _KNOWN_SUBCOMMANDS = {
-    "npm": _NPM_INSTALL_SUBCOMMANDS | {"exec", "x", "config", "c", "set"},
-    "pnpm": {"add", "install", "i", "dlx", "config", "set"},
+    "npm": _NPM_INSTALL_SUBCOMMANDS | _NPM_LOCKFILE_SUBCOMMANDS | {"exec", "x", "config", "c", "set"},
+    "pnpm": {"add", "install", "i", "ci", "dlx", "config", "set"},
     "yarn": {"add", "global", "dlx", "config"},
     "pip": {"install", "config"},
     "uv": {"pip", "add"},
@@ -646,7 +690,7 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
             _forget_context(shell)
             return
         seg = inner
-    head = os.path.basename(seg[0])
+    head = _plain_name(os.path.basename(seg[0]))
     if _changes_config(head, seg[1:]):
         # A configuration change in the same command line: later installs may use another registry.
         shell.env_known = False
@@ -912,6 +956,9 @@ def _changes_ban(head: str, args: list[str], keeps: bool | None) -> bool:
 
 def _honors_build_ban(head: str, args: list[str]) -> bool:
     """True for a uv command that would refuse source builds while UV_NO_BUILD is set."""
+    head = _plain_name(head)
+    if args[-1:] in ([h] for h in _HELP) and (not args[:-1] if head == "uvx" else args[:-1] in (["run"], ["tool", "run"], ["tool", "install"], ["tool", "upgrade"])):
+        return False  # any other word could be the program that gets the option
     if head != "uv":
         return head == "uvx"
     words, _ = split_options(args, _UV_VALUE_OPTS)
@@ -926,10 +973,19 @@ def _honors_build_ban(head: str, args: list[str]) -> bool:
 
 _SHELL_STATE_HEADS = {"cd", "pushd", "popd", "export", "unset", "eval", "source", ".", "declare", "typeset", "readonly", "local"}
 # Commands that run the rest of their arguments as a command with the same directory and environment.
-_WRAPPERS = {"timeout", "nice", "nohup", "time"}
+# `sfw` is Socket Firewall Free, `safe-chain` is Aikido Safe Chain.
+_WRAPPERS = {"timeout", "nice", "nohup", "time", "sfw", "safe-chain"}
 _WRAPPER_VALUE_OPTS = {"timeout": {"-s", "--signal", "-k", "--kill-after"}, "nice": {"-n", "--adjustment"},
-                       "nohup": set(), "time": set()}
-_WRAPPER_FLAGS = {"timeout": None, "nice": None, "nohup": set(), "time": {"-p"}}  # None: any other option is a flag
+                       "nohup": set(), "time": set(), "sfw": set(), "safe-chain": set()}
+_WRAPPER_FLAGS = {"timeout": None, "nice": None, "nohup": set(), "time": {"-p"},  # None: any other option is a flag
+                  "sfw": set(), "safe-chain": set()}
+_SAFE_CHAIN_COMMANDS = {f"aikido-{m}": m for m in (
+    "npm", "npx", "yarn", "pnpm", "bun", "bunx", "pip", "pip3", "python", "python3", "uv", "uvx", "poetry", "pipx", "pdm")}
+
+
+def _plain_name(head: str) -> str:
+    """Read Safe Chain's `aikido-npm` as `npm`; other names are returned unchanged."""
+    return _SAFE_CHAIN_COMMANDS.get(head, head)
 
 
 def _unwrap(wrapper: str, args: list[str]) -> list[str] | None:
@@ -1016,17 +1072,21 @@ def _change_dir(shell: Shell, args: list[str], env: dict[str, str]) -> None:
 
 def _looks_like_install(text: str) -> bool:
     return bool(re.search(r"\b(npm|pnpm|yarn|pip3?|uv|bun|pipx|poetry|pdm)\b.*\b(install|i|add)\b"
-                          r"|\b(npx|bunx|uvx)\b", text))
+                          r"|\b(npx|bunx|uvx)\b|\bp?npm\s+ci\b", text))
 
 
 def _subcommand(args: list[str], value_opts: set[str], manager: str) -> tuple[str, list[str], list[str]]:
     """Return (subcommand, options before it, arguments after it).
 
-    An unknown `--long` option followed by a word that is not a known subcommand
-    and then by one that is takes that word as its value; it is returned as
-    `--long=value` so later option parsing does not read the value as a package.
+    A `--long` option followed by a word and then by a known subcommand takes
+    that word as its value when the option is known to take one, or when the
+    word is not a command of the manager; it is
+    returned as `--long=value` so later option parsing does not read the value
+    as a package.
     """
     known = _KNOWN_SUBCOMMANDS.get(manager, set())
+    commands = {"pip": set(), "uv": _UV_SUBCOMMANDS}.get(manager, _NPM_COMMANDS)
+    value_names = set() if manager in ("pip", "uv") else _NPM_OTHER_VALUE_OPTS
     pre: list[str] = []
     i = 0
     while i < len(args):
@@ -1035,8 +1095,9 @@ def _subcommand(args: list[str], value_opts: set[str], manager: str) -> tuple[st
             if "=" not in a and a in value_opts and i + 1 < len(args):
                 pre += [a, args[i + 1]]
                 i += 2
-            elif (a.startswith("--") and "=" not in a and i + 2 < len(args) and args[i + 1] not in known
-                  and not args[i + 1].startswith("-") and args[i + 2] in known):
+            elif (a.startswith("--") and "=" not in a and i + 2 < len(args)
+                  and not args[i + 1].startswith("-") and args[i + 2] in known
+                  and (args[i + 1] not in known | commands or a in value_names)):
                 pre.append(f"{a}={args[i + 1]}")
                 i += 2
             else:
@@ -1076,17 +1137,38 @@ def _npm_normalize(args: list[str]) -> list[str]:
     return out
 
 
+_LOCKFILE_NOTE = "not checked: `{}` installs from the lockfile, and none of its packages were looked up"
+
+
+_HELP = ("--help", "-h")
+
+
+def _only_prints_help(args: list[str]) -> bool:
+    """True for `npm install x --help`, where npm and uv print the usage and stop.
+
+    npm still installs after `--help false`, `--help --no-usage` or `-- --help`, so help counts only as the last
+    word, with no other option and nothing the shell may expand into one.
+    """
+    return args[-1:] in ([h] for h in _HELP) and not any(a.startswith("-") or any(c in a for c in "$`*?[{") for a in args[:-1])
+
+
 def _extract_segment(head: str, args: list[str], shell: Shell, result: Extraction, prog: str = "") -> None:
+    if head in ("npm", "uv") and _only_prints_help(args) and args[0] != "tool":
+        return
     if head == "npm":
         sub, pre, rest = _subcommand(_npm_normalize(args), _NPM_VALUE_OPTS, "npm")
         if sub in _NPM_INSTALL_SUBCOMMANDS:
             _npm_install(pre + rest, shell, result, "npm", _NPM_VALUE_OPTS)
+        elif sub in _NPM_LOCKFILE_SUBCOMMANDS:
+            result.notes.append(_LOCKFILE_NOTE.format(f"npm {sub}"))
         elif sub in ("exec", "x"):
             result.notes.append(f"not checked: `npm {sub}` is not read")
     elif head == "pnpm":
         sub, pre, rest = _subcommand(_npm_normalize(args), _PNPM_VALUE_OPTS, head)
         if sub in ("add", "install", "i"):  # `pnpm install <name>` adds the package, like `pnpm add`
             _npm_install(pre + rest, shell, result, head, _PNPM_VALUE_OPTS)
+        elif sub == "ci":
+            result.notes.append(_LOCKFILE_NOTE.format("pnpm ci"))
         elif sub == "dlx":
             result.notes.append("not checked: `pnpm dlx` is not read")
     elif head == "yarn":
@@ -1269,7 +1351,7 @@ def _read_npmrc(path: str) -> dict[str, str] | None:
                     continue
                 key, eq, val = line.partition("=")
                 if eq:
-                    entries[key.strip()] = val.strip()
+                    entries[key.strip().strip("\"'")] = val.strip()
     except (OSError, UnicodeDecodeError):
         return None
     return entries
@@ -1300,12 +1382,13 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell, manage
         # A scope registry for another scope on the command line: treated as private for every name.
         if key.lower().endswith(":registry") and value and _host(value) not in PUBLIC_NPM_HOSTS:
             return f"registry override ({_host(value) or 'unparsable URL'})"
-    tail: list[dict[str, str]] = []
-    for path in (userconfig, globalconfig):
-        entries = _read_npmrc(path) if path else {}
-        if entries is None:
-            return "npm configuration unreadable"
-        tail.append(entries)
+    user = _read_npmrc(userconfig)
+    globals_ = [globalconfig] if globalconfig else _npm_global_configs([*configs, user or {}], shell, home)
+    if globals_ is None:
+        return "registry configuration unknown (a config path cannot be expanded)"
+    global_entries = [_read_npmrc(path) for path in globals_] or [{}]
+    if user is None or None in global_entries:
+        return "npm configuration unreadable"
     # The project .npmrc is the one in npm's local prefix: --prefix when given,
     # otherwise the nearest directory up from cwd with package.json or node_modules.
     # npm moves the prefix up to a workspace root, so every higher directory with
@@ -1336,10 +1419,122 @@ def _npm_override(name: str, options: dict[str, list[str]], shell: Shell, manage
         entries = _read_npmrc(os.path.join(project, ".npmrc")) if project else {}
         if entries is None:
             return "npm configuration unreadable"
-        registry = _npm_registry(configs + [entries] + tail, scope)
-        if registry and _host(registry) not in PUBLIC_NPM_HOSTS:
-            return f"registry override ({_host(registry) or 'unparsable URL'})"
+        for last in global_entries:  # more than one when the hook cannot tell which file npm reads
+            registry = _npm_registry([*configs, entries, user, last], scope)
+            if registry and _host(registry) not in PUBLIC_NPM_HOSTS:
+                return f"registry override ({_host(registry) or 'unparsable URL'})"
+    if manager in ("yarn", "pnpm"):
+        for registry in _own_registries(manager, scope, shell, home, prefix_dir or shell.cwd):
+            if _host(registry) not in PUBLIC_NPM_HOSTS:
+                return f"{manager} registry override ({_host(registry) or 'unparsable URL'})"
     return ""
+
+
+def _npm_global_configs(configs: list[dict[str, str]], shell: Shell, home: str) -> list[str] | None:
+    """The files that can be npm's global config: `etc/npmrc` under each directory that can be its prefix."""
+    prefixes = {"/", "/usr", "/usr/local"}
+    for value in [v for c in configs for v in (_get_ci(c, "prefix"), c.get("C", ""))] + [_env_get(shell.env, "PREFIX")]:
+        prefix = _resolve(value.replace("${HOME}", home), shell, home)
+        if prefix is None:
+            return None
+        prefixes.add(prefix)
+    for prog in ("npm", "node"):
+        found = shutil.which(prog, path=_env_get(shell.env, "PATH"))
+        for path in (found, os.path.realpath(found)) if found else ():
+            prefixes.add(os.path.dirname(os.path.dirname(path)))
+    return [f for f in (os.path.join(p, "etc", "npmrc") for p in sorted(prefixes - {""})) if os.path.exists(f)]
+
+
+_YARN_BERRY_SERVER = re.compile(r"""npmRegistryServer["']?\s*:\s*["']?([^"'\s,}]*)""")
+_YARN_CLASSIC_REGISTRY = re.compile(r"""^\s*["']?(@[^"'\s:]+:)?registry["']?\s+["']?([^"'\s]*)""", re.MULTILINE)
+_YARN_OTHER_ALIAS = re.compile(r"""npm(?:AlwaysAuth|AuthIdent|AuthToken|PublishRegistry)["']?\s*:\s*\*[\w-]+""")
+_YAML_ALIAS = re.compile(r"[:\s,{\[]\*[\w-]")
+# A pnpm registry the text does not show: an alias, a variable, an escape, or a key without a URL.
+_PNPM_HIDDEN_VALUE = re.compile(_YAML_ALIAS.pattern + r"""|\$\{|\\|^\s*["']?(?:@[^"'\s:]+|registry|default)["']?\s*:\s*(?![\s{>|]|.*https?://)\S""",
+                                re.IGNORECASE)
+# A top-level key the text does not show: a merge key, an explicit key, an anchor, a tag or an escape.
+_YAML_HIDDEN_KEY = re.compile(r"""\s*(?:[&!*?]|["']?<<|"[^"\n]*\\)""")
+_YAML_KEY = re.compile(r"""\s*["']?([^"':\s]+)["']?\s*:""")
+_YAML_FLOW_TOKEN = re.compile(r"""(?<![^\s,:{\[])(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')|[{}\[\],]""", re.DOTALL)
+_YAML_START = re.compile(r"\A(?:\s*%.*\n)*\s*---(?=\s)[ \t]*")
+_YAML_COMMENT = re.compile(r"(?:^|(?<=\s))#.*$", re.MULTILINE)
+
+
+def _own_registries(manager: str, scope: str, shell: Shell, home: str, start: str) -> list[str]:
+    """Registries from the settings files that only yarn or pnpm reads, taken from the text without a YAML parser.
+
+    A value that applies to one scope counts for every scoped name; any other value counts for every name.
+    """
+    config = _resolve(_env_get(shell.env, "XDG_CONFIG_HOME"), shell, home)
+    if config is None and manager == "pnpm":  # yarn does not read this directory
+        return [""]
+    config = config or os.path.join(home, ".config")
+    names = (".yarnrc.yml", ".yarnrc") if manager == "yarn" else ("pnpm-workspace.yaml",)
+    paths = [os.path.join(d, name) for d in [*_parents(start), home] for name in names]
+    if manager == "pnpm":
+        paths += [os.path.join(config, "pnpm", name) for name in ("config.yaml", "rc", "auth.ini")]
+    urls = [v for v in (_env_get(shell.env, f"{manager}_{key}") for key in ("npm_registry_server", "config_registry")) if v]
+    for path in dict.fromkeys(paths):
+        if not os.path.exists(path):
+            continue
+        name = os.path.basename(path)
+        if name in ("rc", "auth.ini"):
+            entries = _read_npmrc(path)
+            urls.append("") if entries is None else urls.extend(filter(None, [_npm_registry([entries], scope)]))
+            continue
+        try:
+            with open(path, encoding="utf-8-sig") as fh:
+                text = _YAML_COMMENT.sub("", fh.read())
+        except (OSError, UnicodeDecodeError):
+            return [""]
+        if name == ".yarnrc":
+            urls += [m.group(2) for m in _YARN_CLASSIC_REGISTRY.finditer(text) if scope or not m.group(1)]
+            continue
+        for entry in _yaml_entries(text):
+            key = _YAML_KEY.match(entry)
+            if _YAML_HIDDEN_KEY.match(entry):
+                urls.append("")
+            elif not key:
+                continue
+            elif manager == "yarn":
+                if key.group(1) == "npmRegistryServer" or (scope and key.group(1) == "npmScopes"):
+                    urls += _YARN_BERRY_SERVER.findall(entry)
+                    if _YAML_ALIAS.search(_YARN_OTHER_ALIAS.sub("", entry)):
+                        urls.append("")
+            elif key.group(1) in ("registry", "registries", "_auth"):
+                for line in entry.splitlines():
+                    if scope or not line.lstrip().lstrip("\"'").startswith("@"):
+                        if key.group(1) != "_auth" and _PNPM_HIDDEN_VALUE.search(line):
+                            urls.append("")
+                        urls += re.findall(r"""https?://[^"'\s,}]+""", line, re.IGNORECASE)
+    return urls
+
+
+def _yaml_entries(text: str) -> list[str]:
+    """The top-level `key: value` parts of a YAML mapping, each as text."""
+    text = textwrap.dedent(_YAML_START.sub("", text)).strip("\n")
+    if not text.lstrip().startswith("{"):
+        return re.split(r"\n(?![\s}\]]|-\s)", text)
+    entries, depth, start = [], 0, 0
+    for m in _YAML_FLOW_TOKEN.finditer(text):
+        token = m.group()
+        if token in ("{", "["):
+            depth += 1
+            start = m.end() if depth == 1 else start
+        elif token in ("}", "]", ","):
+            if depth == 1:
+                entries.append(text[start:m.start()])
+                start = m.end()
+            depth -= token != ","
+    return entries + [text[start:]]
+
+
+def _parents(start: str) -> list[str]:
+    """start and every directory above it."""
+    found = [start]
+    while os.path.dirname(found[-1]) != found[-1]:
+        found.append(os.path.dirname(found[-1]))
+    return found
 
 
 def _npm_global(cli: dict[str, str], env: dict[str, str]) -> bool:
@@ -1377,10 +1572,12 @@ def _pip_install(args: list[str], shell: Shell, result: Extraction, uv: bool, pr
         positional, options = split_options(args, _PIP_VALUE_OPTS, abbreviations=True, flags=_PIP_FLAG_OPTS)
     for opt in ("-r", "--requirement", "--requirements"):
         for path in options.get(opt, []):
-            result.notes.append(f"not checked: requirements file `{_redact(path, 200)}` is not read")
+            result.notes.append(f"not checked: the packages listed in requirements file `{_redact(path, 200)}`")
     for opt in ("-e", "--editable"):
         for path in filter(None, options.get(opt, [])):  # for `uv add` it is a flag without a value
             result.notes.append(f"not checked: editable install `{_redact(path, 200)}`")
+    if not positional:
+        return
     override = _uv_override(options, shell, uv_pip) if uv else _pip_override(options, shell, prog)
     for spec in positional:
         pkg = parse_pip_spec(spec)
@@ -1437,19 +1634,89 @@ def _pep440_numbers(version: str) -> str:
     return re.sub(r"\d+", lambda m: str(int(m.group(0))), version)
 
 
-def _pip_conf_values(path: str, skip_index_url: bool = False) -> tuple[list[str], bool]:
-    """Read index URLs from one pip.conf. Returns (urls, unreadable)."""
+# These stand for the index URLs of a file that the hook cannot read or does not read.
+_UNREADABLE_FILE = "unreadable-file"
+_TOO_LARGE_FILE = "too-large-file"
+# A line of a requirements file that is not an option: a requirement, a path or a URL.
+_REQUIREMENT_LINE = re.compile(r"[A-Za-z0-9][\w.-]*\s*(?:\[[^\]]*\])?\s*(?:$|[(;@<>]|[!~=]=|--\w)|[^\s\[\"'=]*/")
+_SCRIPT_START = "# /// script"
+
+
+def _requirements_urls(files: Sequence[str], shell: Shell, home: str) -> list[str]:
+    """Index URLs set in requirements and constraints files; pip and uv use them for every package in the command."""
+    urls: list[str] = []
+    todo = [_resolve(f, shell, home) for f in files if f]
+    seen: set[str] = set()
+    size = 0
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        if path is None:
+            return [_UNREADABLE_FILE]
+        seen.add(path)
+        try:
+            info = os.stat(path)
+            if not stat.S_ISREG(info.st_mode):
+                return [_UNREADABLE_FILE]
+            size += info.st_size
+            if size > REQUIREMENTS_SIZE_LIMIT:
+                return [_TOO_LARGE_FILE]
+            with open(path, encoding="utf-8") as fh:
+                for line in _requirements_lines(fh):
+                    if not line.startswith("-"):
+                        if not _REQUIREMENT_LINE.match(line):
+                            return [_UNREADABLE_FILE]  # `-r pyproject.toml`, `-r setup.py` or a script
+                        continue
+                    _, options = split_options(shlex.split(line), _PIP_VALUE_OPTS, abbreviations=True, flags=_PIP_FLAG_OPTS)
+                    if "--no-index" in options:
+                        urls.append("no-index")
+                    for opt in ("-i", "--index-url", "--extra-index-url", "-f", "--find-links"):
+                        urls.extend(options.get(opt, []))
+                    for opt in _REQUIREMENTS_OPTS:
+                        todo += [_resolve(f, shell, home, os.path.dirname(path)) for f in options.get(opt, [])]
+        except (OSError, ValueError):
+            return [_UNREADABLE_FILE]
+    return urls
+
+
+def _requirements_lines(fh: Iterator[str]) -> Iterator[str]:
+    """Lines as pip reads them: joined at a final backslash, except in a comment line, and without comments."""
+    joined: list[str] = []
+    for line in (part for raw in fh for part in raw.splitlines()):
+        comment = line.lstrip().startswith("#")
+        if line.startswith(_SCRIPT_START):
+            yield line  # uv reads the settings of a script; this line matches no requirement
+        if line.endswith("\\") and not comment:
+            joined.append(line[:-1])
+            continue
+        text = re.sub(r"(^|\s)#.*$", "", "".join([*joined, "" if comment else line])).strip()
+        joined = []
+        if text:
+            yield text
+    if "".join(joined).strip():
+        yield "".join(joined).strip()
+
+
+_REQUIREMENTS_OPTS = ("-r", "--requirement", "--requirements", "-c", "--constraint", "--constraints", "--override", "--overrides")
+
+
+def _pip_conf_values(path: str, skip_index_url: bool = False) -> tuple[list[str], list[str], bool]:
+    """Read index URLs and requirements files from one pip.conf. Returns (urls, files, unreadable)."""
     if not os.path.exists(path):
-        return [], False
+        return [], [], False
     parser = configparser.RawConfigParser()
     try:
         parser.read(path, encoding="utf-8")
     except (configparser.Error, OSError, UnicodeDecodeError):
-        return [], True
+        return [], [], True
     urls: list[str] = []
-    for section in parser.sections():
+    files: list[str] = []
+    for section in (name for name in parser.sections() if name in ("global", "install")):
         for option in parser.options(section):
             key = option.replace("_", "-")
+            if key in ("requirement", "constraint"):
+                files.extend(parser.get(section, option).split())
             if key not in ("index-url", "extra-index-url", "find-links", "no-index"):
                 continue
             value = parser.get(section, option)
@@ -1458,7 +1725,7 @@ def _pip_conf_values(path: str, skip_index_url: bool = False) -> tuple[list[str]
                     urls.append("no-index")
             elif not (key == "index-url" and skip_index_url):
                 urls.extend(value.split())
-    return urls, False
+    return urls, files, False
 
 
 def _truthy(value: str) -> bool:
@@ -1492,6 +1759,9 @@ def _pip_override(options: dict[str, list[str]], shell: Shell, prog: str = "") -
     if not isolated:
         for key in ("PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS") + (() if cli_index else ("PIP_INDEX_URL",)):
             urls.extend(_env_get(env, key).split())
+    files = [f for opt in _REQUIREMENTS_OPTS for f in options.get(opt, [])]
+    if not isolated:
+        files += [f for key in ("PIP_REQUIREMENT", "PIP_CONSTRAINT") for f in _env_get(env, key).split()]
     config_file = _resolve(_env_get(env, "PIP_CONFIG_FILE"), shell, home)
     xdg = _resolve(_env_get(env, "XDG_CONFIG_HOME"), shell, home)
     venv = _resolve(_env_get(env, "VIRTUAL_ENV"), shell, home)
@@ -1499,7 +1769,7 @@ def _pip_override(options: dict[str, list[str]], shell: Shell, prog: str = "") -
     if None in (config_file, xdg, venv, prog_path):
         return "package index configuration unknown (a config path cannot be expanded)"
     if config_file == os.devnull:
-        return _first_non_public(urls)  # pip reads no configuration file at all
+        return _first_non_public(urls + _requirements_urls(files, shell, home))  # pip reads no configuration file at all
     paths = [config_file] if config_file else []
     paths += ["/etc/pip.conf", "/etc/xdg/pip/pip.conf"]
     if not isolated:
@@ -1513,11 +1783,12 @@ def _pip_override(options: dict[str, list[str]], shell: Shell, prog: str = "") -
         if os.path.exists(os.path.join(root, "pyvenv.cfg")):
             paths.append(os.path.join(root, "pip.conf"))
     for path in paths:
-        found, unreadable = _pip_conf_values(path, skip_index_url=bool(cli_index or env_index))
+        found, more_files, unreadable = _pip_conf_values(path, skip_index_url=bool(cli_index or env_index))
         if unreadable:
             return "pip configuration unreadable"
         urls.extend(found)
-    return _first_non_public(urls)
+        files.extend(more_files)
+    return _first_non_public(urls + _requirements_urls(files, shell, home))
 
 
 def _uv_index_url(value: str) -> str:
@@ -1543,9 +1814,12 @@ def _uv_override(options: dict[str, list[str]], shell: Shell, uv_pip: bool = Fal
         urls.extend(_uv_index_url(v) for v in options.get(opt, []))
     for key in ("UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_DEFAULT_INDEX", "UV_INDEX", "UV_FIND_LINKS"):
         urls.extend(_uv_index_url(v) for v in _env_get(env, key).split())
-    # A default index from the command line or environment replaces the one in a config file.
-    replaced = any(options.get(o) for o in ("-i", "--index-url", "--default-index")) or any(
-        _env_get(env, k).strip() for k in ("UV_INDEX_URL", "UV_DEFAULT_INDEX"))
+    files = [f for opt in _REQUIREMENTS_OPTS for f in options.get(opt, [])]
+    files += [f for key in ("UV_CONSTRAINT", "UV_OVERRIDE") for f in _env_get(env, key).split()]
+    # A default index from the command line or environment replaces `index-url` in a config file. Only the newer
+    # spelling also replaces an `[[index]]` that is the default.
+    new_default = bool(options.get("--default-index") or _env_get(env, "UV_DEFAULT_INDEX").strip())
+    replaced = new_default or bool(options.get("-i") or options.get("--index-url") or _env_get(env, "UV_INDEX_URL").strip())
     xdg = _resolve(_env_get(env, "XDG_CONFIG_HOME"), shell, home)
     # --directory moves uv before it reads anything; --project names the project inside it.
     base = _resolve((options.get("--directory") or [""])[-1], shell, home)
@@ -1556,22 +1830,43 @@ def _uv_override(options: dict[str, list[str]], shell: Shell, uv_pip: bool = Fal
         return "package index configuration unknown (a config path cannot be expanded)"
     if config_path and not os.path.exists(config_path):
         return "package index configuration unknown (the named config file is missing)"  # uv stops with an error
-    project = _nearest_dir_with(project or base or shell.cwd, ("pyproject.toml", "uv.toml"))
-    sources = [(os.path.join(project, "pyproject.toml"), ("tool", "uv")),
-               (os.path.join(project, "uv.toml"), ()),
-               (os.path.join(xdg or os.path.join(home, ".config"), "uv", "uv.toml"), ()),
-               (config_path, ())]
+    # uv reads the nearest directory that has settings, and the workspace root above it.
+    sources = [src for d in _parents(project or base or shell.cwd)
+               for src in ((os.path.join(d, "pyproject.toml"), ("tool", "uv")), (os.path.join(d, "uv.toml"), ()))]
+    sources += [(os.path.join(xdg or os.path.join(home, ".config"), "uv", "uv.toml"), ()), (config_path, ()), (UV_SYSTEM_CONFIG, ())]
+    sources += [(os.path.join(d, "uv", "uv.toml"), ())
+                for d in (_env_get(env, "XDG_CONFIG_DIRS") or "/etc/xdg").split(":") if d.startswith("/")]
+    scripts: list[str] = []
+    for script in options.get("--script", []):
+        script_path = _resolve(script, shell, home, base or "")
+        if script_path is None:
+            return "package index configuration unknown (a config path cannot be expanded)"
+        scripts.append(script_path)
+        sources.append((script_path, ("tool", "uv")))
     if uv_pip:
         # `[pip]` settings belong to `uv pip` only; `uv add` and `uv sync` never read them.
         sources += [(path, section + ("pip",)) for path, section in sources]
     for path, section in sources:
         if not path or not os.path.exists(path):
             continue
-        found, unreadable = _uv_toml_urls(path, section, skip_default_index=replaced)
+        found, unreadable = _uv_toml_urls(path, section, skip_index_url=replaced, skip_default_index=new_default,
+                                          script=path in scripts)
         if unreadable:
             return "uv configuration unreadable"
         urls.extend(found)
-    return _first_non_public(urls)
+    return _first_non_public(urls + _requirements_urls(files, replace(shell, cwd=base or shell.cwd), home))
+
+
+def _script_metadata(text: str) -> str:
+    """The TOML in a script's PEP 723 `# /// script` comment block; "" when there is no block."""
+    lines = text.splitlines()
+    if _SCRIPT_START not in lines:
+        return ""
+    block = list(itertools.takewhile(lambda line: line.startswith("#"), lines[lines.index(_SCRIPT_START) + 1:]))
+    end = max((i for i, line in enumerate(block) if line == "# ///"), default=-1)
+    if end < 0:
+        raise ValueError("unclosed block")
+    return "\n".join(line[2:] for line in block[:end])
 
 
 def _nearest_dir_with(start: str, names: tuple[str, ...]) -> str:
@@ -1586,12 +1881,14 @@ def _nearest_dir_with(start: str, names: tuple[str, ...]) -> str:
         d = parent
 
 
-def _uv_toml_urls(path: str, section: tuple[str, ...], skip_default_index: bool = False) -> tuple[list[str], bool]:
+def _uv_toml_urls(path: str, section: tuple[str, ...], skip_index_url: bool = False,
+                  skip_default_index: bool = False, script: bool = False) -> tuple[list[str], bool]:
     if tomllib is None:
         return [], True
     try:
-        with open(path, "rb") as fh:
-            doc = tomllib.load(fh)
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        doc = tomllib.loads(_script_metadata(text) if script else text)
     except (OSError, ValueError):
         return [], True
     for key in section:
@@ -1600,14 +1897,14 @@ def _uv_toml_urls(path: str, section: tuple[str, ...], skip_default_index: bool 
         return [], False
     urls: list[str] = []
     for key in ("index-url", "extra-index-url", "find-links"):
-        if key == "index-url" and skip_default_index:
+        if key == "index-url" and skip_index_url:
             continue
         value = doc.get(key)
         urls.extend(value if isinstance(value, list) else [value] if isinstance(value, str) else [])
     for entry in doc.get("index", []) if isinstance(doc.get("index"), list) else []:
         if isinstance(entry, dict) and isinstance(entry.get("url"), str):
-            if skip_default_index and entry.get("default") is True:
-                continue
+            if skip_default_index and entry.get("default") is True and "name" not in entry:
+                continue  # a named index stays in use for the packages that `[tool.uv.sources]` sends to it
             urls.append(entry["url"])
     if doc.get("no-index"):
         urls.append("no-index")
@@ -1618,6 +1915,10 @@ def _first_non_public(urls: list[str]) -> str:
     for url in urls:
         if url == "no-index":
             return "--no-index (packages come from local files)"
+        if url == _UNREADABLE_FILE:
+            return "package index configuration unknown (a requirements file could not be read)"
+        if url == _TOO_LARGE_FILE:
+            return "package index configuration unknown (a requirements file is too large to read)"
         if _host(url) not in PUBLIC_PYPI_HOSTS:
             return f"package index override ({_host(url) or 'local path'})"
     return ""
@@ -1641,6 +1942,8 @@ def _get_ci(cfg: dict[str, str], key: str) -> str:
 
 
 def _host(url: str) -> str:
+    if "\\" in url:
+        return ""  # npm and uv read a backslash as `/`, so the host is not the one Python finds
     try:
         return (urllib.parse.urlsplit(url.strip()).hostname or "").rstrip(".").lower()
     except ValueError:
@@ -1686,6 +1989,8 @@ def run_scan(purls: list[str], uzomuzo: str, timeout: float) -> tuple[dict[str, 
         )
     except subprocess.TimeoutExpired:
         return {}, f"uzomuzo timed out after {int(timeout)}s"
+    except FileNotFoundError:
+        return {}, SCANNER_MISSING
     except (OSError, ValueError) as exc:
         return {}, f"uzomuzo could not run ({type(exc).__name__})"
     try:
@@ -1907,6 +2212,14 @@ def combine(findings: list[Finding], notes: list[str], command_asks: Sequence[st
     return {"hookSpecificOutput": out}
 
 
+def _missing_scanner_text(findings: list[Finding]) -> str:
+    """Name the packages whose check needed a uzomuzo that was not found; "" when there are none."""
+    missing = [f for f in findings if SCANNER_MISSING in f.note]
+    none = [_label(f.package) for f in missing if not f.facts.get("first")]
+    part = [_label(f.package) for f in missing if f.facts.get("first")]
+    return "; ".join(f"{what}: {', '.join(names)}" for what, names in (("not checked", none), ("only partly checked", part)) if names)
+
+
 def _refuse_instead_of_asking(output: dict | None) -> None:
     """Turn `ask` into `deny` for agents that run the command when a hook asks (Codex CLI)."""
     hook = (output or {}).get("hookSpecificOutput", {})
@@ -1989,7 +2302,11 @@ def run(payload: object, env: dict[str, str]) -> dict | None:
     except Exception as exc:  # a failed scan must not drop a question about the command itself
         findings = []
         extraction.notes.append(f"the scan failed ({type(exc).__name__}); nothing was checked")
-    output = combine(findings, extraction.notes, extraction.asks)
+    missing = _missing_scanner_text(findings)
+    help_note = [f"tell the person about this, and do not install uzomuzo unasked; {INSTALL_HELP}"] if missing else []
+    output = combine(findings, extraction.notes + help_note, extraction.asks)
+    if missing and output:
+        output["systemMessage"] = f"uzomuzo install guard: uzomuzo was not found. {missing}; {INSTALL_HELP}"
     if env.get("UZOMUZO_INSTALL_GUARD_ASK") == DENY:
         _refuse_instead_of_asking(output)
     write_log(log_path(env, home), payload, command, extraction, findings, output)
