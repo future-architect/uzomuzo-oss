@@ -49,6 +49,26 @@ archives:
 checksum:
   name_template: checksums.txt
 
+homebrew_casks:
+  - name: uzomuzo
+    ids:
+      - uzomuzo
+    homepage: https://github.com/future-architect/uzomuzo-oss
+    description: Find abandoned and end-of-life dependencies
+    repository:
+      owner: future-architect
+      name: homebrew-tap
+    # Only generate the file. The homebrew job in release.yml pushes it, so a
+    # bad tap token cannot stop the signing steps. See ADR-0045.
+    skip_upload: true
+    hooks:
+      post:
+        # The binary is not notarized, so Gatekeeper would refuse to run it.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/uzomuzo"]
+          end
+
 changelog:
   sort: asc
   filters:
