@@ -110,6 +110,7 @@ Fix the cause, then rerun the job from the workflow run page. A job that only pr
 | Symptom | Likely cause |
 |---|---|
 | Warning "not on the registry yet" | Step 2 is not finished |
+| The `npm` job was cancelled while waiting | A third release arrived while one was publishing. Rerun the job |
 | Warning "nothing published: ... newer than" | A newer version of at least one package is already on npm, so none of the seven is published. Nothing to do after a newer release |
 | "is on the registry with different content" | That version was published from other files, or packed by another Node.js or npm. npm never replaces a version: release a new one |
 | "@uzomuzo:registry is ..." | An npm setting sends the scope to another registry. Remove it |

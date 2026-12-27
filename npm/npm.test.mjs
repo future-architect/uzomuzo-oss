@@ -309,6 +309,7 @@ test("publish refuses a launcher that does not pin all six binaries to its versi
   const broken = {
     dropped: (deps) => delete deps["@uzomuzo/win32-arm64"],
     pinned: (deps) => (deps["@uzomuzo/linux-x64"] = "1.0.0"),
+    typed: (deps) => (deps["@uzomuzo/linux-x64"] = [VERSION]),
     joined: (deps) => {
       delete deps["@uzomuzo/win32-x64"];
       deps["@uzomuzo/win32-arm64"] = `${VERSION},@uzomuzo/win32-x64@${VERSION}`;

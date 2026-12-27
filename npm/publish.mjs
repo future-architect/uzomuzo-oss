@@ -90,8 +90,8 @@ function readTarballs(dir) {
     .sort((a, b) => (a.name === "uzomuzo") - (b.name === "uzomuzo"));
   const launcher = packages.at(-1);
   if (launcher?.name !== "uzomuzo") throw new Error(`no launcher tarball in ${dir}`);
-  // JSON, so that no name or version can pose as two entries.
-  const list = (entries) => JSON.stringify(entries.map(([n, v]) => `${n}@${v}`).sort());
+  // JSON, so that only equal strings compare equal.
+  const list = (entries) => entries.map((e) => JSON.stringify(e)).sort().join();
   const binaries = list(BINARIES.map((n) => [n, launcher.version]));
   const set = list([...BINARIES, "uzomuzo"].map((n) => [n, launcher.version]));
   const got = packages.map((p) => [p.name, p.version]);
