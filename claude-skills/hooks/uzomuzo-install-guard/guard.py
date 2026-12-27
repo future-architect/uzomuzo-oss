@@ -1447,9 +1447,10 @@ def _npm_global_configs(configs: list[dict[str, str]], shell: Shell, home: str) 
 
 _YARN_BERRY_SERVER = re.compile(r"""npmRegistryServer["']?\s*:\s*["']?([^"'\s,}]*)""")
 _YARN_CLASSIC_REGISTRY = re.compile(r"""^\s*["']?(@[^"'\s:]+:)?registry["']?\s+["']?([^"'\s]*)""", re.MULTILINE)
+_YARN_OTHER_ALIAS = re.compile(r"""npm(?:AlwaysAuth|AuthIdent|AuthToken|PublishRegistry)["']?\s*:\s*\*[\w-]+""")
 _YAML_ALIAS = re.compile(r"[:\s,{\[]\*[\w-]")
 # A pnpm registry the text does not show: an alias, a variable, an escape, or a key without a URL.
-_PNPM_HIDDEN_VALUE = re.compile(_YAML_ALIAS.pattern + r"""|\$\{|\\|^\s*["']?(?:@[^"'\s:]+|registry|default)["']?\s*:\s*(?![\s{]|.*https?://)\S""",
+_PNPM_HIDDEN_VALUE = re.compile(_YAML_ALIAS.pattern + r"""|\$\{|\\|^\s*["']?(?:@[^"'\s:]+|registry|default)["']?\s*:\s*(?![\s{>|]|.*https?://)\S""",
                                 re.IGNORECASE)
 # A top-level key the text does not show: a merge key, an explicit key, an anchor, a tag or an escape.
 _YAML_HIDDEN_KEY = re.compile(r"""\s*(?:[&!*?]|["']?<<|"[^"\n]*\\)""")
@@ -1498,12 +1499,12 @@ def _own_registries(manager: str, scope: str, shell: Shell, home: str, start: st
             elif manager == "yarn":
                 if key.group(1) == "npmRegistryServer" or (scope and key.group(1) == "npmScopes"):
                     urls += _YARN_BERRY_SERVER.findall(entry)
-                    if _YAML_ALIAS.search(entry):
+                    if _YAML_ALIAS.search(_YARN_OTHER_ALIAS.sub("", entry)):
                         urls.append("")
             elif key.group(1) in ("registry", "registries", "_auth"):
                 for line in entry.splitlines():
                     if scope or not line.lstrip().lstrip("\"'").startswith("@"):
-                        if _PNPM_HIDDEN_VALUE.search(line):
+                        if key.group(1) != "_auth" and _PNPM_HIDDEN_VALUE.search(line):
                             urls.append("")
                         urls += re.findall(r"""https?://[^"'\s,}]+""", line, re.IGNORECASE)
     return urls

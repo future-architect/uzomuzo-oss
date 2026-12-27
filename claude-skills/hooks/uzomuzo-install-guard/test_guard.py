@@ -2216,6 +2216,8 @@ class PrivateSourceTest(unittest.TestCase):
             (pnpm, "pnpm-workspace.yaml", f"{{packages: [], registry: '{corp}'}}\n"),
             (pnpm, "pnpm-workspace.yaml", f"x: &private {corp}\nregistry: *private\n"),
             (pnpm, "pnpm-workspace.yaml", "registry: ${REG}\n"),
+            (pnpm, "pnpm-workspace.yaml", "registry: >-\n  ${REG}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"registry: >-\n  {corp}\n"),
             (pnpm, "pnpm-workspace.yaml", 'registry: "https:\\/\\/pkg.corp.example/"\n'),
             (pnpm, "pnpm-workspace.yaml", f"x: &all\n  registry: {corp}\n<<: *all\n"),
             (pnpm, "pnpm-workspace.yaml", f"? registry\n: {corp}\n"),
@@ -2251,6 +2253,9 @@ class PrivateSourceTest(unittest.TestCase):
                 ("pnpm add @types/x", "pnpm-workspace.yaml", f"{{\n  \"registry\": \"{self.NPM}\",\n  \"catalog\": {{\n    \"@types/react\": \"^19.0.0\"\n  }}\n}}\n"),
                 ("pnpm add chalk", "pnpm-workspace.yaml", f"registry: {self.NPM}\ncatalogs:\n  a: &a\n    x: ^1.0.0\n  b:\n    <<: *a\n"),
                 ("yarn add @types/x", ".yarnrc.yml", f"npmRegistryServer: '{self.NPM}'\npackageExtensions:\n  'a@*': &a\n    dependencies: {{}}\n  'b@*':\n    <<: *a\n"),
+                ("yarn add @types/x", ".yarnrc.yml", f"npmRegistryServer: {self.NPM}\nnpmScopes:\n  a:\n    npmAlwaysAuth: &t true\n  b:\n    npmAlwaysAuth: *t\n"),
+                ("pnpm add chalk", "pnpm-workspace.yaml", f"registry: {self.NPM}\n_auth: '${{NPM_AUTH}}'\n"),
+                ("pnpm add chalk", "pnpm-workspace.yaml", f"registry: >-\n  {self.NPM}\n"),
                 ("npm i chalk", ".yarnrc.yml", f"npmRegistryServer: {self.CORP}\n")):
             with self.subTest(command=command, text=text):
                 self.assertEqual(self.sent(command, {name: text}), [True])
