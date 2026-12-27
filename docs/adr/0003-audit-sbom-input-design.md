@@ -87,6 +87,5 @@ Writing parsers from scratch for each ecosystem (go.mod, package-lock.json, requ
 ### 2026-12-27 — npm is an exception: package-lock.json is read directly
 
 [ADR-0044](0044-npm-lockfile-input.md) adds a `package-lock.json` parser behind the
-`DependencyParser` interface, using a library that is much lighter than the ones rejected
-above. The decision here still holds for every other ecosystem except Go: the SBOM is the
+`DependencyParser` interface. It is about 300 lines and adds no module. The decision here still holds for every other ecosystem except Go: the SBOM is the
 input, and uzomuzo has no parser for their lockfiles.

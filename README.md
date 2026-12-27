@@ -18,7 +18,7 @@ Give it a package as a [Package URL](https://github.com/package-url/purl-spec) (
 
 ## Quick Start
 
-**1. Install.** Download the archive for your system from [GitHub Releases](https://github.com/future-architect/uzomuzo-oss/releases/latest) (Linux, macOS, Windows), extract it, and put `uzomuzo` in a directory on your `PATH`. Or, with Go 1.27 or later:
+**1. Install** (Go 1.26 or later; pre-built binaries are under [Installation](#installation)):
 
 ```bash
 go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo@latest

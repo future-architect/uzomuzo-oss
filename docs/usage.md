@@ -106,7 +106,7 @@ trivy fs . --format cyclonedx | ./uzomuzo scan --sbom - --show-transitive
 
 When transitive dependencies are skipped (the default), the summary line ends with a hint such as `| 35 transitive not evaluated (via express 7, fastapi-cli 5, uvicorn 4, +2 more; use --show-transitive)` (the three parents that pull in the most skipped packages), `--format json` adds `"transitive_skipped": {"count": 35, "via": {"express": 7, ...}}`, and one `scan: 35 transitive dependencies not evaluated ...` line goes to stderr so CI logs show it. A package reached through several parents counts once in `count` and once under each parent in `via`, so the `via` numbers can add up to more or less than `count` (a skipped package whose parent the SBOM does not record is counted but listed under no parent). Only SBOM, go.mod and package-lock.json input is reported; PURL lists, GitHub URLs and workflows are not. With `--include-actions`, transitive composite Actions that are left out without `--show-transitive` are not counted. Nothing is reported when no transitive dependency was skipped or when `--show-transitive` is set (the JSON key is omitted).
 
-When transitive dependencies are included, output shows a `RELATION` column indicating `direct` or `transitive (via-parent)`. SBOMs without a `dependencies` section still list every component, but without relation information: the table has no `RELATION` column and JSON omits the field. For go.mod input, `// indirect` requirements appear as `transitive` without a parent; so do transitive packages from a package-lock.json.
+When transitive dependencies are included, output shows a `RELATION` column indicating `direct` or `transitive (via-parent)`. SBOMs without a `dependencies` section still list every component, but without relation information: the table has no `RELATION` column and JSON omits the field. For go.mod input, `// indirect` requirements appear as `transitive` without a parent.
 
 ### go.mod Input
 
@@ -146,15 +146,15 @@ go.mod input adds a `RELATION` column. Requirements marked `// indirect` are sca
 
 The file must be named `package-lock.json` and have `lockfileVersion` 2 or 3 (npm 7 or later). For version 1, run `npm install --package-lock-only` with a current npm first. When the current directory has both `go.mod` and `package-lock.json`, uzomuzo reads `go.mod` and says on stderr that the other file was not read.
 
-Packages listed in the root `package.json` are direct; all others, including the dependencies of workspaces, are transitive and need `--show-transitive`. No parent is shown for transitive packages. An npm alias is reported under the real package name.
+Packages that the root `package.json`, a workspace or a linked folder lists are direct; all others are transitive and need `--show-transitive`. An npm alias is reported under the real package name.
 
 These packages are not evaluated, and a log line on stderr says so:
 
-- development dependencies, including packages that npm marks `devOptional` (needed by both a development and an optional dependency)
-- workspaces and linked folders
-- packages from git or a local tarball, because the registry may have a different package with the same name
+- development dependencies
+- workspaces and linked folders themselves (their dependencies are evaluated)
+- packages from git, a local file or a URL, because the registry may have a different package with the same name
 
-To evaluate them as well, generate an SBOM (`trivy fs . --format cyclonedx --include-dev-deps`) and use `--sbom`. For yarn, pnpm and other lockfiles, an SBOM is the only way.
+To evaluate them as well, generate an SBOM (`trivy fs . --format cyclonedx --include-dev-deps`) and use `--sbom`. A warning also lists packages that the lockfile requires but does not contain, and entries without a name or version. For yarn, pnpm and other lockfiles, an SBOM is the only way.
 
 ### GitHub Actions Workflow Input
 

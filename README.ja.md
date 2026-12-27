@@ -26,7 +26,7 @@
 
 ## すぐに試す
 
-**1. インストールする。** [GitHub Releases](https://github.com/future-architect/uzomuzo-oss/releases/latest) から自分の環境 (Linux、macOS、Windows) のファイルをダウンロードして展開し、`uzomuzo` を `PATH` の通ったディレクトリに置きます。Go 1.27 以上があれば、次のコマンドでも入れられます。
+**1. インストールする** (Go 1.26 以上が必要です。ビルド済みのバイナリは「[インストール](#インストール)」にあります):
 
 ```bash
 go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo@latest
