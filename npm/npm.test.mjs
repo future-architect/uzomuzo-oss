@@ -305,6 +305,42 @@ test("launcher refuses a platform package of another version", () => {
   assert.match(res.stderr, /is version 1\.0\.0, not 1\.2\.3/);
 });
 
+test("publish refuses a launcher that does not pin all six binaries to its version", async () => {
+  const broken = {
+    dropped: (deps) => delete deps["@uzomuzo/win32-arm64"],
+    pinned: (deps) => (deps["@uzomuzo/linux-x64"] = "1.0.0"),
+  };
+  for (const [kind, breakIt] of Object.entries(broken)) {
+    const tarballs = join(root, kind);
+    execFileSync("cp", ["-r", dist, tarballs]);
+    if (kind === "dropped") rmSync(join(tarballs, `uzomuzo-win32-arm64-${VERSION}.tgz`));
+    const stage = join(root, `${kind}-launcher`);
+    unpack("uzomuzo", join(stage, "package"));
+    const manifest = join(stage, "package", "package.json");
+    const pkg = JSON.parse(readFileSync(manifest, "utf8"));
+    breakIt(pkg.optionalDependencies);
+    writeFileSync(manifest, JSON.stringify(pkg));
+    execFileSync("tar", ["-czf", join(tarballs, `uzomuzo-${VERSION}.tgz`), "-C", stage, "package"]);
+    const { status, out, calls } = await publish(registry(), { tarballs });
+    assert.notEqual(status, 0, kind);
+    assert.match(out, /expected the launcher and its six packages/, kind);
+    assert.deepEqual(calls, [], kind);
+  }
+});
+
+test("launcher does not take the binary of a parent directory", () => {
+  const target = `@uzomuzo/${process.platform}-${process.arch}`;
+  const outer = join(root, "nested", "node_modules");
+  const inner = join(outer, "app", "node_modules");
+  unpack(target, join(outer, target));
+  unpack("uzomuzo", join(inner, "uzomuzo"));
+  unpack(target, join(inner, target));
+  rmSync(join(inner, target, "bin"), { recursive: true });
+  const res = spawnSync(process.execPath, [join(inner, "uzomuzo", "bin", "uzomuzo.js"), "0"], { encoding: "utf8", input: "" });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /is missing\. Reinstall/);
+});
+
 test("publish does not move next back to an older prerelease", async () => {
   const tarballs = join(root, "rc");
   const res = run("pack.mjs", ["1.3.0-rc.2", releaseAs("1.3.0-rc.2"), tarballs]);

@@ -13,6 +13,11 @@ const REGISTRY = (process.env.UZOMUZO_NPM_REGISTRY ?? "https://registry.npmjs.or
 // a `scope` setting would otherwise redirect even the unscoped launcher.
 const TARGET = ["--registry", REGISTRY, `--@uzomuzo:registry=${REGISTRY}`, "--scope=@uzomuzo"];
 
+// The binaries pack.mjs builds; each is pinned by the launcher.
+const BINARIES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"].map(
+  (target) => `@uzomuzo/${target}`,
+);
+
 // The registry's document for a package, or null when it is not there.
 async function lookup(path) {
   const res = await fetch(`${REGISTRY}/${path}`, { signal: AbortSignal.timeout(30_000) });
@@ -85,9 +90,10 @@ function readTarballs(dir) {
     .sort((a, b) => (a.name === "uzomuzo") - (b.name === "uzomuzo"));
   const launcher = packages.at(-1);
   if (launcher?.name !== "uzomuzo") throw new Error(`no launcher tarball in ${dir}`);
-  const want = [...Object.keys(launcher.optionalDependencies), "uzomuzo"].map((n) => `${n}@${launcher.version}`);
+  const want = [...BINARIES, "uzomuzo"].map((n) => `${n}@${launcher.version}`).sort().join();
   const got = packages.map((p) => `${p.name}@${p.version}`);
-  if (want.sort().join() !== got.sort().join()) {
+  const pinned = Object.entries(launcher.optionalDependencies).map(([n, v]) => `${n}@${v}`);
+  if (want !== [...got].sort().join() || want !== [...pinned, `uzomuzo@${launcher.version}`].sort().join()) {
     throw new Error(`expected the launcher and its six packages in ${dir}, found ${got.join(", ")}`);
   }
   return packages;

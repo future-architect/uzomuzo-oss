@@ -2,7 +2,9 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
+const { existsSync } = require("node:fs");
 const { constants } = require("node:os");
+const { dirname, join } = require("node:path");
 const { optionalDependencies } = require("../package.json");
 
 const INSTALL_DOC = "https://github.com/future-architect/uzomuzo-oss#installation";
@@ -19,20 +21,23 @@ function binaryPath() {
     fail(`no prebuilt binary for ${target}. Other ways to install: ${INSTALL_DOC}`);
   }
   const file = process.platform === "win32" ? "uzomuzo.exe" : "uzomuzo";
-  let found;
+  const missing =
+    `the package ${name} is missing. Reinstall uzomuzo on this machine without ` +
+    `--omit=optional; if node_modules was copied from another OS, delete it first.`;
+  let manifest;
   try {
-    found = require(`${name}/package.json`).version;
-    if (found === optionalDependencies[name]) {
-      return require.resolve(`${name}/bin/${file}`);
-    }
+    manifest = require.resolve(`${name}/package.json`);
   } catch {
-    return fail(
-      `the package ${name} is missing. Reinstall uzomuzo on this machine without ` +
-        `--omit=optional; if node_modules was copied from another OS, delete it first.`,
-    );
+    return fail(missing);
   }
-  // Node also looks in parent directories, where another version may sit.
-  return fail(`the package ${name} is version ${found}, not ${optionalDependencies[name]}. Reinstall uzomuzo.`);
+  // Node also looks in parent directories, where another version may sit, so
+  // take the version and the binary from the same package.
+  const found = require(manifest).version;
+  if (found !== optionalDependencies[name]) {
+    return fail(`the package ${name} is version ${found}, not ${optionalDependencies[name]}. Reinstall uzomuzo.`);
+  }
+  const binary = join(dirname(manifest), "bin", file);
+  return existsSync(binary) ? binary : fail(missing);
 }
 
 const child = spawn(binaryPath(), process.argv.slice(2), { stdio: "inherit" });
