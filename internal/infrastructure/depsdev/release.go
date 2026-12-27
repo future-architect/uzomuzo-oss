@@ -118,7 +118,7 @@ func (c *DepsDevClient) fetchLatestRelease(ctx context.Context, purlStr string) 
 		// Treat 404 as benign: deps.dev may not index certain Go forks or packages; continue without versions.
 		if resp.StatusCode == http.StatusNotFound {
 			slog.Debug("deps.dev versions endpoint returned 404", "method", "GET", "url", endpoint)
-			return ReleaseInfo{Endpoint: endpoint}, nil
+			return ReleaseInfo{Endpoint: endpoint, notFound: true}, nil
 		}
 		// Other status codes remain errors.
 		body, _ := io.ReadAll(resp.Body)

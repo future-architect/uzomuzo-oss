@@ -163,3 +163,12 @@ Versioned PURLs are untouched: a user pinned to a yanked release still resolves 
   "requested version" by the version-yank rules, so a fully yanked package analysed
   from a GitHub URL resolves to `EOL-Confirmed` rather than `Review Needed`. Both
   are tracked separately.
+
+## Amendments
+
+### 2026-12-27 — a package deps.dev does not have can reach the withdrawal branch
+
+For #497, a deps.dev miss no longer always stops a package before assessment. The
+not-found error is cleared under this rule only when deps.dev answers 404 to both
+the versions and the PURL lookup, and the registry answers for a package of the same
+name that every release is yanked. The assessment then follows the decision above.

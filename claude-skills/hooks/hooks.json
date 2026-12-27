@@ -1,0 +1,17 @@
+{
+  "description": "Checks packages in npm and pip install commands with uzomuzo before the command runs",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/uzomuzo-install-guard/guard.py\"",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

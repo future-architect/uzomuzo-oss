@@ -86,6 +86,7 @@ type stubDepsDevClient struct {
 	transitiveAdvisoryResults map[string][]depsdev.AdvisoryKey
 	advisoryDetails           map[string]*depsdev.AdvisoryDetail
 	advisoryMissing           map[string]struct{}
+	details                   map[string]*depsdev.BatchResult
 }
 
 type missingPackageDepsDevClient struct {
@@ -200,7 +201,7 @@ func TestAnalyzeFromPURLs_MissingPackageMetadataStaysNotFound(t *testing.T) {
 }
 
 func (s *stubDepsDevClient) GetDetailsForPURLs(_ context.Context, _ []string) (map[string]*depsdev.BatchResult, error) {
-	return nil, nil
+	return s.details, nil
 }
 
 func (s *stubDepsDevClient) GetLatestReleasesForPURLs(_ context.Context, _ []string) (map[string]*depsdev.ReleaseInfo, error) {

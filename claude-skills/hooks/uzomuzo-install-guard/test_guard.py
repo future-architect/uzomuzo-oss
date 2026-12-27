@@ -11,7 +11,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import textwrap
+import tracemalloc
 import types
 import unittest
 from unittest import mock
@@ -56,6 +58,51 @@ class ExtractTest(unittest.TestCase):
                 got, _ = pkgs(command)
                 self.assertEqual(got, want)
 
+    def test_uv_add_flags_take_no_value(self):
+        six, flask = ("pypi", "six", "none", ""), ("pypi", "flask", "none", "")
+        cases = [
+            ("uv add --no-binary six", [six]),
+            ("uv add six --no-binary flask", [six, flask]),
+            ("uv --quiet add --no-binary six", [six]),
+            ("uv add --editable six", [six]),
+            ("uv pip install --no-binary six flask", [flask]),  # `uv pip` reads a value here
+            ("uv pip install --editable ./six flask", [flask]),
+            ("uv add --no-binary-package six flask", [flask]),
+        ]
+        for command, want in cases:
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[0], want)
+
+    def test_uv_add_editable_path_leaves_one_note(self):
+        _, e = pkgs("uv add --editable ./six")
+        self.assertEqual(e.notes, ["not checked: `./six` is not a registry package name"])
+
+    def test_uv_option_values_are_not_packages(self):
+        shared = ["--allow-insecure-host", "--color", "--config-setting", "--config-settings-package", "--constraints",
+                  "--exclude-newer", "--exclude-newer-package", "--fork-strategy", "--link-mode",
+                  "--no-build-isolation-package", "--no-editable-package", "--no-sources-package", "--prerelease",
+                  "--prerelease-package", "--preview-feature", "--preview-features", "--python-fetch",
+                  "--python-preference", "--refresh-package", "--reinstall-package", "--requirements", "--resolution",
+                  "--tls-ca-store", "--upgrade-group", "--upgrade-package", "--variants-target", "-P"]
+        only = {
+            "uv add": ["--bounds", "--marker", "-m", "--no-build-package", "--no-install-package",
+                       "--only-install-package"],
+            "uv pip install": ["--build-constraint", "--build-constraints", "-b", "--exclude", "--excludes",
+                               "--output-format", "--override", "--overrides", "--python-platform", "--torch-backend"],
+        }
+        for command, options in only.items():
+            for option in shared + options:
+                with self.subTest(command=command, option=option):
+                    # Whether the name is sent is another matter: `value` can be a requirements file that is missing.
+                    self.assertEqual([p.name for p in pkgs(f"{command} {option} value six")[1].packages], ["six"])
+
+    def test_uv_flags_leave_the_next_word_a_package(self):
+        for command in ("uv add --dev six", "uv add --refresh six", "uv add -U six", "uv add --no-build six",
+                        "uv add --raw-sources six", "uv add --require-build-hashes six", "uv pip install --reinstall six",
+                        "uv pip install --system six", "uv pip install --no-deps six", "uv pip install --check six"):
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[0], [("pypi", "six", "none", "")])
+
     def test_not_read_forms_leave_notes(self):
         cases = [
             ("npm install", "installs from the manifest"),
@@ -63,6 +110,7 @@ class ExtractTest(unittest.TestCase):
             ("npm i ./local-dir", "not a registry package name"),
             ("pip install -r requirements.txt", "requirements file"),
             ("pip install -e .", "editable install"),
+            ("uv add --requirements requirements.txt", "requirements file"),
             ("sudo npm i -g typescript", "under `sudo`"),
             ("echo $(npm i x)", "shell substitution"),
             ("pip install git+https://example.com/x.git", "not a registry package name"),
@@ -742,6 +790,26 @@ class ShellScopeTest(unittest.TestCase):
                        [("internal", True)], cwd=app)
             self.check(f"export npm_config_registry={self.PUBLIC}; (unset npm_config_registry); npm i internal",
                        [("internal", False)], cwd=app)
+
+    def test_unset_of_a_function_keeps_the_variable(self):
+        for command in ("unset -f npm_config_registry; npm i internal", "unset -n npm_config_registry; npm i internal",
+                        "unset -f -- npm_config_registry && npm i internal"):
+            self.check(command, [("internal", True)], self.PRIVATE_ENV)
+        for command in ("unset -v npm_config_registry; npm i internal", "unset -- npm_config_registry; npm i internal",
+                        "unset npm_config_registry -f; npm i internal"):
+            self.check(command, [("internal", False)], self.PRIVATE_ENV)
+
+    def test_case_pattern_does_not_end_the_subshell(self):
+        private = "export npm_config_registry=https://npm.corp.example/"
+        for case in ("case a in a) npm i internal;; esac", "case a in b) :;; a|c) npm i internal;; esac",
+                     "case a in\n a)\n npm i internal\n ;;\nesac", "case a in (a) npm i internal;; esac",
+                     "case a in a) case b in b) :;; esac; npm i internal;; esac",
+                     "case a in a) (true); npm i internal;; esac", "if true; then case a in a) npm i internal;; esac; fi",
+                     "case a in esac; npm i internal", "case a in a) :;; esac; npm i internal",
+                     "time case a in a) npm i internal;; esac", "time -p case a in a) npm i internal;; esac"):
+            self.check(f"({private}; {case})", [("internal", True)])
+            # The subshell ends at its own parenthesis: the shell outside is as it was before.
+            self.check(f"({private}; {case}); npm i after", [("internal", True), ("after", False)])
 
     def test_export_forms_that_are_not_plain_exports(self):
         self.check(f"export -n npm_config_registry={self.PUBLIC}; npm i internal", [("internal", True)], self.PRIVATE_ENV)
@@ -1619,6 +1687,12 @@ class PathExpansionTest(unittest.TestCase):
                 with self.subTest(command=command):
                     self.assertEqual(self.skipped(command, cwd=home, home=home), [("x", True)])
 
+    def test_unexpandable_xdg_config_home_is_unknown_for_yarn_and_pnpm(self):
+        with tempfile.TemporaryDirectory() as home:
+            for command in ('XDG_CONFIG_HOME="$PRIVATE" pnpm add x', "XDG_CONFIG_HOME=~other pnpm add x"):
+                with self.subTest(command=command):
+                    self.assertEqual(self.skipped(command, cwd=home, home=home), [("x", True)])
+
     def test_missing_explicit_uv_config_file_is_unknown(self):
         with tempfile.TemporaryDirectory() as home:
             self.assertEqual(self.skipped("uv add --config-file ~/missing.toml x", cwd=home, home=home), [("x", True)])
@@ -1861,6 +1935,472 @@ class ConnectorAndConfigPrecedenceTest(unittest.TestCase):
             self.write(os.path.join(d, "uv.toml"),
                        f"index-url = '{self.PRIV}'\nextra-index-url = ['{self.PRIV}']\n")
             self.assertEqual(self.skipped("uv add x", {"UV_INDEX_URL": self.PUB}, cwd=d, home=d), [("x", True)])
+
+
+class LayeredToolsTest(unittest.TestCase):
+    """Takumi Guard, Socket Firewall Free and Aikido Safe Chain used together with this hook. See ADR-0046."""
+
+    NPM = "https://npm.flatt.tech/"
+    PYPI = "https://pypi.flatt.tech/simple/"
+    PRIV = "https://npm.corp.example/"
+
+    def checked(self, command, env=None, npmrc=""):
+        with tempfile.TemporaryDirectory() as d:
+            if npmrc:
+                with open(os.path.join(d, ".npmrc"), "w", encoding="utf-8") as fh:
+                    fh.write(npmrc)
+            e = guard.extract(command, env or {}, d, d)
+            return [(p.name, not p.skip) for p in e.packages]
+
+    def test_public_relays_are_checked(self):
+        cases = [
+            ("npm i chalk@5.6.1", {}, f"registry={self.NPM}\n//npm.flatt.tech/:_authToken=x\n", "chalk"),
+            (f"npm i chalk --registry {self.NPM}", {}, "", "chalk"),
+            (f"npm i @a/b --@a:registry={self.NPM}", {}, "", "@a/b"),
+            ("pnpm add chalk", {"npm_config_registry": self.NPM}, "", "chalk"),
+            ("pip install six", {"PIP_INDEX_URL": "https://token:x@pypi.flatt.tech/simple/"}, "", "six"),
+            ("uv add six", {"UV_DEFAULT_INDEX": self.PYPI}, "", "six"),
+        ]
+        for command, env, npmrc, name in cases:
+            with self.subTest(command=command):
+                self.assertEqual(self.checked(command, env, npmrc), [(name, True)])
+
+    def test_private_names_behind_a_relay_are_still_not_sent(self):
+        cases = [
+            ("npm i @corp/lib", {}, f"registry={self.NPM}\n@corp:registry={self.PRIV}\n"),
+            (f"npm i lib --registry {self.NPM} --@corp:registry={self.PRIV}", {}, ""),
+            (f"npm i lib --registry {self.PRIV}", {}, f"registry={self.NPM}\n"),
+            ("pip install lib", {"PIP_INDEX_URL": self.PYPI, "PIP_EXTRA_INDEX_URL": "https://pypi.corp.example/simple"}, ""),
+            ("uv add lib --index https://pypi.corp.example/simple", {"UV_DEFAULT_INDEX": self.PYPI}, ""),
+        ]
+        for command, env, npmrc in cases:
+            with self.subTest(command=command):
+                self.assertEqual([sent for _, sent in self.checked(command, env, npmrc)], [False])
+
+    def test_relay_hosts_match_exactly_and_per_ecosystem(self):
+        for url in ("https://x.npm.flatt.tech/", "https://npm.flatt.tech.example/", "https://flatt.tech/",
+                    "https://npm.flatt.tech@corp.example/", "https://corp.example/npm.flatt.tech/", self.PYPI):
+            with self.subTest(url=url):
+                self.assertEqual(self.checked("npm i lib", {"npm_config_registry": url}), [("lib", False)])
+        self.assertEqual(self.checked("pip install lib", {"PIP_INDEX_URL": self.NPM}), [("lib", False)])
+
+    def test_firewall_prefixes_are_read(self):
+        npm, pypi = [("npm", "chalk", "exact", "5.6.1")], [("pypi", "six", "none", "")]
+        cases = [
+            ("sfw npm install chalk@5.6.1", npm), ("sfw yarn add chalk@5.6.1", npm), ("sfw pnpm add chalk@5.6.1", npm),
+            ("timeout 60 sfw npm i chalk@5.6.1", npm), ("CI=1 /usr/local/bin/sfw npm i chalk@5.6.1", npm),
+            ("sfw pip install six", pypi), ("sfw uv pip install six", pypi),
+            ("npm i chalk@5.6.1 --safe-chain-logging=verbose", npm),
+            ("safe-chain npm install chalk@5.6.1", npm), ("aikido-npm install chalk@5.6.1", npm),
+            ("aikido-npx chalk@5.6.1", npm), ("aikido-pip3 install six", pypi), ("aikido-python3 -m pip install six", pypi),
+            ("aikido-uv add six", pypi),
+        ]
+        for command, want in cases:
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[0], want)
+
+    def test_firewall_prefixes_keep_the_registry_rules(self):
+        for command in ("sfw npm i lib", "safe-chain npm i lib", "aikido-npm i lib"):
+            with self.subTest(command=command):
+                self.assertEqual(self.checked(command, {}, f"registry={self.PRIV}\n"), [("lib", False)])
+        for prefix in ("sfw npm", "safe-chain npm", "aikido-npm"):
+            with self.subTest(prefix=prefix):
+                command = f"{prefix} config set registry {self.PRIV}; npm i lib"
+                self.assertEqual(self.checked(command), [("lib", False)])
+
+    def test_only_package_managers_lose_the_safe_chain_prefix(self):
+        command = "aikido-export npm_config_registry=https://registry.npmjs.org/; npm i lib"
+        self.assertEqual(self.checked(command, {}, f"registry={self.PRIV}\n"), [("lib", False)])
+
+    def test_unread_firewall_forms_leave_a_note(self):
+        for command in ("sfw --unknown npm i chalk", "safe-chain --unknown npm i chalk", "sudo sfw npm i chalk"):
+            with self.subTest(command=command):
+                got, e = pkgs(command)
+                self.assertEqual(got, [])
+                self.assertTrue(any("not read" in n for n in e.notes), e.notes)
+
+    def test_firewall_prefixes_keep_the_build_ban_question(self):
+        for command in ("UV_NO_BUILD=0 sfw uv sync", "UV_NO_BUILD=0 safe-chain uv sync", "UV_NO_BUILD=0 aikido-uv sync"):
+            with self.subTest(command=command):
+                self.assertTrue(pkgs(command, {"UV_NO_BUILD": "1"})[1].asks)
+
+    def test_lockfile_installs_leave_a_note(self):
+        for command in ("npm ci", "npm clean-install", "npm ic", "npm cit", "npm --prefix app ci --omit=dev",
+                        "npm --fetch-retries 2 ci", "sfw npm ci", "pnpm ci"):
+            with self.subTest(command=command):
+                got, e = pkgs(command)
+                self.assertEqual(got, [])
+                self.assertEqual(len(e.notes), 1)
+                self.assertIn("installs from the lockfile", e.notes[0])
+        self.assertIn("not checked", pkgs("sudo npm ci")[1].notes[0])
+        for command in ("npm run ci", "sudo npm run ci", "npm view ci"):
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[1].notes, [])
+
+
+class PrivateSourceTest(unittest.TestCase):
+    """Settings that send a name to a private registry although the default one is public. Checked against npm 12.2.3, pip and uv 0.12.16."""
+
+    NPM = "https://npm.flatt.tech/"
+    PYPI = "https://pypi.flatt.tech/simple/"
+    CORP = "https://pkg.corp.example/"
+
+    def sent(self, command: str, files: dict | None = None, env: dict | None = None, cwd: str = "") -> list[bool]:
+        """Whether each package is sent to uzomuzo. `{d}` in a file or variable is the directory, which is also HOME."""
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (files or {}).items():
+                path = os.path.join(d, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(text.replace("{d}", d))
+            where = os.path.join(d, cwd)
+            os.makedirs(where, exist_ok=True)
+            env = {k: v.replace("{d}", d) for k, v in (env or {}).items()}
+            return [not p.skip for p in guard.extract(command, env, where, d).packages]
+
+    def index(self, *lines: str, table: str = "tool.uv.index") -> str:
+        return "\n".join([f"[[{table}]]", f'url = "{self.CORP}"', *lines]) + "\n"
+
+    @unittest.skipIf(guard.tomllib is None, "uv config needs tomllib (Python 3.11+)")
+    def test_uv_config_indexes_that_uv_still_uses(self):
+        relay = {"UV_DEFAULT_INDEX": self.PYPI}
+        named = {"pyproject.toml": self.index('name = "corp"', "default = true")}
+        unnamed = {"pyproject.toml": self.index("default = true")}
+        root = {"pyproject.toml": '[tool.uv.workspace]\nmembers = ["m"]\n' + named["pyproject.toml"], "m/pyproject.toml": "[project]\n"}
+        plain = self.index(table="index")
+        cases = [
+            ("uv add lib", named, relay, ""),
+            (f"uv add lib --default-index {self.PYPI}", named, {}, ""),
+            ("uv add lib", unnamed, {"UV_INDEX_URL": self.PYPI}, ""),
+            (f"uv add lib -i {self.PYPI}", unnamed, {}, ""),
+            (f"uv add lib --index-url {self.PYPI}", unnamed, {}, ""),
+            ("uv add lib", root, relay, "m"),
+            ("uv add lib", {"uv.toml": plain, "m/pyproject.toml": "[project]\n"}, relay, "m"),
+            ("uv add lib", {"sys/uv/uv.toml": plain}, {**relay, "XDG_CONFIG_DIRS": "{d}/sys"}, ""),
+            ("uv add lib --config-file uv.conf", {"uv.conf": plain}, relay, ""),
+            ("uv add lib --script s.py", {"s.py": "# /// script\n# [[tool.uv.index]]\n# url = 'x'\n# ///\n"}, relay, ""),
+        ]
+        for command, files, env, cwd in cases:
+            with self.subTest(command=command, files=sorted(files), env=env):
+                self.assertEqual(self.sent(command, files, env, cwd), [False])
+        with mock.patch.object(guard, "UV_SYSTEM_CONFIG", "sys.toml"), mock.patch.object(guard, "_uv_toml_urls", return_value=([self.CORP], False)), \
+                mock.patch.object(guard.os.path, "exists", side_effect=lambda p: p == "sys.toml"):
+            self.assertTrue(guard.extract("uv add lib", relay, "/x", "/x").packages[0].skip)
+        for command, files, env in (("uv add lib", unnamed, relay), ("uv add lib", {"uv.toml": f'index-url = "{self.CORP}"\n'}, relay),
+                                    ("uv add lib --script s.py", {"s.py": "# /// script\n# dependencies = []\n# ///\n"}, relay)):
+            with self.subTest(command=command, public=True, files=sorted(files)):
+                self.assertEqual(self.sent(command, files, env), [True])
+
+    def test_index_options_in_requirements_files(self):
+        extra = {"r.txt": f"# c\nsix\n--extra-index-url {self.CORP}\n"}
+        pip, uv = {"PIP_INDEX_URL": self.PYPI}, {"UV_DEFAULT_INDEX": self.PYPI}
+        cases = [
+            ("pip install -r r.txt lib", extra, pip), ("pip install lib --constraint=r.txt", extra, pip),
+            ("pip install -r r.txt lib", extra, {}), ("uv pip install -c r.txt lib", extra, uv),
+            ("uv pip install --overrides r.txt lib", extra, uv), ("uv add -r r.txt lib", extra, uv),
+            ("pip install lib", extra, {**pip, "PIP_CONSTRAINT": "r.txt"}),
+            ("pip install lib", extra, {**pip, "PIP_REQUIREMENT": "{d}/r.txt"}),
+            ("uv pip install lib", extra, {**uv, "UV_CONSTRAINT": "r.txt"}),
+            ("uv pip install lib", extra, {**uv, "UV_OVERRIDE": "r.txt"}),
+            ("pip install lib", {**extra, ".config/pip/pip.conf": "[install]\nconstraint = r.txt\n"}, pip),
+            ("pip install -r a/n.txt lib", {**extra, "a/n.txt": "-r ../r.txt\n"}, pip),
+            ("pip install -r r.txt lib", {"r.txt": f"--extra-index \\\n  {self.CORP}\n"}, pip),
+            ("pip install -r r.txt lib", {"r.txt": f"-i{self.CORP}\n"}, pip),
+            ("pip install -r r.txt lib", {"r.txt": "-f ./wheels\n"}, pip),
+            ("pip install -r r.txt lib", {"r.txt": "--index-url ${INDEX}\n"}, pip),
+            ("pip install -r r.txt lib", {"r.txt": "-r r.txt\n-r missing.txt\n"}, pip),
+            ("pip install -r missing.txt lib", {}, pip),
+            ("pip install -r https://corp.example/r.txt lib", {}, pip),
+            ("uv pip install -r pyproject.toml lib", {"pyproject.toml": "[project]\n"}, uv),
+        ]
+        for command, files, env in cases:
+            with self.subTest(command=command, files=files, env=env):
+                self.assertEqual(self.sent(command, files, env), [False])
+        for text in ("six==1.16.0 --hash=sha256:x  # -i nothing\n", f"-i {self.PYPI}\nsix\n", "-r r.txt\n", ""):
+            with self.subTest(public=text):
+                self.assertEqual(self.sent("pip install -r r.txt lib", {"r.txt": text}, pip), [True])
+
+    def test_settings_that_pip_and_uv_do_not_use_do_not_stop_the_check(self):
+        pip, uv = {"PIP_INDEX_URL": self.PYPI}, {"UV_DEFAULT_INDEX": self.PYPI}
+        block = "# /// script\n# dependencies = []\n{}# ///\n"
+        cases = [
+            ("pip install lib", {".config/pip/pip.conf": f"[download]\nconstraint = pins.txt\nextra-index-url = {self.CORP}\n"}, pip),
+            ("pip install -c pins.cfg lib", {"pins.cfg": "requests==2.32.3\n"}, pip),
+            ("pip install -c pins.toml lib", {"pins.toml": "a[b]>=1; python_version>'3'\n./x\nc @ https://e.example/c.whl\n"}, pip),
+            ("uv add --script s.py lib", {"s.py": "# This tool uses uv\nprint()\n"}, uv),
+            ("uv add --script s.py lib", {"s.py": block.format("# # tool.uv\n")}, uv),
+            ("uv add --script s.py lib", {"s.py": block.format("") + "# [[tool.uv.index]]\n# url = 'x'\n"}, uv),
+            ("uv add --script s.py lib", {"s.py": block.format(f"# [[tool.uv.index]]\n# url = '{self.PYPI}'\n")}, uv),
+        ]
+        for command, files, env in cases:
+            with self.subTest(command=command, files=files):
+                self.assertEqual(self.sent(command, files, env), [True])
+
+    def test_files_that_may_set_an_index_are_judged_by_content(self):
+        for name in ("r.txt", "x.cfg"):
+            for text in ("[project]\ndependencies = []\n", "from setuptools import setup\nsetup()\n", "x = 1\n",
+                         "# /// script\n# ///\n", f"# note \\\n--extra-index-url {self.CORP}\n"):
+                with self.subTest(name=name, text=text):
+                    self.assertEqual(self.sent(f"uv pip install -r {name} lib", {name: text}, {"UV_DEFAULT_INDEX": self.PYPI}), [False])
+        broken = "# /// script\n# [[tool.uv.index]]\n# url = 'x'\n"
+        self.assertEqual(self.sent("uv add --script s.py lib", {"s.py": broken}, {"UV_DEFAULT_INDEX": self.PYPI}), [False])
+
+    def test_large_requirements_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "r.txt")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.writelines(f"package-{i}==1.0.0\n" for i in range(50000))
+            env = {"PIP_INDEX_URL": self.PYPI}
+            tracemalloc.start()
+            self.assertFalse(guard.extract("pip install -r r.txt lib", env, d, d).packages[0].skip)
+            peak = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            self.assertLess(peak, 500_000)
+            with mock.patch.object(guard, "REQUIREMENTS_SIZE_LIMIT", 1000):
+                self.assertIn("too large", guard.extract("pip install -r r.txt lib", env, d, d).packages[0].skip)
+            with mock.patch("builtins.open", side_effect=AssertionError("opened")):
+                self.assertEqual(len(guard.extract("pip install -r r.txt", env, d, d).notes), 1)  # nothing to decide
+
+    def test_a_backslash_in_a_registry_url_is_not_trusted(self):
+        for host in ("npm.flatt.tech", "registry.npmjs.org"):
+            with self.subTest(host=host):
+                self.assertEqual(self.sent("npm i lib", {".npmrc": f"registry=https://pkg.corp.example\\@{host}/\n"}), [False])
+        self.assertEqual(self.sent("uv add lib", env={"UV_DEFAULT_INDEX": "https://pkg.corp.example\\@pypi.flatt.tech/"}), [False])
+
+    def test_npm_global_config_at_its_default_place(self):
+        scope, relay = f"@corp:registry={self.CORP}\n", f"registry={self.NPM}\n"
+        for files, env in (
+                ({".npmrc": relay + "prefix=${HOME}/g\n", "g/etc/npmrc": scope}, {}),
+                ({".npmrc": relay + "prefix=~/g\n", "g/etc/npmrc": scope}, {}),
+                ({".npmrc": relay, "g/etc/npmrc": scope}, {"PREFIX": "{d}/g"}),
+                ({".npmrc": relay, "g/etc/npmrc": scope}, {"npm_config_prefix": "{d}/g"}),
+                ({".npmrc": relay + '"@corp:registry"=' + self.CORP + "\n"}, {})):
+            with self.subTest(files=files, env=env):
+                self.assertEqual(self.sent("npm i -g @corp/lib chalk", files, env), [False, True])
+        with tempfile.TemporaryDirectory() as g:
+            for name in ("bin/npm", "etc/npmrc"):
+                os.makedirs(os.path.dirname(os.path.join(g, name)))
+                with open(os.path.join(g, name), "w", encoding="utf-8") as fh:
+                    fh.write(scope)
+            os.chmod(os.path.join(g, "bin/npm"), 0o755)
+            self.assertEqual(self.sent("npm i @corp/lib", {".npmrc": relay}, {"PATH": os.path.join(g, "bin")}), [False])
+
+    def test_yarn_and_pnpm_settings(self):
+        corp, relay = self.CORP, {".npmrc": f"registry={self.NPM}\n"}
+        yarn, pnpm = "yarn add @corp/lib chalk", "pnpm add @corp/lib chalk"
+        scoped_only = [
+            (yarn, ".yarnrc.yml", f'npmScopes:\n  corp:\n    npmRegistryServer: "{corp}"\n'),
+            (yarn, ".yarnrc.yml", f'npmRegistryServer: "{self.NPM}"\nnpmScopes: {{corp: {{npmRegistryServer: "{corp}"}}}}\n'),
+            (yarn, ".yarnrc.yml", f"x: &s\n  corp:\n    npmRegistryServer: '{corp}'\nnpmScopes: *s\n"),
+            (yarn, ".yarnrc", f'"@corp:registry" "{corp}"\n'),
+            (pnpm, "pnpm-workspace.yaml", f"packages: []\nregistries:\n  default: {self.NPM}\n  '@corp': {corp}\n"),
+            (pnpm, ".config/pnpm/config.yaml", f'registries:\n  "@corp": {corp}\n'),
+            (yarn, ".yarnrc.yml", f"{{npmRegistryServer: '{self.NPM}', npmScopes: {{corp: {{npmRegistryServer: '{corp}'}}}}}}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"registries:\n  default: {self.NPM}\n  '@corp': *private\n"),
+            (pnpm, ".config/pnpm/rc", f"@corp:registry={corp}\n"),
+            (pnpm, ".config/pnpm/auth.ini", f"@corp:registry={corp}\n"),
+        ]
+        every = [
+            (yarn, ".yarnrc.yml", f"npmRegistryServer: {corp}\n"),
+            (yarn, ".yarnrc.yml", 'npmRegistryServer: "${NPM_SERVER}"\n'),
+            (yarn, ".yarnrc.yml", f"{{npmScopes: {{}}, npmRegistryServer: '{corp}'}}\n"),
+            (yarn, ".yarnrc.yml", f"--- {{npmScopes: {{a: {{x: 1}}}}, 'npmRegistryServer': '{corp}'}}\n"),
+            (yarn, ".yarnrc.yml", f"  npmScopes: {{}}\n  npmRegistryServer: '{corp}'\n"),
+            (yarn, ".yarnrc.yml", f"x: &p '{corp}'\nnpmScopes: {{}}\nnpmRegistryServer: *p\n"),
+            (yarn, ".yarnrc.yml", f"npmScopes:\n  a: &b\n    npmRegistryServer: '{corp}'\n<<: *b\n"),
+            (yarn, ".yarnrc", f'registry "{corp}"\n'),
+            (pnpm, "pnpm-workspace.yaml", f"registry: {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"  packages: []\n  registry: {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"---\n  registry: {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"\ufeffregistry: {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"{{packages: [], registry: '{corp}'}}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"x: &private {corp}\nregistry: *private\n"),
+            (pnpm, "pnpm-workspace.yaml", "registry: ${REG}\n"),
+            (pnpm, "pnpm-workspace.yaml", f'{{"regist\\u0072y": "{corp}"}}\n'),
+            (yarn, ".yarnrc.yml", f'"npmRegistry\\u0053erver": "{corp}"\n'),
+            (pnpm, "pnpm-workspace.yaml", "registry: >-\n  ${REG}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"registry: >-\n  {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", 'registry: "https:\\/\\/pkg.corp.example/"\n'),
+            (pnpm, "pnpm-workspace.yaml", f"x: &all\n  registry: {corp}\n<<: *all\n"),
+            (pnpm, "pnpm-workspace.yaml", f"? registry\n: {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"&k registry: {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"packages:\n- 'a'\n- b{{\nregistry:\n  {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"{{overrides: {{a: '1'}}, \n registry: '{corp}'}}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"registries:\n  default: {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"registries:\n  {corp}:\n    networkConcurrency: 4\n"),
+        ]
+        for want, cases in (([False, True], scoped_only), ([False, False], every)):
+            for command, name, text in cases:
+                for cwd in ("", "packages/a"):
+                    with self.subTest(name=name, text=text, cwd=cwd):
+                        self.assertEqual(self.sent(command, {**relay, name: text}, cwd=cwd), want)
+        for command, env in ((yarn, {"YARN_NPM_REGISTRY_SERVER": corp}), (pnpm, {"pnpm_config_registry": corp})):
+            with self.subTest(env=env):
+                self.assertEqual(self.sent(command, relay, env), [False, False])
+
+    def test_a_long_settings_file_is_read_quickly(self):
+        scopes = "".join(f"  s{i}:\n    npmRegistryServer: '{self.NPM}'\n" for i in range(20000))
+        start = time.monotonic()
+        self.assertEqual(self.sent("yarn add chalk", {".yarnrc.yml": "npmScopes:\n" + scopes}), [True])
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_public_yarn_and_pnpm_settings_do_not_stop_the_check(self):
+        for command, name, text in (
+                ("yarn add chalk", ".yarnrc.yml", f"nodeLinker: node-modules\n# npmRegistryServer: {self.CORP}\nnpmRegistryServer: '{self.NPM}'\n"),
+                ("yarn add chalk", ".yarnrc", 'registry "https://registry.yarnpkg.com"\n'),
+                ("pnpm add chalk", "pnpm-workspace.yaml", f"registry: {self.NPM}\noverrides:\n  x: {self.CORP}x.tgz\n"),
+                ("pnpm add chalk", "pnpm-workspace.yaml", f"packages: ['a/*', '*b']\nregistry: '{self.NPM}'\nregistries:\n  default: {self.NPM}\n"),
+                ("pnpm add chalk", "pnpm-workspace.yaml", "packages:\n  - 'packages/*'\ncatalog:\n  x: ^1.0.0\n"),
+                ("pnpm add chalk", "pnpm-workspace.yaml", f"{{\n  registry: '{self.NPM}',\n  overrides: {{x: '{self.CORP}x.tgz', y: '}}, {{'}}\n}}\n"),
+                ("pnpm add @types/x", "pnpm-workspace.yaml", f"{{\n  \"registry\": \"{self.NPM}\",\n  \"catalog\": {{\n    \"@types/react\": \"^19.0.0\"\n  }}\n}}\n"),
+                ("pnpm add chalk", "pnpm-workspace.yaml", f"registry: {self.NPM}\ncatalogs:\n  a: &a\n    x: ^1.0.0\n  b:\n    <<: *a\n"),
+                ("yarn add @types/x", ".yarnrc.yml", f"npmRegistryServer: '{self.NPM}'\npackageExtensions:\n  'a@*': &a\n    dependencies: {{}}\n  'b@*':\n    <<: *a\n"),
+                ("yarn add @types/x", ".yarnrc.yml", f"npmRegistryServer: {self.NPM}\nnpmScopes:\n  a:\n    npmAlwaysAuth: &t true\n  b:\n    npmAlwaysAuth: *t\n"),
+                ("pnpm add chalk", "pnpm-workspace.yaml", f"registry: {self.NPM}\n_auth: '${{NPM_AUTH}}'\n"),
+                ("pnpm add chalk", "pnpm-workspace.yaml", f"registry: >-\n  {self.NPM}\n"),
+                ("npm i chalk", ".yarnrc.yml", f"npmRegistryServer: {self.CORP}\n")):
+            with self.subTest(command=command, text=text):
+                self.assertEqual(self.sent(command, {name: text}), [True])
+
+
+class SubcommandTest(unittest.TestCase):
+    """Which word is the subcommand, and when a command only prints its usage. Checked against npm 12.2.3 and uv 0.12.16."""
+
+    CHALK = [("npm", "chalk", "exact", "5.6.1")]
+
+    def test_other_npm_commands_are_not_installs(self):
+        for prefix in ("npm", "sfw npm", "aikido-npm"):
+            for rest in ("--silent run add -- chalk@5.6.1", "--no-fund run-script add chalk@5.6.1", "--global uninstall add",
+                         "--silent run ci", "--silent view ci", "--json view add version", "--unknown run install x"):
+                with self.subTest(prefix=prefix, rest=rest):
+                    got, e = pkgs(f"{prefix} {rest}")
+                    self.assertEqual((got, e.notes), ([], []))
+        for command in ("pnpm --silent run add chalk@5.6.1", "yarn --silent run add chalk@5.6.1", "uv --quiet run add six"):
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[0], [])
+
+    def test_option_values_before_an_install_do_not_hide_it(self):
+        for options in ("--fetch-retries 2", "--fetch-ret 2", "--global true", "--script-shell test", "--message update",
+                        "--script-shell ci", "--script-shell install", "--tag-version-prefix ci",
+                        "--unknown value", "--prefix run", "--silent", "--silent --loglevel view", "--min-release-age"):
+            with self.subTest(options=options):
+                self.assertEqual(pkgs(f"npm {options} install chalk@5.6.1")[0], self.CHALK)
+
+    def test_commands_that_only_print_help_are_not_installs(self):
+        for command in ("npm install chalk@5.6.1 --help", "npm install chalk@5.6.1 -h", "sfw npm install chalk@5.6.1 --help",
+                        "aikido-npm install chalk@5.6.1 --help", "npm ci --help", "npm install --help",
+                        "uv add six --help", "uv pip install six -h"):
+            with self.subTest(command=command):
+                got, e = pkgs(command)
+                self.assertEqual((got, e.notes), ([], []))
+
+    def test_help_that_may_not_take_effect_still_checks(self):
+        for tail in ("-- --help", "--help=false", "--help false", "--help --no-usage", "--help -no-usage", "--help $FLAG",
+                     "$FLAG --help", "--{no-usage,x} --help", "--help > out false", "--save-dev --help", "--tag --help",
+                     "--help && npm install chalk@5.6.1"):
+            with self.subTest(tail=tail):
+                self.assertIn(self.CHALK[0], [(p.ecosystem, p.name, p.kind or "", p.version)
+                                             for p in pkgs(f"npm install chalk@5.6.1 {tail}")[1].packages])
+        self.assertEqual(pkgs("npx chalk@5.6.1 --help")[0], self.CHALK)  # npx passes it to the package it runs
+
+    def test_uv_help_and_the_build_ban(self):
+        ban = {"UV_NO_BUILD": "1"}
+        for command in ("uv run --help", "sfw uv run --help", "aikido-uv run -h", "uv tool run --help", "uvx --help", "uv tool install --help", "uv tool upgrade -h"):
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(f"UV_NO_BUILD=0 {command}", ban)[1].asks, [])
+        for command in ("uv run x.py --help", "uv run -- --help", "uv run --isolated x.py --help", "uvx demo --help",
+                        "uv tool run demo --help", "sfw uv run python --help"):
+            with self.subTest(command=command):
+                self.assertTrue(pkgs(f"UV_NO_BUILD=0 {command}", ban)[1].asks)
+
+
+class MissingScannerTest(unittest.TestCase):
+    def output(self, command: str, **extra: str) -> dict:
+        with tempfile.TemporaryDirectory() as d:
+            env = {"PATH": d, "HOME": d, "UZOMUZO_INSTALL_GUARD_LOG": os.path.join(d, "l.jsonl"), **extra}
+            payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": d}
+            proc = subprocess.run([sys.executable, os.path.join(HERE, "guard.py")], input=json.dumps(payload),
+                                  capture_output=True, text=True, env=env, check=True)
+            return json.loads(proc.stdout)
+
+    def test_person_and_agent_are_told_once_how_to_install(self):
+        for extra in ({}, {"UZOMUZO_INSTALL_GUARD_ASK": "deny"}):
+            with self.subTest(extra=extra):
+                out = self.output("npm i a@1.0.0 b && pip install c", **extra)
+                hook = out["hookSpecificOutput"]
+                self.assertNotIn("permissionDecision", hook)
+                for name in ("a@1.0.0", "b", "c"):
+                    self.assertIn(f"not checked: {name}", hook["additionalContext"])
+                self.assertEqual(hook["additionalContext"].count(guard.INSTALL_HELP), 1)
+                self.assertIn("not checked: a@1.0.0, b, c", out["systemMessage"])
+                self.assertIn(guard.INSTALL_HELP, out["systemMessage"])
+
+    def test_a_finished_check_is_not_reported_as_missing(self):
+        first = {"pkg:npm/a@1.0.0": {"malicious": MAL_VER}, "pkg:npm/b": {"stable_version": "2.0.0"}}
+        payload = {"tool_name": "Bash", "tool_input": {"command": "npm i a@1.0.0 b"}, "cwd": "/nonexistent"}
+        env = {"HOME": "/nonexistent", "UZOMUZO_INSTALL_GUARD_LOG": os.devnull}
+        with mock.patch.object(guard, "run_scan", side_effect=[(first, ""), ({}, guard.SCANNER_MISSING)]), \
+                mock.patch.object(guard.os.path, "expanduser", return_value="/nonexistent"):
+            out = guard.run(payload, env)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], guard.DENY)
+        self.assertIn("only partly checked: b;", out["systemMessage"])
+        self.assertNotIn("not checked: ", out["systemMessage"])
+        self.assertNotIn("a@1.0.0", out["systemMessage"])
+
+    def test_no_install_help_when_nothing_would_be_scanned(self):
+        out = self.output("npm i a --registry https://npm.corp.example/")
+        self.assertNotIn("systemMessage", out)
+        self.assertNotIn(guard.INSTALL_HELP, out["hookSpecificOutput"]["additionalContext"])
+
+
+class PluginTest(unittest.TestCase):
+    ROOT = os.path.dirname(os.path.dirname(HERE))  # claude-skills/
+
+    def load(self, *parts):
+        with open(os.path.join(*parts), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_manifests_point_at_the_files_used_for_a_manual_install(self):
+        repo = os.path.dirname(self.ROOT)
+        entry, = self.load(repo, ".claude-plugin", "marketplace.json")["plugins"]
+        self.assertEqual(os.path.realpath(os.path.join(repo, entry["source"])), os.path.realpath(self.ROOT))
+        manifest = self.load(self.ROOT, ".claude-plugin", "plugin.json")
+        self.assertEqual(manifest["name"], entry["name"])
+        names = []
+        for skill in manifest["skills"]:
+            with open(os.path.join(self.ROOT, skill, "SKILL.md"), encoding="utf-8") as fh:
+                names += [line.removeprefix("name:").strip() for line in fh if line.startswith("name:")]
+        self.assertEqual(names, ["scan-before-add"])
+
+    def hook_output(self, command: str, data: dict) -> dict:
+        """Run the command in hooks.json as Claude Code does, with a fake uzomuzo that answers from data."""
+        group, = self.load(self.ROOT, "hooks", "hooks.json")["hooks"]["PreToolUse"]
+        hook, = group["hooks"]
+        self.assertEqual((group["matcher"], hook["type"]), ("Bash", "command"))
+        self.assertGreater(hook["timeout"], guard.SCAN_TIMEOUT_SECONDS)
+        with tempfile.TemporaryDirectory() as d:
+            fake, data_path = os.path.join(d, "uzomuzo"), os.path.join(d, "data.json")
+            with open(fake, "w", encoding="utf-8") as fh:
+                fh.write(FAKE_UZOMUZO)
+            os.chmod(fake, 0o755)
+            with open(data_path, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            env = {"PATH": os.environ["PATH"], "HOME": d, "CLAUDE_PLUGIN_ROOT": self.ROOT, "UZOMUZO_BIN": fake,
+                   "FAKE_SCAN_DATA": data_path, "FAKE_SCAN_CALLS": os.path.join(d, "calls.jsonl"),
+                   "UZOMUZO_INSTALL_GUARD_LOG": os.path.join(d, "l.jsonl")}
+            payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": d}
+            proc = subprocess.run(["sh", "-c", hook["command"]], input=json.dumps(payload), capture_output=True,
+                                  text=True, env=env, check=True)
+        return json.loads(proc.stdout)
+
+    def test_hook_command_answers_in_the_form_claude_code_reads(self):
+        out = self.hook_output("npm i chalk@5.6.1", {"pkg:npm/chalk@5.6.1": {"malicious": MAL_VER}})
+        hook = out["hookSpecificOutput"]
+        self.assertEqual((hook["hookEventName"], hook["permissionDecision"]), ("PreToolUse", "deny"))
+        self.assertIn("chalk@5.6.1", hook["permissionDecisionReason"])
+        self.assertEqual(self.hook_output("npm ci", {}), {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": "uzomuzo install guard: " + guard._LOCKFILE_NOTE.format("npm ci")}})
 
 
 if __name__ == "__main__":

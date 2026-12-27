@@ -12,6 +12,12 @@ type ScorecardError struct {
 	Message string
 	Cause   error
 	Context map[string]interface{}
+
+	// absent is true when the source answered that it does not have the
+	// resource, as opposed to a lookup that may have failed.
+	absent bool
+	// registryResolved is true when the registry answered for an absent resource.
+	registryResolved bool
 }
 
 // ErrorType represents the category of error
@@ -175,6 +181,30 @@ func NewResourceNotFoundError(message string) *ScorecardError {
 		Message: message,
 		Context: make(map[string]interface{}),
 	}
+}
+
+// NewConfirmedNotFoundError creates a not-found error for a resource whose source
+// answered that it does not have it. Use NewResourceNotFoundError when a lookup
+// may have failed instead.
+func NewConfirmedNotFoundError(message string) *ScorecardError {
+	e := NewResourceNotFoundError(message)
+	e.absent = true
+	return e
+}
+
+// MarkRegistryResolved records on a confirmed not-found error that the registry
+// itself gave enough to assess the package. Any other error is left as it is.
+func MarkRegistryResolved(err error) {
+	var scorecardErr *ScorecardError
+	if errors.As(err, &scorecardErr) && scorecardErr.absent {
+		scorecardErr.registryResolved = true
+	}
+}
+
+// IsRegistryResolvedError reports whether MarkRegistryResolved took effect on err.
+func IsRegistryResolvedError(err error) bool {
+	var scorecardErr *ScorecardError
+	return errors.As(err, &scorecardErr) && scorecardErr.registryResolved
 }
 
 // IsRateLimitError checks if an error is a rate limit error

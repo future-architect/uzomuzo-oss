@@ -3,6 +3,7 @@
 package treesitter
 
 import (
+	"slices"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -45,12 +46,12 @@ func (a *Analyzer) handlePythonImport(
 ) {
 	// Resolve the module's PURLs via exact match, top-level name, or prefix matching.
 	purls := a.resolvePythonPURLs(importPath, importToPURL)
-	if len(purls) == 0 {
-		return
-	}
 
 	parent := node.Parent()
 	if parent == nil {
+		return
+	}
+	if len(purls) == 0 && parent.Kind() != "import_from_statement" {
 		return
 	}
 
@@ -58,6 +59,16 @@ func (a *Analyzer) handlePythonImport(
 	// never execute at runtime, so they should not count toward IBNC.
 	if isPythonTypeCheckingImport(parent, src) {
 		return
+	}
+
+	if parent.Kind() == "import_from_statement" {
+		// For from-imports, register each imported name as an alias.
+		// "from requests import get" does NOT bind "requests" in scope,
+		// so we only register the individual imported names.
+		purls = a.registerFromImportNames(node, src, importPath, purls, importToPURL, aliasMap)
+		if len(purls) == 0 {
+			return
+		}
 	}
 
 	// Check if this import is inside a try/except ImportError block.
@@ -90,11 +101,6 @@ func (a *Analyzer) handlePythonImport(
 				aliasMap[alias] = appendUniquePURLs(aliasMap[alias], purls)
 			}
 		}
-	case "import_from_statement":
-		// For from-imports, register each imported name as an alias.
-		// "from requests import get" does NOT bind "requests" in scope,
-		// so we only register the individual imported names.
-		a.registerFromImportNames(node, src, purls, aliasMap)
 	}
 }
 
@@ -265,17 +271,36 @@ func (a *Analyzer) resolvePythonPURLs(
 	return bestPURLs
 }
 
+// fromImportKey is the import path that matches only "from pkg import name".
+func fromImportKey(pkg, name string) string {
+	return pkg + ":" + name
+}
+
 // registerFromImportNames registers imported names from "from x import y, z" statements.
 // The node must be a dotted_name captured from the module_name field of an import_from_statement.
+// Each name is credited to purls, the PURLs of x, and to the PURLs that have
+// fromImportKey(x, y). It returns every PURL credited.
 func (a *Analyzer) registerFromImportNames(
 	node *sitter.Node,
 	src []byte,
+	importPath string,
 	purls []string,
+	importToPURL map[string][]string,
 	aliasMap map[string][]string,
-) {
+) []string {
 	parent := node.Parent()
 	if parent == nil || parent.Kind() != "import_from_statement" {
-		return
+		return purls
+	}
+
+	credited := slices.Clone(purls)
+	register := func(name, alias string) {
+		submodule := importToPURL[strings.ToLower(fromImportKey(importPath, name))]
+		if len(purls)+len(submodule) == 0 {
+			return
+		}
+		aliasMap[alias] = appendUniquePURLs(appendUniquePURLs(aliasMap[alias], purls), submodule)
+		credited = appendUniquePURLs(credited, submodule)
 	}
 
 	for i := uint(0); i < parent.ChildCount(); i++ {
@@ -288,13 +313,12 @@ func (a *Analyzer) registerFromImportNames(
 			}
 			// from x import y → register "y" -> purls
 			name := child.Utf8Text(src)
-			aliasMap[name] = appendUniquePURLs(aliasMap[name], purls)
+			register(name, name)
 		case "aliased_import":
 			// from x import y as z → register "z" -> purls
-			aliasNode := child.ChildByFieldName("alias")
-			if aliasNode != nil {
-				key := aliasNode.Utf8Text(src)
-				aliasMap[key] = appendUniquePURLs(aliasMap[key], purls)
+			nameNode, aliasNode := child.ChildByFieldName("name"), child.ChildByFieldName("alias")
+			if nameNode != nil && aliasNode != nil {
+				register(nameNode.Utf8Text(src), aliasNode.Utf8Text(src))
 			}
 		case "wildcard_import":
 			// from x import * — cannot track individual names.
@@ -306,4 +330,5 @@ func (a *Analyzer) registerFromImportNames(
 			}
 		}
 	}
+	return credited
 }

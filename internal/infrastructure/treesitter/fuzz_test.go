@@ -196,3 +196,40 @@ func FuzzAnalyzeGoPackageNames(f *testing.F) {
 		_, _ = analyzer.AnalyzeCoupling(context.Background(), dir, importPaths) // only panics and hangs matter here
 	})
 }
+
+// FuzzAnalyzeJavaPackageCoupling feeds arbitrary Java source through the
+// package and class matching to check that malformed or truncated imports do not
+// panic or hang.
+func FuzzAnalyzeJavaPackageCoupling(f *testing.F) {
+	seeds := []string{
+		"import com.sun.jna.Platform; class A { void f() { Platform.isLinux(); } }",
+		"import static com.sun.jna.Platform.isLinux; class A { void f() { isLinux(); } }",
+		"import com.sun.jna.*; class A { Platform p; }",
+		"import com.sun.jna.platform.win32.User32; class A { User32 u; }",
+		"import scala.*; class A { Option<String> o; }",
+		"import static scala.*;",
+		"import com . sun /* c */ . jna . Platform ;",
+		"import com.sun.jna.",
+		"import .*;",
+		"import *;",
+		"import",
+		"",
+	}
+	for _, s := range seeds {
+		f.Add(s)
+	}
+
+	analyzer := NewAnalyzer()
+	f.Cleanup(analyzer.Close)
+	const jna, platform, scala = "pkg:maven/net.java.dev.jna/jna@5", "pkg:maven/net.java.dev.jna/jna-platform@5", "pkg:maven/org.scala-lang/scala-library@2"
+	importPaths := map[string][]string{jna: {"net.java.dev.jna"}, platform: {"net.java.dev.jna"}, scala: {"scala"}}
+	packages := map[string][]string{jna: {"com.sun.jna.Platform"}, platform: {"com.sun.jna.platform"}, scala: nil}
+
+	f.Fuzz(func(t *testing.T, src string) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "A.java"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = analyzer.AnalyzeJavaPackageCoupling(context.Background(), dir, importPaths, packages) // only panics and hangs matter here
+	})
+}

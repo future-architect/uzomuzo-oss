@@ -1,0 +1,14 @@
+{
+  "name": "uzomuzo",
+  "version": "0.1.0",
+  "description": "Checks npm and PyPI packages with uzomuzo before Claude Code installs them: refuses versions with a malicious-package record, and adds the scan-before-add skill for choosing a dependency. Needs uzomuzo on PATH and Python 3.11 or later.",
+  "author": {
+    "name": "Future Architect",
+    "url": "https://github.com/future-architect"
+  },
+  "homepage": "https://github.com/future-architect/uzomuzo-oss/tree/main/claude-skills",
+  "repository": "https://github.com/future-architect/uzomuzo-oss",
+  "license": "Apache-2.0",
+  "keywords": ["supply-chain", "security", "npm", "pypi", "dependencies"],
+  "skills": ["./scan-before-add"]
+}

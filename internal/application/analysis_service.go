@@ -321,7 +321,7 @@ func (s *AnalysisService) ProcessBatchGitHubURLs(ctx context.Context, githubURLs
 // enrichAndAssess runs the shared Phase 1-3 pipeline on the given analyses map.
 // refLogKey is the slog field name used for per-item telemetry ("purl" or "url").
 //
-// Phase 1: EOL evaluation + registry-fallback and repo-URL-fallback error clearing.
+// Phase 1: EOL evaluation + registry, all-yanked and repo-URL fallback error clearing.
 // Phase 2: AnalysisEnricher hooks (e.g., catalog EOL override).
 // Phase 3: Composite lifecycle/build-health assessment.
 func (s *AnalysisService) enrichAndAssess(ctx context.Context, analyses map[string]*domain.Analysis, refLogKey string) error {
@@ -373,14 +373,29 @@ func (s *AnalysisService) enrichAndAssess(ctx context.Context, analyses map[stri
 		}
 	}
 
-	// Repo-URL fallback: when deps.dev could not find a package but a fallback
-	// resolver chain resolved a repository URL and project data was fetched,
-	// clear the not-found error so lifecycle assessment can proceed.
+	// All-yanked and repo-URL fallbacks: when deps.dev could not find a package but
+	// the registry reports every release as yanked, or a fallback resolver chain
+	// resolved a repository URL and project data was fetched, clear the not-found
+	// error so lifecycle assessment can proceed.
 	for key, analysis := range analyses {
 		if analysis == nil || analysis.Error == nil {
 			continue
 		}
 		if !common.IsResourceNotFoundError(analysis.Error) {
+			continue
+		}
+		// The lifecycle assessor can judge "every release is yanked" without
+		// deps.dev. The mark is set only when deps.dev answered 404 and the
+		// registry's answer is about this package. See ADR-0022.
+		if common.IsRegistryResolvedError(analysis.Error) && analysis.AllReleasesYanked() {
+			slog.Debug("all_yanked_fallback_resolved",
+				refLogKey, key,
+				"registry", analysis.RegistryState.Registry,
+			)
+			if e, ok := eolMap[key]; ok {
+				analysis.EOL = e
+			}
+			analysis.Error = nil
 			continue
 		}
 		if analysis.RepoURL != "" && analysis.Repository != nil {

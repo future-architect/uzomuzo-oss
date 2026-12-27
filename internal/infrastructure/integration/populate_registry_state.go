@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/future-architect/uzomuzo-oss/internal/common"
 	"github.com/future-architect/uzomuzo-oss/internal/common/purl"
 	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/pypi"
@@ -69,6 +70,9 @@ func (s *IntegrationService) enrichRegistryState(ctx context.Context, analyses m
 		cp := *facts.state
 		a.RegistryState = &cp
 		a.ObservePackageHistory(facts.history)
+		if facts.verified && facts.state.AllReleasesYanked {
+			common.MarkRegistryResolved(a.Error)
+		}
 	})
 }
 
@@ -80,6 +84,9 @@ type registryFacts struct {
 	// existence is what PyPI answered: found, not_found for a 404, or unknown
 	// for a failed request (state is nil for the last two). Empty for crates.io.
 	existence domain.ExistenceStatus
+	// verified is true when the answer names the requested package and, for
+	// PyPI, came from the host that was asked.
+	verified bool
 }
 
 // fetchPyPIRegistryState reports whether PyPI has yanked every release.
@@ -114,7 +121,8 @@ func (s *IntegrationService) fetchPyPIRegistryState(ctx context.Context, name st
 			Reason:            sanitizeRegistryReason(info.YankedReason),
 			Reference:         "https://pypi.org/project/" + url.PathEscape(name) + "/",
 		},
-		history: domain.PyPIPackageHistory(info.ReleasePublishedAt),
+		verified: existence == domain.ExistenceFound,
+		history:  domain.PyPIPackageHistory(info.ReleasePublishedAt),
 	}, true, nil
 }
 
@@ -129,7 +137,14 @@ func (s *IntegrationService) fetchCratesRegistryState(ctx context.Context, name 
 		AllReleasesYanked: info.Yanked,
 		Registry:          domain.RegistryCrates,
 		Reference:         "https://crates.io/crates/" + url.PathEscape(name),
-	}}, true, nil
+	}, verified: sameCrate(name, info.Name)}, true, nil
+}
+
+// sameCrate reports whether two names are one crate: crates.io ignores letter
+// case and treats "-" and "_" as equal.
+func sameCrate(requested, returned string) bool {
+	fold := func(s string) string { return strings.ReplaceAll(strings.TrimSpace(s), "_", "-") }
+	return strings.EqualFold(fold(requested), fold(returned))
 }
 
 // sanitizeRegistryReason makes a package maintainer's free-text yank reason safe
