@@ -3,7 +3,7 @@
 // See ADR-0045.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,13 +62,20 @@ function manifest(version, fields) {
   };
 }
 
+// npm records the file modes, so they must not depend on the umask: a rerun has
+// to produce the same tarball (see publish.mjs).
+function write(path, data, mode) {
+  writeFileSync(path, data);
+  chmodSync(path, mode);
+}
+
 function pack(stage, outDir, packageJSON, files) {
   const dir = join(stage, packageJSON.name);
   mkdirSync(join(dir, "bin"), { recursive: true });
   for (const [path, data, mode] of files) {
-    writeFileSync(join(dir, path), data, { mode });
+    write(join(dir, path), data, mode);
   }
-  writeFileSync(join(dir, "package.json"), JSON.stringify(packageJSON, null, 2) + "\n");
+  write(join(dir, "package.json"), JSON.stringify(packageJSON, null, 2) + "\n", 0o644);
   execFileSync("npm", ["pack", dir, "--pack-destination", outDir, "--ignore-scripts", "--loglevel=error"], {
     stdio: ["ignore", "ignore", "inherit"],
   });

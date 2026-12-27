@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -31,6 +31,17 @@ let root, release, dist, launcher;
 
 const run = (script, args, env = {}) =>
   spawnSync(process.execPath, [join(HERE, script), ...args], { encoding: "utf8", env: { ...process.env, ...env } });
+
+// A release directory holding the fake binary under another version.
+function releaseAs(version) {
+  const dir = join(root, `release-${version}`);
+  mkdirSync(dir, { recursive: true });
+  for (const file of readdirSync(release).filter((f) => f.startsWith("uzomuzo-oss_"))) {
+    copyFileSync(join(release, file), join(dir, file.replace(VERSION, version)));
+  }
+  writeChecksums(dir);
+  return dir;
+}
 
 function writeChecksums(dir) {
   const lines = readdirSync(dir)
@@ -144,51 +155,100 @@ test("launcher explains a missing or unsupported platform package", () => {
   assert.match(unsupported.stderr, /^uzomuzo: no prebuilt binary for sunos-/);
 });
 
-// Runs publish.mjs against a fake registry, with a fake npm that logs its arguments.
-async function publish(known, { latest, flags = [] } = {}) {
+const ALL = [...SCOPED, "uzomuzo"];
+const integrityOf = (name) => `sha512-${createHash("sha512").update(readFileSync(tarballOf(name))).digest("base64")}`;
+
+// The registry's document for one package. `versions` lists what it already has;
+// VERSION carries the integrity of the local tarball unless `integrity` is given.
+function doc(name, { versions = [], tags = {}, integrity } = {}) {
+  const entry = (v) => [v, { dist: { integrity: v === VERSION ? (integrity ?? integrityOf(name)) : "sha512-other" } }];
+  return { versions: Object.fromEntries(versions.map(entry)), "dist-tags": tags };
+}
+
+// Every package exists and holds an older release, except as `overrides` says.
+const registry = (overrides = {}) => (name) =>
+  name in overrides ? overrides[name] : doc(name, { versions: ["1.0.0"], tags: { latest: "1.0.0" } });
+
+// Runs publish.mjs against a fake registry, with a fake npm that logs publishes.
+// `packages` returns a document, null for 404, or a number for an HTTP error.
+async function publish(packages, { flags = [], env = {}, tarballs = dist } = {}) {
   const bin = join(root, "fake-npm");
   const log = join(root, "npm.log");
   mkdirSync(bin, { recursive: true });
   writeFileSync(log, "");
-  writeFileSync(join(bin, "npm"), `#!/bin/sh\necho "$@" >> "${log}"\n`);
+  writeFileSync(
+    join(bin, "npm"),
+    `#!/bin/sh
+case "$1 $2" in
+  "config get") echo "\${FAKE_SCOPE_REGISTRY:-undefined}" ;;
+  "whoami "*) echo me ;;
+  "owner ls") echo "\${FAKE_OWNER:-me} <owner@example.com>" ;;
+  *) echo "$@" >> "${log}" ;;
+esac
+`,
+  );
   chmodSync(join(bin, "npm"), 0o755);
   const server = createServer((req, res) => {
-    const status = known(decodeURIComponent(req.url.slice(1)));
-    res.writeHead(status).end(JSON.stringify({ "dist-tags": { latest } }));
+    const path = decodeURIComponent(req.url.slice(1));
+    const [, name, version] = path.match(/^(@[^/]+\/[^/]+|[^@/]+)(?:\/(.+))?$/);
+    let body = packages(name);
+    if (version && typeof body !== "number") body = body?.versions[version] ?? null;
+    res.writeHead(typeof body === "number" ? body : body ? 200 : 404).end(JSON.stringify(body));
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
-  const child = spawn(process.execPath, [join(HERE, "publish.mjs"), ...flags, dist], {
-    env: {
-      ...process.env,
-      PATH: bin + delimiter + process.env.PATH,
-      UZOMUZO_NPM_REGISTRY: `http://127.0.0.1:${server.address().port}`,
-    },
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const child = spawn(process.execPath, [join(HERE, "publish.mjs"), ...flags, tarballs], {
+    env: { ...process.env, ...env, PATH: bin + delimiter + process.env.PATH, UZOMUZO_NPM_REGISTRY: url },
   });
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   child.stderr.on("data", (d) => (out += d));
   const [status] = await once(child, "close");
   server.close();
-  return { status, out, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
+  return { status, out, url, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
 }
 
-const isVersion = (path) => path.endsWith(`/${VERSION}`);
-
-test("publish sends the launcher last", async () => {
-  const { status, calls } = await publish((p) => (isVersion(p) ? 404 : 200));
+test("publish sends the launcher last, to the registry it checked", async () => {
+  const { status, calls, url } = await publish(registry());
   assert.equal(status, 0);
   assert.equal(calls.length, 7);
-  assert.equal(calls.at(-1), `publish ${tarballOf("uzomuzo")} --access public --tag latest`);
+  assert.equal(calls.at(-1), `publish ${tarballOf("uzomuzo")} --access public --tag latest --registry ${url}`);
 });
 
-test("publish skips versions that are already there, so a rerun can finish", async () => {
-  const { status, calls } = await publish((p) => (isVersion(p) && !p.startsWith("uzomuzo/") ? 200 : isVersion(p) ? 404 : 200));
+test("publish skips versions already there with the same content, so a rerun can finish", async () => {
+  const done = Object.fromEntries(SCOPED.map((n) => [n, doc(n, { versions: [VERSION], tags: { latest: VERSION } })]));
+  const { status, calls } = await publish(registry(done));
   assert.equal(status, 0);
   assert.equal(calls.length, 1);
+  assert.ok(calls[0].includes(tarballOf("uzomuzo")));
+});
+
+test("publish stops when a published version has other content", async () => {
+  const other = doc("uzomuzo", { versions: [VERSION], tags: { latest: VERSION }, integrity: "sha512-other" });
+  const { status, out, calls } = await publish(registry({ uzomuzo: other }));
+  assert.notEqual(status, 0);
+  assert.match(out, /uzomuzo@1\.2\.3 is on the registry with different content/);
+  assert.deepEqual(calls, []);
+});
+
+test("publish --first stops when somebody else owns a name", async () => {
+  const taken = registry(Object.fromEntries(SCOPED.map((n) => [n, null])));
+  const { status, out, calls } = await publish(taken, { flags: ["--first"], env: { FAKE_OWNER: "stranger" } });
+  assert.notEqual(status, 0);
+  assert.match(out, /me is not an owner of uzomuzo/);
+  assert.deepEqual(calls, []);
+});
+
+test("publish stops when the scope points at another registry", async () => {
+  const env = { FAKE_SCOPE_REGISTRY: "https://npm.example.com/" };
+  const { status, out, calls } = await publish(registry(), { env });
+  assert.notEqual(status, 0);
+  assert.match(out, /@uzomuzo:registry is https:\/\/npm\.example\.com\//);
+  assert.deepEqual(calls, []);
 });
 
 test("publish sends nothing until every package exists", async () => {
-  const { status, out, calls } = await publish((p) => (isVersion(p) || p === "@uzomuzo/linux-x64" ? 404 : 200));
+  const { status, out, calls } = await publish(registry({ "@uzomuzo/linux-x64": null }));
   assert.equal(status, 0);
   assert.match(out, /::warning::npm publish skipped: not on the registry yet: @uzomuzo\/linux-x64\./);
   assert.deepEqual(calls, []);
@@ -196,23 +256,58 @@ test("publish sends nothing until every package exists", async () => {
 
 test("publish --first creates the missing packages and can be repeated", async () => {
   const done = "@uzomuzo/darwin-arm64";
-  const { status, calls } = await publish((p) => (p.startsWith(done) ? 200 : 404), { flags: ["--first"] });
+  const packages = (name) => (name === done ? doc(name, { versions: [VERSION], tags: { latest: VERSION } }) : null);
+  const { status, calls } = await publish(packages, { flags: ["--first"] });
   assert.equal(status, 0);
   assert.equal(calls.length, 6);
   assert.ok(calls.at(-1).includes(tarballOf("uzomuzo")));
 });
 
-test("publish does not move latest back to an older release", async () => {
-  const older = await publish((p) => (isVersion(p) ? 404 : 200), { latest: "1.10.0" });
+test("publish sends nothing when one package already has a newer release", async () => {
+  const name = "@uzomuzo/darwin-arm64";
+  const newer = doc(name, { versions: ["1.10.0"], tags: { latest: "1.10.0" } });
+  const older = await publish(registry({ [name]: newer }));
   assert.equal(older.status, 0);
-  assert.match(older.out, /::warning::uzomuzo@1\.2\.3 not published: 1\.10\.0 is newer/);
+  assert.match(older.out, /::warning::nothing published: .*@uzomuzo\/darwin-arm64 has latest 1\.10\.0/);
   assert.deepEqual(older.calls, []);
-  const newer = await publish((p) => (isVersion(p) ? 404 : 200), { latest: "1.2.2" });
-  assert.equal(newer.calls.length, 7);
+});
+
+test("publish does not move next back to an older prerelease", async () => {
+  const tarballs = join(root, "rc");
+  const res = run("pack.mjs", ["1.3.0-rc.2", releaseAs("1.3.0-rc.2"), tarballs]);
+  assert.equal(res.status, 0, res.stderr);
+  const withNext = (next) => () => ({ versions: {}, "dist-tags": { latest: "1.2.0", next } });
+  for (const next of ["1.3.0-rc.10", "1.3.0-rc.2.1", "1.3.0", "1.4.0-alpha"]) {
+    const older = await publish(withNext(next), { tarballs });
+    assert.equal(older.status, 0, older.out);
+    assert.deepEqual(older.calls, [], next);
+  }
+  for (const next of ["1.3.0-rc.1", "1.3.0-beta.9", "1.3.0-9", "1.2.9"]) {
+    const newer = await publish(withNext(next), { tarballs });
+    assert.equal(newer.calls.length, 7, next);
+    assert.match(newer.calls[0], /--tag next /);
+  }
 });
 
 test("publish fails when the registry gives no clear answer", async () => {
   const { status, calls } = await publish(() => 503);
   assert.notEqual(status, 0);
   assert.deepEqual(calls, []);
+});
+
+test("pack writes the same bytes under another umask, so reruns match", () => {
+  const out = join(root, "umask");
+  const res = spawnSync("sh", ["-c", 'umask 077 && exec "$0" "$@"', process.execPath, join(HERE, "pack.mjs"), VERSION, release, out]);
+  assert.equal(res.status, 0, String(res.stderr));
+  for (const name of ALL) {
+    const file = tarballOf(name);
+    assert.ok(readFileSync(join(out, basename(file))).equals(readFileSync(file)), name);
+  }
+});
+
+// A second run would be cancelled while it waits, if the queue held only one job.
+test("release.yml keeps every waiting npm job", () => {
+  const workflow = readFileSync(join(HERE, "..", ".github", "workflows", "release.yml"), "utf8");
+  const job = workflow.split(/^  npm:$/m)[1].split(/^  \w[\w-]*:$/m)[0];
+  assert.match(job, /concurrency:\n      group: publish-npm\n      queue: max\n/);
 });
