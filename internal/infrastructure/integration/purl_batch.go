@@ -57,13 +57,16 @@ func (s *IntegrationService) analyzeFromPURLs(ctx context.Context, purls []strin
 		// later (e.g., version resolution, collapsed coordinate expansion).
 		analysis := &domain.Analysis{OriginalPURL: p, EffectivePURL: p, Package: pkg, AnalyzedAt: time.Now()}
 		analysis.EnsureCanonical()
-		if batchResult, ok := batchResults[p]; ok && batchResult != nil {
+		batchResult := batchResults[p]
+		newMiss := common.NewResourceNotFoundError
+		if batchResult == nil || batchResult.NotFound {
+			newMiss = common.NewConfirmedNotFoundError
+		}
+		if batchResult.HasData() {
 			s.populateAnalysisFromBatchResult(ctx, analysis, batchResult)
 			// Missing package metadata stays not found for downstream fallbacks. See ADR-0035.
 			if batchResult.Package == nil && analysis.Error == nil {
-				analysis.Error = common.NewResourceNotFoundError(
-					fmt.Sprintf("package not found in deps.dev: %s", p),
-				)
+				analysis.Error = newMiss(fmt.Sprintf("package not found in deps.dev: %s", p))
 			}
 			if analysis.RepoURL == "" {
 				missingRepoCount++
@@ -75,9 +78,7 @@ func (s *IntegrationService) analyzeFromPURLs(ctx context.Context, purls []strin
 				missingScorecardCount++
 			}
 		} else {
-			analysis.Error = common.NewResourceNotFoundError(
-				fmt.Sprintf("package not found in deps.dev: %s", p),
-			)
+			analysis.Error = newMiss(fmt.Sprintf("package not found in deps.dev: %s", p))
 		}
 		analyses[p] = analysis
 	}
