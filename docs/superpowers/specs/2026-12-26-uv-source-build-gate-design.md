@@ -5,7 +5,7 @@ Status: implemented in `claude-skills/hooks/uzomuzo-uv-gate`.
 ## Why
 
 Building a Python package from source runs the package's own code. `UV_NO_BUILD=1` tells uv not to do that, but
-an AI agent that hits the error can lift it. In our runs an agent did so without saying it.
+an AI agent that hits the error can lift it.
 
 The install guard hook asks when a command line lifts the ban. It reads text before the shell runs it, so it
 cannot see a lift inside a script, a `pyproject.toml`, or a variable. Following the shell more closely was tried and
