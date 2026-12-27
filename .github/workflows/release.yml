@@ -82,7 +82,7 @@ jobs:
           CASK: ${{ needs.goreleaser.outputs.cask }}
         run: |
           mkdir -p Casks
-          version() { sed -n 's/^ *version "\([^"]*\)".*/\1/p'; }
+          version() { sed -nE 's/^ *version "([0-9]+(\.[0-9]+)+)" *(#.*)?$/\1/p'; }
           new=$(printf '%s\n' "$CASK" | version)
           if [ "v$new" != "$GITHUB_REF_NAME" ]; then
             echo "::error::The generated cask has version '$new', expected $GITHUB_REF_NAME"
@@ -91,7 +91,7 @@ jobs:
           old=
           if [ -f Casks/uzomuzo.rb ]; then
             old=$(version < Casks/uzomuzo.rb)
-            if ! [[ $old =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+            if [ -z "$old" ]; then
               echo "::error::Cannot read the version in the tap's Casks/uzomuzo.rb"
               exit 1
             fi
