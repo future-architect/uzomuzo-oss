@@ -11,14 +11,14 @@
 
 **uzomuzo is a command-line tool that tells you whether the open-source packages you depend on are still maintained.**
 
-Give it a package as a [Package URL](https://github.com/package-url/purl-spec) (PURL, such as `pkg:npm/request@2.88.2`), an SBOM (a machine-readable list of a project's dependencies, which Trivy or Syft can generate), or a `go.mod`, and it prints one line per dependency: what to do (`ok`, `caution`, `replace`, `review`) and why (for example, *the registry has deprecated it* or *nobody has committed for years*). It works for npm, PyPI, Maven, Cargo, Go modules, NuGet, RubyGems, Packagist and Hex.
+Give it a package as a [Package URL](https://github.com/package-url/purl-spec) (PURL, such as `pkg:npm/request@2.88.2`), an SBOM (a machine-readable list of a project's dependencies, which Trivy or Syft can generate), a `go.mod`, or an npm `package-lock.json`, and it prints one line per dependency: what to do (`ok`, `caution`, `replace`, `review`) and why (for example, *the registry has deprecated it* or *nobody has committed for years*). It works for npm, PyPI, Maven, Cargo, Go modules, NuGet, RubyGems, Packagist and Hex.
 
 <!-- demo video: uzomuzo-scan-lifecycle.mp4 (22 s). Replace this comment with the
      https://github.com/user-attachments/assets/... URL on a line of its own. -->
 
 ## Quick Start
 
-**1. Install** (Go 1.26 or later; pre-built binaries are under [Installation](#installation)):
+**1. Install.** Download the archive for your system from [GitHub Releases](https://github.com/future-architect/uzomuzo-oss/releases/latest) (Linux, macOS, Windows), extract it, and put `uzomuzo` in a directory on your `PATH`. Or, with Go 1.27 or later:
 
 ```bash
 go install github.com/future-architect/uzomuzo-oss/cmd/uzomuzo@latest
@@ -105,15 +105,15 @@ Put both binaries in a directory on your `PATH` (`go install` uses `go env GOBIN
 
 ## Common uses
 
-**Your project's dependencies.** In a Go module, run `uzomuzo scan` with no arguments and nothing piped in; it reads `go.mod`. Piped input takes priority, so in scripts and CI use `uzomuzo scan --file go.mod`. For other languages, generate a CycloneDX JSON SBOM with Trivy or Syft and pipe it in:
+**Your project's dependencies.** In a Go module, run `uzomuzo scan` with no arguments and nothing piped in; it reads `go.mod`. In an npm project, it reads `package-lock.json` (`lockfileVersion` 2 or 3); a directory that has both files is scanned as a Go module, and a message says so. Piped input takes priority, so in scripts and CI use `uzomuzo scan --file go.mod` or `--file package-lock.json`. For other languages and lockfiles, generate a CycloneDX JSON SBOM with Trivy or Syft and pipe it in:
 
 ```bash
-uzomuzo scan                                          # reads go.mod in the current directory
-uzomuzo scan --file go.mod                            # the same, for scripts and CI
+uzomuzo scan                                          # reads go.mod or package-lock.json in the current directory
+uzomuzo scan --file package-lock.json                 # names the file, for scripts and CI
 trivy fs . --format cyclonedx | uzomuzo scan --sbom -  # reads the SBOM from standard input
 ```
 
-By default, uzomuzo checks only direct dependencies when the SBOM or `go.mod` says which ones are direct, because you fix a transitive problem by updating the direct dependency that pulls it in. Transitive ones are not checked and do not count for `--fail-on`; add `--show-transitive` to check them too.
+By default, uzomuzo checks only direct dependencies when the SBOM, `go.mod` or `package-lock.json` says which ones are direct, because you fix a transitive problem by updating the direct dependency that pulls it in. Transitive ones are not checked and do not count for `--fail-on`; add `--show-transitive` to check them too.
 
 **Stop a CI build.** `--fail-on` makes uzomuzo exit with code 1 when any dependency has one of the listed labels:
 

@@ -66,7 +66,7 @@ Writing parsers from scratch for each ecosystem (go.mod, package-lock.json, requ
 
 ### Positive
 
-- One input format covers all ecosystems with zero ecosystem-specific parsing code in uzomuzo
+- One input format covers all ecosystems with zero ecosystem-specific parsing code in uzomuzo (npm: see Amendments, 2026-12-27)
 - No heavy external dependencies added to the module
 - Users can generate SBOMs with their preferred tool (syft, trivy, cdxgen) and feed the output to uzomuzo
 - The DependencyParser interface keeps the door open for direct lockfile parsing if a lightweight library becomes available
@@ -75,9 +75,18 @@ Writing parsers from scratch for each ecosystem (go.mod, package-lock.json, requ
 
 - Users must run a separate SBOM generation step before invoking `audit` (extra workflow step)
 - CycloneDX-only support means SPDX users must convert their SBOMs (e.g., via `cdx-cli` or regeneration)
-- The go.mod fallback covers only Go projects; other single-ecosystem users must still generate an SBOM
+- The go.mod fallback covers only Go projects; other single-ecosystem users must still generate an SBOM (npm: see Amendments, 2026-12-27)
 
 ### Neutral
 
 - SBOM generation tools (syft, trivy) are already widely adopted in CI/CD pipelines, so the extra step is often already present
 - The DependencyParser interface adds minimal abstraction overhead (one interface, two implementations)
+
+## Amendments
+
+### 2026-12-27 — npm is an exception: package-lock.json is read directly
+
+[ADR-0044](0044-npm-lockfile-input.md) adds a `package-lock.json` parser behind the
+`DependencyParser` interface, using a library that is much lighter than the ones rejected
+above. The decision here still holds for every other ecosystem except Go: the SBOM is the
+input, and uzomuzo has no parser for their lockfiles.

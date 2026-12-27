@@ -21,6 +21,7 @@ import (
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/depparser/cyclonedx"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/depparser/ghaworkflow"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/depparser/gomod"
+	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/depparser/npmlock"
 	"github.com/future-architect/uzomuzo-oss/internal/interfaces/cli"
 )
 
@@ -29,7 +30,7 @@ func scanFlags() []urfcli.Flag {
 	return []urfcli.Flag{
 		// Input source
 		&urfcli.StringFlag{Name: "sbom", Usage: "Path to CycloneDX SBOM JSON (use '-' for stdin)"},
-		&urfcli.StringFlag{Name: "file", Usage: "Path to input file (PURL list, go.mod, CycloneDX SBOM, or GitHub Actions workflow YAML)"},
+		&urfcli.StringFlag{Name: "file", Usage: "Path to input file (PURL list, go.mod, package-lock.json, CycloneDX SBOM, or GitHub Actions workflow YAML)"},
 
 		// Output format
 		&urfcli.StringFlag{Name: "format", Aliases: []string{"f"}, Usage: "Output format: detailed, table, json, csv, sarif (default: auto)"},
@@ -46,7 +47,7 @@ func scanFlags() []urfcli.Flag {
 		&urfcli.BoolFlag{Name: "include-actions", Usage: "Also scan GitHub Actions referenced in target repositories' workflows"},
 
 		// Transitive dependency display
-		&urfcli.BoolFlag{Name: "show-transitive", Usage: "Include transitive dependencies in output (SBOM: transitive deps; go.mod: // indirect requirements; --include-actions: composite action deps)"},
+		&urfcli.BoolFlag{Name: "show-transitive", Usage: "Include transitive dependencies in output (SBOM: transitive deps; go.mod: // indirect requirements; package-lock.json: packages package.json does not list; --include-actions: composite action deps)"},
 		&urfcli.BoolFlag{Name: "maintainer-domain", Usage: "Check whether e-mail domains of npm maintainers lapsed or were re-registered (npm inputs; shown in json and detailed output; makes RDAP requests and caches IANA's RDAP server list under the user cache directory)"},
 
 		// Output filtering
@@ -66,8 +67,9 @@ func scanCommand(cfg *domaincfg.Config) *urfcli.Command {
    uzomuzo scan --sbom bom.json                                   CycloneDX SBOM
    trivy fs . --format cyclonedx | uzomuzo scan --sbom -          Pipe SBOM
    uzomuzo scan --file go.mod                                     go.mod
+   uzomuzo scan --file package-lock.json                          npm lockfile (version 2 or 3)
    uzomuzo scan --file .github/workflows/ci.yml                   GitHub Actions workflow
-   uzomuzo scan                                                   Auto-detect go.mod
+   uzomuzo scan                                                   Auto-detect go.mod or package-lock.json
    cat purls.txt | uzomuzo scan                                   Pipe PURLs
    uzomuzo scan https://github.com/owner/repo --include-actions                    Scan repo + its Actions
    uzomuzo scan https://github.com/owner/repo --include-actions --show-transitive  Include transitive action deps
@@ -174,7 +176,7 @@ func scanAction(ctx context.Context, cfg *domaincfg.Config, cmd *urfcli.Command)
 	// --include-actions is only supported for GitHub URL inputs (positional args, file list, stdin).
 	// Reject it for --sbom early; --file with structured formats is rejected in runScanFile
 	// after file type detection. Also reject in auto-detect mode (no args, no stdin, no --file)
-	// where the command falls back to go.mod scanning.
+	// where the command falls back to go.mod or package-lock.json scanning.
 	if opts.IncludeActions {
 		if opts.SBOMPath != "" {
 			return fmt.Errorf("--include-actions is not supported with --sbom")
@@ -188,8 +190,9 @@ func scanAction(ctx context.Context, cfg *domaincfg.Config, cmd *urfcli.Command)
 	}
 
 	parsers := map[string]depparser.DependencyParser{
-		"sbom":  &cyclonedx.Parser{},
-		"gomod": &gomod.Parser{},
+		"sbom":    &cyclonedx.Parser{},
+		"gomod":   &gomod.Parser{},
+		"npmlock": &npmlock.Parser{},
 	}
 
 	// Factory creates an ActionsDiscoverer from the scan service's GitHub client.

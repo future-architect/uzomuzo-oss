@@ -23,8 +23,9 @@ func (s *stubParser) FormatName() string { return s.name }
 
 func TestDetectFileParser(t *testing.T) {
 	parsers := map[string]depparser.DependencyParser{
-		"gomod": &stubParser{name: "go.mod"},
-		"sbom":  &stubParser{name: "CycloneDX SBOM"},
+		"gomod":   &stubParser{name: "go.mod"},
+		"sbom":    &stubParser{name: "CycloneDX SBOM"},
+		"npmlock": &stubParser{name: "package-lock.json"},
 	}
 
 	tests := []struct {
@@ -47,6 +48,16 @@ func TestDetectFileParser(t *testing.T) {
 			name:       "CycloneDX SBOM JSON",
 			filePath:   "testdata/tiny-sbom.json",
 			wantParser: "CycloneDX SBOM",
+		},
+		{
+			name:       "package-lock.json",
+			filePath:   "testdata/npm/package-lock.json",
+			wantParser: "package-lock.json",
+		},
+		{
+			name:       "package.json falls through",
+			filePath:   "testdata/npm/package.json",
+			wantParser: "",
 		},
 		{
 			name:       "plain text file falls through",
@@ -181,5 +192,10 @@ func TestDetectFileParser_MissingParser(t *testing.T) {
 	_, _, err = infradepparser.DetectFileParser("testdata/tiny-sbom.json", empty)
 	if err == nil {
 		t.Fatal("expected error for missing sbom parser, got nil")
+	}
+
+	_, _, err = infradepparser.DetectFileParser("testdata/npm/package-lock.json", empty)
+	if err == nil {
+		t.Fatal("expected error for missing package-lock.json parser, got nil")
 	}
 }
