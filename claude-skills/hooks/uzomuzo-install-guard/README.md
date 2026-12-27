@@ -16,8 +16,8 @@ Older versions are not tested; without `tomllib` the hook cannot read
 file would not be checked.
 
 If `uzomuzo` is not found, the hook does not download it. The install command
-is not stopped; you see a warning that its packages were not checked and how to
-install uzomuzo, and Claude is told the same.
+is not stopped; you see a warning that names the packages that were not checked,
+or only partly, and says how to install uzomuzo. Claude is told the same.
 
 ## Install
 
@@ -150,6 +150,8 @@ far a change reaches. So it also asks for some commands that keep the ban:
   `local` that ends with the function: `f() { local UV_NO_BUILD=0; }; f; uv sync`
 - A side of `&&` or `||` that does not run: `true || UV_NO_BUILD=0 uv sync`
 - A value the hook cannot read: `UV_NO_BUILD=$FLAG uv sync`
+- `uv run`, `uv tool run` or `uvx` with `--help` after any other word, because
+  the option may belong to the program: `UV_NO_BUILD=0 uv run --isolated --help`
 - `--no-binary-package` written for the program that `uv run` starts:
   `uv run tool.py --no-binary-package x`
 - Rare forms that change nothing: `unset -n UV_NO_BUILD`,
@@ -229,6 +231,17 @@ does not know leaves a note instead, and a wrapped `cd`, `export` or other
 shell-state command makes the directory and registry unknown.
 `sfw` and `safe-chain` in front of a command are read through in the same way,
 and `aikido-npm`, `aikido-pip` and the like are read as `npm`, `pip` and so on.
+Other npm commands are not installs, with or without options in front
+(`npm --silent run add`). A word that follows an option the hook does not know
+is read as that option's value when an install follows it, unless it is a
+command of the manager; so a pnpm or yarn script run without `run`
+(`yarn --silent lint add x`) can be mistaken for an install.
+npm and uv only print their usage when the last word is `--help` or `-h`
+(`npm install x --help`), so nothing is checked. The hook relies on this only
+when the command has no other option and no `$`, glob or brace, because
+`npm install x --help false`, `--help --no-usage` and `-- --help` still
+install; otherwise, and for the other managers, the command is checked as an
+install.
 Commands joined with `&&`, `||`, `;` or `|` are read one by one; quoted
 punctuation (`echo '>'`) stays part of a word; line continuations, comments and
 redirections are removed; leading `VAR=value` assignments apply to that

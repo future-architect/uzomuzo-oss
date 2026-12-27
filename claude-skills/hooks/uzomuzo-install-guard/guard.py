@@ -82,6 +82,38 @@ _NPM_INSTALL_SUBCOMMANDS = {"install", "i", "add", "in", "isntall", "ins", "inst
                             "isnta", "isntal"}
 _NPM_LOCKFILE_SUBCOMMANDS = {"ci", "clean-install", "ic", "install-clean", "isntall-clean",
                              "cit", "install-ci-test", "clean-install-test", "sit"}
+# Every npm command and alias, and every other long option that takes a value, in npm 12.2.3.
+_NPM_COMMANDS = {
+    "access", "add", "approve-scripts", "audit", "author", "bugs", "c", "cache", "ci", "cit", "clean-install",
+    "clean-install-test", "completion", "config", "create", "ddp", "dedupe", "deny-scripts", "deprecate", "diff",
+    "dist-tag", "dist-tags", "docs", "doctor", "edit", "exec", "explain", "explore", "find", "find-dupes", "fund",
+    "get", "help", "help-search", "hlep", "home", "i", "ic", "in", "info", "init", "innit", "ins", "inst", "insta",
+    "instal", "install", "install-ci-test", "install-clean", "install-scripts", "install-test", "isnt", "isnta",
+    "isntal", "isntall", "isntall-clean", "issues", "it", "la", "link", "list", "ll", "ln", "login", "logout", "ls",
+    "ogr", "org", "outdated", "owner", "pack", "patch", "ping", "pkg", "prefix", "profile", "prune", "publish",
+    "query", "r", "rb", "rebuild", "remove", "repo", "restart", "rm", "root", "rum", "run", "run-script", "s",
+    "sbom", "se", "search", "set", "show", "sit", "stage", "start", "stop", "t", "team", "test", "token", "trust",
+    "tst", "u", "udpate", "un", "undeprecate", "uninstall", "unlink", "unpublish", "up", "update", "upgrade", "urn",
+    "v", "verison", "version", "view", "whoami", "why", "x",
+}
+_NPM_OTHER_VALUE_OPTS = {
+    "--_auth", "--access", "--allow-directory", "--allow-file", "--allow-git", "--allow-remote", "--allow-scripts",
+    "--also", "--audit-level", "--auth-type", "--before", "--ca", "--cache-max", "--cache-min", "--cafile",
+    "--call", "--cert", "--cidr", "--cpu", "--depth", "--diff", "--diff-dst-prefix", "--diff-src-prefix",
+    "--diff-unified", "--editor", "--expect-result-count", "--expires", "--extension-file", "--fetch-retries",
+    "--fetch-retry-factor", "--fetch-retry-maxtimeout", "--fetch-retry-mintimeout", "--fetch-timeout", "--git",
+    "--global-ignore-file", "--heading", "--https-proxy", "--init-author-email", "--init-author-name",
+    "--init-author-url", "--init-license", "--init-module", "--init-type", "--init-version", "--init.author.email",
+    "--init.author.name", "--init.author.url", "--init.license", "--init.module", "--init.version", "--key",
+    "--libc", "--local-address", "--location", "--lockfile-version", "--logs-dir", "--logs-max", "--name",
+    "--maxsockets", "--message", "--min-release-age", "--min-release-age-exclude", "--node-gyp", "--node-options",
+    "--noproxy", "--only", "--orgs", "--os", "--package", "--pack-destination", "--packages", "--patches-dir",
+    "--edit-dir", "--preid", "--provenance-file", "--proxy", "--replace-registry-host", "--sbom-format",
+    "--sbom-type", "--scope", "--scopes", "--packages-and-scopes-permission", "--orgs-permission", "--password",
+    "--token-description", "--script-shell", "--searchexclude", "--searchlimit", "--searchopts",
+    "--searchstaleness", "--shell", "--tag-version-prefix", "--to", "--umask", "--user-agent", "--viewer",
+    "--which",
+}
 # Subcommands the hook acts on, per manager. Used to tell an unknown global
 # option's value (`npm --fetch-retries 2 i x`) from the subcommand.
 _KNOWN_SUBCOMMANDS = {
@@ -920,6 +952,8 @@ def _changes_ban(head: str, args: list[str], keeps: bool | None) -> bool:
 def _honors_build_ban(head: str, args: list[str]) -> bool:
     """True for a uv command that would refuse source builds while UV_NO_BUILD is set."""
     head = _plain_name(head)
+    if args[-1:] in ([h] for h in _HELP) and (not args[:-1] if head == "uvx" else args[:-1] in (["run"], ["tool", "run"])):
+        return False  # any other word could be the program that gets the option
     if head != "uv":
         return head == "uvx"
     words, _ = split_options(args, _UV_VALUE_OPTS)
@@ -1039,11 +1073,13 @@ def _looks_like_install(text: str) -> bool:
 def _subcommand(args: list[str], value_opts: set[str], manager: str) -> tuple[str, list[str], list[str]]:
     """Return (subcommand, options before it, arguments after it).
 
-    An unknown `--long` option followed by a word that is not a known subcommand
-    and then by one that is takes that word as its value; it is returned as
-    `--long=value` so later option parsing does not read the value as a package.
+    An unknown `--long` option followed by a word that is not a command of the
+    manager and then by a known subcommand takes that word as its value; it is
+    returned as `--long=value` so later option parsing does not read the value
+    as a package.
     """
     known = _KNOWN_SUBCOMMANDS.get(manager, set())
+    commands = {"pip": set(), "uv": _UV_SUBCOMMANDS}.get(manager, _NPM_COMMANDS)
     pre: list[str] = []
     i = 0
     while i < len(args):
@@ -1053,7 +1089,8 @@ def _subcommand(args: list[str], value_opts: set[str], manager: str) -> tuple[st
                 pre += [a, args[i + 1]]
                 i += 2
             elif (a.startswith("--") and "=" not in a and i + 2 < len(args) and args[i + 1] not in known
-                  and not args[i + 1].startswith("-") and args[i + 2] in known):
+                  and not args[i + 1].startswith("-") and args[i + 2] in known
+                  and (args[i + 1] not in commands or a in _NPM_OTHER_VALUE_OPTS)):
                 pre.append(f"{a}={args[i + 1]}")
                 i += 2
             else:
@@ -1096,7 +1133,21 @@ def _npm_normalize(args: list[str]) -> list[str]:
 _LOCKFILE_NOTE = "not checked: `{}` installs from the lockfile, and none of its packages were looked up"
 
 
+_HELP = ("--help", "-h")
+
+
+def _only_prints_help(args: list[str]) -> bool:
+    """True for `npm install x --help`, where npm and uv print the usage and stop.
+
+    npm still installs after `--help false`, `--help --no-usage` or `-- --help`, so help counts only as the last
+    word, with no other option and nothing the shell may expand into one.
+    """
+    return args[-1:] in ([h] for h in _HELP) and not any(a.startswith("-") or any(c in a for c in "$`*?[{") for a in args[:-1])
+
+
 def _extract_segment(head: str, args: list[str], shell: Shell, result: Extraction, prog: str = "") -> None:
+    if head in ("npm", "uv") and _only_prints_help(args) and args[0] != "tool":
+        return
     if head == "npm":
         sub, pre, rest = _subcommand(_npm_normalize(args), _NPM_VALUE_OPTS, "npm")
         if sub in _NPM_INSTALL_SUBCOMMANDS:
@@ -1933,6 +1984,14 @@ def combine(findings: list[Finding], notes: list[str], command_asks: Sequence[st
     return {"hookSpecificOutput": out}
 
 
+def _missing_scanner_text(findings: list[Finding]) -> str:
+    """Name the packages whose check needed a uzomuzo that was not found; "" when there are none."""
+    missing = [f for f in findings if SCANNER_MISSING in f.note]
+    none = [_label(f.package) for f in missing if not f.facts.get("first")]
+    part = [_label(f.package) for f in missing if f.facts.get("first")]
+    return "; ".join(f"{what}: {', '.join(names)}" for what, names in (("not checked", none), ("only partly checked", part)) if names)
+
+
 def _refuse_instead_of_asking(output: dict | None) -> None:
     """Turn `ask` into `deny` for agents that run the command when a hook asks (Codex CLI)."""
     hook = (output or {}).get("hookSpecificOutput", {})
@@ -2015,12 +2074,11 @@ def run(payload: object, env: dict[str, str]) -> dict | None:
     except Exception as exc:  # a failed scan must not drop a question about the command itself
         findings = []
         extraction.notes.append(f"the scan failed ({type(exc).__name__}); nothing was checked")
-    missing = any(SCANNER_MISSING in f.note for f in findings)
-    help_note = [f"tell the person that these packages were not checked, and do not install uzomuzo unasked; {INSTALL_HELP}"]
-    output = combine(findings, extraction.notes + (help_note if missing else []), extraction.asks)
+    missing = _missing_scanner_text(findings)
+    help_note = [f"tell the person about this, and do not install uzomuzo unasked; {INSTALL_HELP}"] if missing else []
+    output = combine(findings, extraction.notes + help_note, extraction.asks)
     if missing and output:
-        output["systemMessage"] = ("uzomuzo install guard: the packages in this command were not checked, because "
-                                   f"uzomuzo was not found; {INSTALL_HELP}")
+        output["systemMessage"] = f"uzomuzo install guard: uzomuzo was not found. {missing}; {INSTALL_HELP}"
     if env.get("UZOMUZO_INSTALL_GUARD_ASK") == DENY:
         _refuse_instead_of_asking(output)
     write_log(log_path(env, home), payload, command, extraction, findings, output)

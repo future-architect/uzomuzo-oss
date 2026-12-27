@@ -2029,6 +2029,56 @@ class LayeredToolsTest(unittest.TestCase):
                 self.assertEqual(pkgs(command)[1].notes, [])
 
 
+class SubcommandTest(unittest.TestCase):
+    """Which word is the subcommand, and when a command only prints its usage. Checked against npm 12.2.3 and uv 0.12.16."""
+
+    CHALK = [("npm", "chalk", "exact", "5.6.1")]
+
+    def test_other_npm_commands_are_not_installs(self):
+        for prefix in ("npm", "sfw npm", "aikido-npm"):
+            for rest in ("--silent run add -- chalk@5.6.1", "--no-fund run-script add chalk@5.6.1", "--global uninstall add",
+                         "--silent run ci", "--silent view ci", "--json view add version", "--unknown run install x"):
+                with self.subTest(prefix=prefix, rest=rest):
+                    got, e = pkgs(f"{prefix} {rest}")
+                    self.assertEqual((got, e.notes), ([], []))
+        for command in ("pnpm --silent run add chalk@5.6.1", "yarn --silent run add chalk@5.6.1", "uv --quiet run add six"):
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[0], [])
+
+    def test_option_values_before_an_install_do_not_hide_it(self):
+        for options in ("--fetch-retries 2", "--fetch-ret 2", "--global true", "--script-shell test", "--message update",
+                        "--unknown value", "--prefix run", "--silent", "--silent --loglevel view", "--min-release-age"):
+            with self.subTest(options=options):
+                self.assertEqual(pkgs(f"npm {options} install chalk@5.6.1")[0], self.CHALK)
+
+    def test_commands_that_only_print_help_are_not_installs(self):
+        for command in ("npm install chalk@5.6.1 --help", "npm install chalk@5.6.1 -h", "sfw npm install chalk@5.6.1 --help",
+                        "aikido-npm install chalk@5.6.1 --help", "npm ci --help", "npm install --help",
+                        "uv add six --help", "uv pip install six -h"):
+            with self.subTest(command=command):
+                got, e = pkgs(command)
+                self.assertEqual((got, e.notes), ([], []))
+
+    def test_help_that_may_not_take_effect_still_checks(self):
+        for tail in ("-- --help", "--help=false", "--help false", "--help --no-usage", "--help -no-usage", "--help $FLAG",
+                     "$FLAG --help", "--{no-usage,x} --help", "--help > out false", "--save-dev --help", "--tag --help",
+                     "--help && npm install chalk@5.6.1"):
+            with self.subTest(tail=tail):
+                self.assertIn(self.CHALK[0], [(p.ecosystem, p.name, p.kind or "", p.version)
+                                             for p in pkgs(f"npm install chalk@5.6.1 {tail}")[1].packages])
+        self.assertEqual(pkgs("npx chalk@5.6.1 --help")[0], self.CHALK)  # npx passes it to the package it runs
+
+    def test_uv_help_and_the_build_ban(self):
+        ban = {"UV_NO_BUILD": "1"}
+        for command in ("uv run --help", "sfw uv run --help", "aikido-uv run -h", "uv tool run --help", "uvx --help"):
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(f"UV_NO_BUILD=0 {command}", ban)[1].asks, [])
+        for command in ("uv run x.py --help", "uv run -- --help", "uv run --isolated x.py --help", "uvx demo --help",
+                        "uv tool run demo --help", "sfw uv run python --help"):
+            with self.subTest(command=command):
+                self.assertTrue(pkgs(f"UV_NO_BUILD=0 {command}", ban)[1].asks)
+
+
 class MissingScannerTest(unittest.TestCase):
     def output(self, command: str, **extra: str) -> dict:
         with tempfile.TemporaryDirectory() as d:
@@ -2047,8 +2097,20 @@ class MissingScannerTest(unittest.TestCase):
                 for name in ("a@1.0.0", "b", "c"):
                     self.assertIn(f"not checked: {name}", hook["additionalContext"])
                 self.assertEqual(hook["additionalContext"].count(guard.INSTALL_HELP), 1)
-                self.assertIn("were not checked", out["systemMessage"])
+                self.assertIn("not checked: a@1.0.0, b, c", out["systemMessage"])
                 self.assertIn(guard.INSTALL_HELP, out["systemMessage"])
+
+    def test_a_finished_check_is_not_reported_as_missing(self):
+        first = {"pkg:npm/a@1.0.0": {"malicious": MAL_VER}, "pkg:npm/b": {"stable_version": "2.0.0"}}
+        payload = {"tool_name": "Bash", "tool_input": {"command": "npm i a@1.0.0 b"}, "cwd": "/nonexistent"}
+        env = {"HOME": "/nonexistent", "UZOMUZO_INSTALL_GUARD_LOG": os.devnull}
+        with mock.patch.object(guard, "run_scan", side_effect=[(first, ""), ({}, guard.SCANNER_MISSING)]), \
+                mock.patch.object(guard.os.path, "expanduser", return_value="/nonexistent"):
+            out = guard.run(payload, env)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], guard.DENY)
+        self.assertIn("only partly checked: b;", out["systemMessage"])
+        self.assertNotIn("not checked: ", out["systemMessage"])
+        self.assertNotIn("a@1.0.0", out["systemMessage"])
 
     def test_no_install_help_when_nothing_would_be_scanned(self):
         out = self.output("npm i a --registry https://npm.corp.example/")
@@ -2069,20 +2131,41 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(os.path.realpath(os.path.join(repo, entry["source"])), os.path.realpath(self.ROOT))
         manifest = self.load(self.ROOT, ".claude-plugin", "plugin.json")
         self.assertEqual(manifest["name"], entry["name"])
+        names = []
         for skill in manifest["skills"]:
-            self.assertTrue(os.path.isfile(os.path.join(self.ROOT, skill, "SKILL.md")), skill)
+            with open(os.path.join(self.ROOT, skill, "SKILL.md"), encoding="utf-8") as fh:
+                names += [line.removeprefix("name:").strip() for line in fh if line.startswith("name:")]
+        self.assertEqual(names, ["scan-before-add"])
 
-    def test_hook_command_runs_this_guard(self):
+    def hook_output(self, command: str, data: dict) -> dict:
+        """Run the command in hooks.json as Claude Code does, with a fake uzomuzo that answers from data."""
         group, = self.load(self.ROOT, "hooks", "hooks.json")["hooks"]["PreToolUse"]
         hook, = group["hooks"]
-        self.assertEqual(group["matcher"], "Bash")
+        self.assertEqual((group["matcher"], hook["type"]), ("Bash", "command"))
         self.assertGreater(hook["timeout"], guard.SCAN_TIMEOUT_SECONDS)
-        payload = {"tool_name": "Bash", "tool_input": {"command": "npm ci"}, "cwd": "/"}
         with tempfile.TemporaryDirectory() as d:
-            env = dict(os.environ, HOME=d, CLAUDE_PLUGIN_ROOT=self.ROOT, UZOMUZO_INSTALL_GUARD_LOG=os.path.join(d, "l.jsonl"))
+            fake, data_path = os.path.join(d, "uzomuzo"), os.path.join(d, "data.json")
+            with open(fake, "w", encoding="utf-8") as fh:
+                fh.write(FAKE_UZOMUZO)
+            os.chmod(fake, 0o755)
+            with open(data_path, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            env = {"PATH": os.environ["PATH"], "HOME": d, "CLAUDE_PLUGIN_ROOT": self.ROOT, "UZOMUZO_BIN": fake,
+                   "FAKE_SCAN_DATA": data_path, "FAKE_SCAN_CALLS": os.path.join(d, "calls.jsonl"),
+                   "UZOMUZO_INSTALL_GUARD_LOG": os.path.join(d, "l.jsonl")}
+            payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": d}
             proc = subprocess.run(["sh", "-c", hook["command"]], input=json.dumps(payload), capture_output=True,
                                   text=True, env=env, check=True)
-        self.assertIn("installs from the lockfile", proc.stdout)
+        return json.loads(proc.stdout)
+
+    def test_hook_command_answers_in_the_form_claude_code_reads(self):
+        out = self.hook_output("npm i chalk@5.6.1", {"pkg:npm/chalk@5.6.1": {"malicious": MAL_VER}})
+        hook = out["hookSpecificOutput"]
+        self.assertEqual((hook["hookEventName"], hook["permissionDecision"]), ("PreToolUse", "deny"))
+        self.assertIn("chalk@5.6.1", hook["permissionDecisionReason"])
+        self.assertEqual(self.hook_output("npm ci", {}), {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": "uzomuzo install guard: " + guard._LOCKFILE_NOTE.format("npm ci")}})
 
 
 if __name__ == "__main__":
