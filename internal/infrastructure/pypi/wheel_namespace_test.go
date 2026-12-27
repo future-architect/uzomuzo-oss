@@ -2,7 +2,10 @@ package pypi
 
 import (
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestExtractImportNamesFromWheel_Namespace(t *testing.T) {
@@ -93,5 +96,22 @@ func TestExtractImportNamesFromWheel_Namespace(t *testing.T) {
 				t.Errorf("names = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestExtractImportNamesFromWheel_DeepNames(t *testing.T) {
+	t.Parallel()
+	deep := strings.Repeat("a/", 30000)
+	files := map[string]string{"ns/plugin.py": "", "pkg/" + deep + "m.py": "", "b/c/__init__.py": "", "b/c/" + deep + "m.py": ""}
+	for i := range 40 {
+		files[deep+"m"+strconv.Itoa(i)+".py"] = ""
+	}
+	start := time.Now()
+	got := extractImportNamesFromWheel(buildTestWheel(t, files))
+	if want := []string{"b.c", "ns.plugin"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %v; the work per name must not grow with its depth", took)
 	}
 }
