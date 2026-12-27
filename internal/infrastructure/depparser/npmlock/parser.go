@@ -178,7 +178,7 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, in
 			continue
 		}
 		if e.Link { // the folder it points to has its own entry
-			if _, ok := lock.Packages[e.Resolved]; !ok || e.Resolved == "" {
+			if target, ok := lock.Packages[e.Resolved]; !ok || e.Resolved == "" || target.Link {
 				broken = append(broken, path)
 			}
 			continue

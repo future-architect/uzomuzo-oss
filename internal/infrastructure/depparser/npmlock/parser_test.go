@@ -264,6 +264,11 @@ func TestParser_Parse_WarnsAboutIncompleteLockfile(t *testing.T) {
 			"paths=[node_modules/lib]",
 		},
 		{
+			"link to itself",
+			`{"lockfileVersion": 3, "packages": {"": {"dependencies": {"lib": "file:lib"}}, "node_modules/lib": {"resolved": "node_modules/lib", "link": true}}}`,
+			"paths=[node_modules/lib]",
+		},
+		{
 			"git package that is only a development dependency",
 			`{"lockfileVersion": 3, "packages": {"": {"devDependencies": {"a": "github:example/a"}}, "node_modules/a": {"version": "1.0.0", "dev": true}}}`,
 			"packages=[a@1.0.0]",
@@ -290,6 +295,9 @@ func TestParser_Parse_WarnsAboutIncompleteLockfile(t *testing.T) {
 			deps, err := (&Parser{}).Parse(context.Background(), []byte(tt.data))
 			if err != nil || len(deps) != 0 {
 				t.Fatalf("deps = %v, err = %v", deps, err)
+			}
+			if tt.wantLog != "" && !strings.Contains(logs.String(), "level=WARN") {
+				t.Errorf("logs = %q, want a warning", logs.String())
 			}
 			if tt.wantLog == "" && logs.Len() > 0 || !strings.Contains(logs.String(), tt.wantLog) {
 				t.Errorf("logs = %q, want %q", logs.String(), tt.wantLog)

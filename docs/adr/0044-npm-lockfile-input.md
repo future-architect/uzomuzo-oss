@@ -29,7 +29,7 @@ A new user had to install a second tool before seeing a first result.
 | Needed by a development and an optional dependency (`devOptional`) | evaluated |
 | npm alias (`"my-lodash": "npm:lodash@4"`) | reported as the real package (`lodash`) |
 | Workspace or linked folder itself | left out, count logged |
-| Package from git, a local file or a URL | left out, names logged as a warning. Its name and version can match an unrelated package in the registry |
+| Package from git, a local file or a URL, also for development | left out, names logged as a warning and not in the count above. Its name and version can match an unrelated package in the registry |
 | Package with an `http(s)` tarball URL that was requested by version, or with no URL | evaluated. A private registry or mirror cannot be told apart from another web server, and the lockfile does not record that `overrides` replaced a version with a URL |
 | Required package or linked folder without an entry, or an entry without a name or version | warning with the names |
 
