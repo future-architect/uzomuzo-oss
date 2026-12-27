@@ -56,6 +56,50 @@ class ExtractTest(unittest.TestCase):
                 got, _ = pkgs(command)
                 self.assertEqual(got, want)
 
+    def test_uv_add_flags_take_no_value(self):
+        six, flask = ("pypi", "six", "none", ""), ("pypi", "flask", "none", "")
+        cases = [
+            ("uv add --no-binary six", [six]),
+            ("uv add six --no-binary flask", [six, flask]),
+            ("uv --quiet add --no-binary six", [six]),
+            ("uv add --editable six", [six]),
+            ("uv pip install --no-binary six flask", [flask]),  # `uv pip` reads a value here
+            ("uv pip install --editable ./six flask", [flask]),
+            ("uv add --no-binary-package six flask", [flask]),
+        ]
+        for command, want in cases:
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[0], want)
+
+    def test_uv_add_editable_path_leaves_one_note(self):
+        _, e = pkgs("uv add --editable ./six")
+        self.assertEqual(e.notes, ["not checked: `./six` is not a registry package name"])
+
+    def test_uv_option_values_are_not_packages(self):
+        shared = ["--allow-insecure-host", "--color", "--config-setting", "--config-settings-package", "--constraints",
+                  "--exclude-newer", "--exclude-newer-package", "--fork-strategy", "--link-mode",
+                  "--no-build-isolation-package", "--no-editable-package", "--no-sources-package", "--prerelease",
+                  "--prerelease-package", "--preview-feature", "--preview-features", "--python-fetch",
+                  "--python-preference", "--refresh-package", "--reinstall-package", "--requirements", "--resolution",
+                  "--tls-ca-store", "--upgrade-group", "--upgrade-package", "--variants-target", "-P"]
+        only = {
+            "uv add": ["--bounds", "--marker", "-m", "--no-build-package", "--no-install-package",
+                       "--only-install-package"],
+            "uv pip install": ["--build-constraint", "--build-constraints", "-b", "--exclude", "--excludes",
+                               "--output-format", "--override", "--overrides", "--python-platform", "--torch-backend"],
+        }
+        for command, options in only.items():
+            for option in shared + options:
+                with self.subTest(command=command, option=option):
+                    self.assertEqual(pkgs(f"{command} {option} value six")[0], [("pypi", "six", "none", "")])
+
+    def test_uv_flags_leave_the_next_word_a_package(self):
+        for command in ("uv add --dev six", "uv add --refresh six", "uv add -U six", "uv add --no-build six",
+                        "uv add --raw-sources six", "uv add --require-build-hashes six", "uv pip install --reinstall six",
+                        "uv pip install --system six", "uv pip install --no-deps six", "uv pip install --check six"):
+            with self.subTest(command=command):
+                self.assertEqual(pkgs(command)[0], [("pypi", "six", "none", "")])
+
     def test_not_read_forms_leave_notes(self):
         cases = [
             ("npm install", "installs from the manifest"),
@@ -63,6 +107,7 @@ class ExtractTest(unittest.TestCase):
             ("npm i ./local-dir", "not a registry package name"),
             ("pip install -r requirements.txt", "requirements file"),
             ("pip install -e .", "editable install"),
+            ("uv add --requirements requirements.txt", "requirements file"),
             ("sudo npm i -g typescript", "under `sudo`"),
             ("echo $(npm i x)", "shell substitution"),
             ("pip install git+https://example.com/x.git", "not a registry package name"),
@@ -742,6 +787,26 @@ class ShellScopeTest(unittest.TestCase):
                        [("internal", True)], cwd=app)
             self.check(f"export npm_config_registry={self.PUBLIC}; (unset npm_config_registry); npm i internal",
                        [("internal", False)], cwd=app)
+
+    def test_unset_of_a_function_keeps_the_variable(self):
+        for command in ("unset -f npm_config_registry; npm i internal", "unset -n npm_config_registry; npm i internal",
+                        "unset -f -- npm_config_registry && npm i internal"):
+            self.check(command, [("internal", True)], self.PRIVATE_ENV)
+        for command in ("unset -v npm_config_registry; npm i internal", "unset -- npm_config_registry; npm i internal",
+                        "unset npm_config_registry -f; npm i internal"):
+            self.check(command, [("internal", False)], self.PRIVATE_ENV)
+
+    def test_case_pattern_does_not_end_the_subshell(self):
+        private = "export npm_config_registry=https://npm.corp.example/"
+        for case in ("case a in a) npm i internal;; esac", "case a in b) :;; a|c) npm i internal;; esac",
+                     "case a in\n a)\n npm i internal\n ;;\nesac", "case a in (a) npm i internal;; esac",
+                     "case a in a) case b in b) :;; esac; npm i internal;; esac",
+                     "case a in a) (true); npm i internal;; esac", "if true; then case a in a) npm i internal;; esac; fi",
+                     "case a in esac; npm i internal", "case a in a) :;; esac; npm i internal",
+                     "time case a in a) npm i internal;; esac", "time -p case a in a) npm i internal;; esac"):
+            self.check(f"({private}; {case})", [("internal", True)])
+            # The subshell ends at its own parenthesis: the shell outside is as it was before.
+            self.check(f"({private}; {case}); npm i after", [("internal", True), ("after", False)])
 
     def test_export_forms_that_are_not_plain_exports(self):
         self.check(f"export -n npm_config_registry={self.PUBLIC}; npm i internal", [("internal", True)], self.PRIVATE_ENV)

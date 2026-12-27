@@ -110,10 +110,21 @@ _PIP_FLAG_OPTS = {
     "--require-virtualenv", "-v", "--verbose", "-V", "--version", "-q", "--quiet", "--no-input",
     "--no-cache-dir", "--disable-pip-version-check", "--no-color", "--no-python-version-warning",
 }
+# The options of `uv add` and `uv pip install` in uv 0.12.16 and 0.14.0, including spellings that --help leaves out.
 _UV_VALUE_OPTS = _PIP_VALUE_OPTS | {
     "--index", "--default-index", "--directory", "--project", "--package", "--optional", "--extra",
     "--script", "--branch", "--tag", "--rev", "-p", "--config-file", "--index-strategy", "--no-binary-package",
+    "--allow-insecure-host", "--bounds", "--build-constraint", "--build-constraints", "-b", "--color",
+    "--config-setting", "--config-settings-package", "--constraints", "--exclude", "--excludes", "--exclude-newer",
+    "--exclude-newer-package", "--fork-strategy", "--link-mode", "--marker", "-m", "--no-build-isolation-package",
+    "--no-build-package", "--no-editable-package", "--no-install-package", "--no-sources-package",
+    "--only-install-package", "--output-format", "--override", "--overrides", "--prerelease", "--prerelease-package",
+    "--preview-feature", "--preview-features", "--python-fetch", "--python-platform", "--python-preference",
+    "--refresh-package", "--reinstall-package", "--requirements", "--resolution", "--tls-ca-store", "--torch-backend",
+    "--upgrade-group", "--upgrade-package", "-P", "--variants-target",
 }
+# `uv add` has options with the same names that take no value.
+_UV_ADD_VALUE_OPTS = _UV_VALUE_OPTS - {"--no-binary", "--editable"}
 
 
 @dataclass
@@ -163,6 +174,7 @@ class Shell:
     oldpwd: str = ""  # where `cd -` goes; "" when unknown
     exported: set[str] = field(default_factory=set)  # variable names child processes inherit
     local_vars: dict[str, str] = field(default_factory=dict)  # assigned but not exported
+    open_cases: int = 0  # `case` commands not yet closed by `esac` inside the current parentheses
 
 
 # ---------------------------------------------------------------- tokenizing
@@ -423,10 +435,11 @@ def extract(command: str, env: dict[str, str], cwd: str, home: str) -> Extractio
                 _forget_context(shell)  # `f() { ...; }` defines a function that may cd or export when called
             stack.append((shell, pending))
             shell = _fork(shell)  # a subshell: nothing it changes reaches the outer shell
+            shell.open_cases = 0
             pending = False
             continue
         if sep == ")":
-            if stack:
+            if stack and not shell.open_cases:
                 shell, pending = stack.pop()
             else:
                 _forget_context(shell)  # a `case` pattern's closing parenthesis
@@ -557,7 +570,13 @@ def _strip_compound(seg: list[str], sep: str, shell: Shell) -> tuple[list[str], 
             seg = seg[1:]
         elif word in _HEADER_ONLY:
             _forget_context(shell)
+            if word == "case" and seg[-1] != "esac":
+                shell.open_cases += 1
+            elif word == "esac" and shell.open_cases:
+                shell.open_cases -= 1
             return [], False
+        elif word == "time" and (seg[1:2] == ["case"] or seg[1:3] == ["-p", "case"]):
+            seg = seg[seg.index("case"):]
         elif word == "!":
             seg = seg[1:]
         elif word == "{":
@@ -666,6 +685,9 @@ def _extract_simple(sep: str, seg: list[str], shell: Shell, result: Extraction) 
             shell.env[key] = value
         return
     if head == "unset":
+        options = list(itertools.takewhile(lambda a: a.startswith("-") and a != "--", seg[1:]))
+        if any("f" in a or "n" in a for a in options):
+            return  # removes a function or a name reference, not the variable
         for name in seg[1:]:
             shell.env.pop(name, None)
             shell.local_vars.pop(name, None)
@@ -1350,14 +1372,14 @@ def _npm_registry(configs: list[dict[str, str]], scope: str) -> str:
 def _pip_install(args: list[str], shell: Shell, result: Extraction, uv: bool, prog: str = "",
                  uv_pip: bool = False) -> None:
     if uv:
-        positional, options = split_options(args, _UV_VALUE_OPTS)
+        positional, options = split_options(args, _UV_VALUE_OPTS if uv_pip else _UV_ADD_VALUE_OPTS)
     else:
         positional, options = split_options(args, _PIP_VALUE_OPTS, abbreviations=True, flags=_PIP_FLAG_OPTS)
-    for opt in ("-r", "--requirement"):
+    for opt in ("-r", "--requirement", "--requirements"):
         for path in options.get(opt, []):
             result.notes.append(f"not checked: requirements file `{_redact(path, 200)}` is not read")
     for opt in ("-e", "--editable"):
-        for path in options.get(opt, []):
+        for path in filter(None, options.get(opt, [])):  # for `uv add` it is a flag without a value
             result.notes.append(f"not checked: editable install `{_redact(path, 200)}`")
     override = _uv_override(options, shell, uv_pip) if uv else _pip_override(options, shell, prog)
     for spec in positional:
