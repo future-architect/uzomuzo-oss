@@ -1447,13 +1447,14 @@ def _npm_global_configs(configs: list[dict[str, str]], shell: Shell, home: str) 
 
 _YARN_BERRY_SERVER = re.compile(r"""npmRegistryServer["']?\s*:\s*["']?([^"'\s,}]*)""")
 _YARN_CLASSIC_REGISTRY = re.compile(r"""^\s*["']?(@[^"'\s:]+:)?registry["']?\s+["']?([^"'\s]*)""", re.MULTILINE)
-_PNPM_REGISTRY_BLOCK = re.compile(r"""^["']?(?:registry|registries|_auth)["']?\s*:.*(?:\n(?:[ \t].*)?)*""", re.MULTILINE)
-_YAML_REGISTRY_KEY = re.compile(r"""["']?(?:registry|registries|_auth)["']?\s*:""")
-# A value the text does not show: an alias, a variable, an escape, or a `registry` or `default` key without a URL.
-_YAML_HIDDEN_VALUE = re.compile(r"""[:\s,{\[]\*[\w-]|\$\{|\\|^\s*["']?(?:@[^"'\s:]+|registry|default)["']?\s*:\s*(?![\s{]|.*https?://)\S""",
+_YAML_ALIAS = re.compile(r"[:\s,{\[]\*[\w-]")
+# A pnpm registry the text does not show: an alias, a variable, an escape, or a key without a URL.
+_PNPM_HIDDEN_VALUE = re.compile(_YAML_ALIAS.pattern + r"""|\$\{|\\|^\s*["']?(?:@[^"'\s:]+|registry|default)["']?\s*:\s*(?![\s{]|.*https?://)\S""",
                                 re.IGNORECASE)
-# A merge key or an explicit key, which can set a registry from another part of the file.
-_YAML_HIDDEN_KEY = re.compile(r"""(?:^|[\s{,])(?:["']?<<["']?\s*:|\?\s)""")
+# A top-level key the text does not show: a merge key, an explicit key, an anchor, a tag or an escape.
+_YAML_HIDDEN_KEY = re.compile(r"""\s*(?:[&!*?]|["']?<<|"[^"\n]*\\)""")
+_YAML_KEY = re.compile(r"""\s*["']?([^"':\s]+)["']?\s*:""")
+_YAML_FLOW_TOKEN = re.compile(r"""(?<![^\s,:{\[])(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')|[{}\[\],]""", re.DOTALL)
 _YAML_START = re.compile(r"\A(?:\s*%.*\n)*\s*---(?=\s)[ \t]*")
 _YAML_COMMENT = re.compile(r"(?:^|(?<=\s))#.*$", re.MULTILINE)
 
@@ -1485,36 +1486,46 @@ def _own_registries(manager: str, scope: str, shell: Shell, home: str, start: st
                 text = _YAML_COMMENT.sub("", fh.read())
         except (OSError, UnicodeDecodeError):
             return [""]
-        if name != ".yarnrc":
-            text = textwrap.dedent(_YAML_START.sub("", text)).lstrip("\n")
-            if "regist" in text.lower() and _YAML_HIDDEN_KEY.search(text):
-                urls.append("")
-        if name == ".yarnrc.yml":
-            for m in _YARN_BERRY_SERVER.finditer(text):
-                if scope or not (_yaml_nested(text, m.start()) and "npmScopes" in text):
-                    urls.append(m.group(1))
-        elif name == ".yarnrc":
+        if name == ".yarnrc":
             urls += [m.group(2) for m in _YARN_CLASSIC_REGISTRY.finditer(text) if scope or not m.group(1)]
-        else:
-            blocks = _PNPM_REGISTRY_BLOCK.findall(text)
-            if text.startswith("{") and _YAML_REGISTRY_KEY.search(text):
-                blocks = [text]  # which key a URL belongs to is not worked out for a file in braces
-            for line in "\n".join(blocks).splitlines():
-                if scope or not line.lstrip().lstrip("\"'").startswith("@"):
-                    if _YAML_HIDDEN_VALUE.search(line):
+            continue
+        for entry in _yaml_entries(text):
+            key = _YAML_KEY.match(entry)
+            if _YAML_HIDDEN_KEY.match(entry):
+                urls.append("")
+            elif not key:
+                continue
+            elif manager == "yarn":
+                if key.group(1) == "npmRegistryServer" or (scope and key.group(1) == "npmScopes"):
+                    urls += _YARN_BERRY_SERVER.findall(entry)
+                    if _YAML_ALIAS.search(entry):
                         urls.append("")
-                    urls += re.findall(r"""https?://[^"'\s,}]+""", line, re.IGNORECASE)
+            elif key.group(1) in ("registry", "registries", "_auth"):
+                for line in entry.splitlines():
+                    if scope or not line.lstrip().lstrip("\"'").startswith("@"):
+                        if _PNPM_HIDDEN_VALUE.search(line):
+                            urls.append("")
+                        urls += re.findall(r"""https?://[^"'\s,}]+""", line, re.IGNORECASE)
     return urls
 
 
-def _yaml_nested(text: str, pos: int) -> bool:
-    """True when the key at pos is certainly below the top level of a dedented YAML text."""
-    before = re.sub(r"""\"[^"\n]*"|'[^'\n]*'""", "", text[:pos].rstrip("\"'"))
-    depth = sum(before.count(c) for c in "{[") - sum(before.count(c) for c in "}]")
-    if depth > 0:
-        return depth > (1 if text.startswith("{") else 0)
-    line = before.rpartition("\n")[2]
-    return line.isspace()
+def _yaml_entries(text: str) -> list[str]:
+    """The top-level `key: value` parts of a YAML mapping, each as text."""
+    text = textwrap.dedent(_YAML_START.sub("", text)).strip("\n")
+    if not text.lstrip().startswith("{"):
+        return re.split(r"\n(?![\s}\]]|-\s)", text)
+    entries, depth, start = [], 0, 0
+    for m in _YAML_FLOW_TOKEN.finditer(text):
+        token = m.group()
+        if token in ("{", "["):
+            depth += 1
+            start = m.end() if depth == 1 else start
+        elif token in ("}", "]", ","):
+            if depth == 1:
+                entries.append(text[start:m.start()])
+                start = m.end()
+            depth -= token != ","
+    return entries + [text[start:]]
 
 
 def _parents(start: str) -> list[str]:

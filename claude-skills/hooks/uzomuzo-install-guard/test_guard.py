@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import textwrap
 import tracemalloc
 import types
@@ -2190,6 +2191,7 @@ class PrivateSourceTest(unittest.TestCase):
         scoped_only = [
             (yarn, ".yarnrc.yml", f'npmScopes:\n  corp:\n    npmRegistryServer: "{corp}"\n'),
             (yarn, ".yarnrc.yml", f'npmRegistryServer: "{self.NPM}"\nnpmScopes: {{corp: {{npmRegistryServer: "{corp}"}}}}\n'),
+            (yarn, ".yarnrc.yml", f"x: &s\n  corp:\n    npmRegistryServer: '{corp}'\nnpmScopes: *s\n"),
             (yarn, ".yarnrc", f'"@corp:registry" "{corp}"\n'),
             (pnpm, "pnpm-workspace.yaml", f"packages: []\nregistries:\n  default: {self.NPM}\n  '@corp': {corp}\n"),
             (pnpm, ".config/pnpm/config.yaml", f'registries:\n  "@corp": {corp}\n'),
@@ -2217,6 +2219,9 @@ class PrivateSourceTest(unittest.TestCase):
             (pnpm, "pnpm-workspace.yaml", 'registry: "https:\\/\\/pkg.corp.example/"\n'),
             (pnpm, "pnpm-workspace.yaml", f"x: &all\n  registry: {corp}\n<<: *all\n"),
             (pnpm, "pnpm-workspace.yaml", f"? registry\n: {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"&k registry: {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"packages:\n- 'a'\n- b{{\nregistry:\n  {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"{{overrides: {{a: '1'}}, \n registry: '{corp}'}}\n"),
             (pnpm, "pnpm-workspace.yaml", f"registries:\n  default: {corp}\n"),
             (pnpm, "pnpm-workspace.yaml", f"registries:\n  {corp}:\n    networkConcurrency: 4\n"),
         ]
@@ -2229,6 +2234,12 @@ class PrivateSourceTest(unittest.TestCase):
             with self.subTest(env=env):
                 self.assertEqual(self.sent(command, relay, env), [False, False])
 
+    def test_a_long_settings_file_is_read_quickly(self):
+        scopes = "".join(f"  s{i}:\n    npmRegistryServer: '{self.NPM}'\n" for i in range(20000))
+        start = time.monotonic()
+        self.assertEqual(self.sent("yarn add chalk", {".yarnrc.yml": "npmScopes:\n" + scopes}), [True])
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_public_yarn_and_pnpm_settings_do_not_stop_the_check(self):
         for command, name, text in (
                 ("yarn add chalk", ".yarnrc.yml", f"nodeLinker: node-modules\n# npmRegistryServer: {self.CORP}\nnpmRegistryServer: '{self.NPM}'\n"),
@@ -2236,6 +2247,10 @@ class PrivateSourceTest(unittest.TestCase):
                 ("pnpm add chalk", "pnpm-workspace.yaml", f"registry: {self.NPM}\noverrides:\n  x: {self.CORP}x.tgz\n"),
                 ("pnpm add chalk", "pnpm-workspace.yaml", f"packages: ['a/*', '*b']\nregistry: '{self.NPM}'\nregistries:\n  default: {self.NPM}\n"),
                 ("pnpm add chalk", "pnpm-workspace.yaml", "packages:\n  - 'packages/*'\ncatalog:\n  x: ^1.0.0\n"),
+                ("pnpm add chalk", "pnpm-workspace.yaml", f"{{\n  registry: '{self.NPM}',\n  overrides: {{x: '{self.CORP}x.tgz', y: '}}, {{'}}\n}}\n"),
+                ("pnpm add @types/x", "pnpm-workspace.yaml", f"{{\n  \"registry\": \"{self.NPM}\",\n  \"catalog\": {{\n    \"@types/react\": \"^19.0.0\"\n  }}\n}}\n"),
+                ("pnpm add chalk", "pnpm-workspace.yaml", f"registry: {self.NPM}\ncatalogs:\n  a: &a\n    x: ^1.0.0\n  b:\n    <<: *a\n"),
+                ("yarn add @types/x", ".yarnrc.yml", f"npmRegistryServer: '{self.NPM}'\npackageExtensions:\n  'a@*': &a\n    dependencies: {{}}\n  'b@*':\n    <<: *a\n"),
                 ("npm i chalk", ".yarnrc.yml", f"npmRegistryServer: {self.CORP}\n")):
             with self.subTest(command=command, text=text):
                 self.assertEqual(self.sent(command, {name: text}), [True])
