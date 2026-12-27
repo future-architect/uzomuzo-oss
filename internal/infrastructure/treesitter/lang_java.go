@@ -3,7 +3,6 @@
 package treesitter
 
 import (
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -153,6 +152,7 @@ func (a *Analyzer) handleJavaImport(
 	node *sitter.Node,
 	importPath string,
 	importToPURL map[string][]string,
+	java *javaPackages,
 	aliasMap map[string][]string,
 ) {
 	// Lowercase the import path for matching — importToPURL keys are already lowercased
@@ -169,16 +169,14 @@ func (a *Analyzer) handleJavaImport(
 			bestPURLs = purls
 		}
 	}
-	// The package of "import lombok.*" is a plain identifier. Only
-	// javaWildcardKey may match it, so that AnalyzeCoupling, which has no such
-	// keys, keeps ignoring these imports.
-	if node.Kind() == "identifier" {
-		bestPURLs = nil
-	}
-
 	isWildcard := isJavaWildcardImport(node)
-	if isWildcard {
-		bestPURLs = appendUniquePURLs(slices.Clone(bestPURLs), importToPURL[strings.ToLower(javaWildcardKey(importPath))])
+	// The package of "import lombok.*" is a plain identifier. AnalyzeCoupling
+	// keeps ignoring these imports.
+	if node.Kind() == "identifier" && (java == nil || !isWildcard) {
+		return
+	}
+	if java != nil {
+		bestPURLs = java.match(importPath, isWildcard, bestIP, bestPURLs)
 	}
 	if len(bestPURLs) == 0 {
 		return
@@ -219,9 +217,49 @@ func (a *Analyzer) handleJavaImport(
 	}
 }
 
-// javaWildcardKey is the import path that matches only "import pkg.*".
-func javaWildcardKey(pkg string) string {
-	return pkg + ".*"
+// javaPackages holds the names given to AnalyzeJavaPackageCoupling. They are
+// apart from the lowercased importToPURL keys because their case is known.
+type javaPackages struct {
+	// names maps a package or class name to PURLs.
+	names map[string][]string
+	// wildcards maps the package of each class in names to PURLs.
+	wildcards map[string][]string
+}
+
+func newJavaPackages(packages map[string][]string) *javaPackages {
+	java := &javaPackages{names: make(map[string][]string), wildcards: make(map[string][]string)}
+	for purl, names := range packages {
+		for _, name := range names {
+			java.names[name] = append(java.names[name], purl)
+			if i := strings.LastIndexByte(name, '.'); i >= 0 && isJavaClassName(name[i+1:]) {
+				java.wildcards[name[:i]] = append(java.wildcards[name[:i]], purl)
+			}
+		}
+	}
+	return java
+}
+
+// match returns the PURLs that an import is credited to, given the longest
+// importToPURL key that matches it and the PURLs of that key. The longer match
+// wins; both count when the lengths are equal.
+func (j *javaPackages) match(importPath string, isWildcard bool, guess string, guessPURLs []string) []string {
+	best := ""
+	for name := range j.names {
+		if (importPath == name || strings.HasPrefix(importPath, name+".")) && len(name) > len(best) {
+			best = name
+		}
+	}
+	var purls []string
+	if len(guess) >= len(best) {
+		purls = appendUniquePURLs(purls, guessPURLs)
+	}
+	if len(best) >= len(guess) {
+		purls = appendUniquePURLs(purls, j.names[best])
+	}
+	if isWildcard {
+		purls = appendUniquePURLs(purls, j.wildcards[importPath])
+	}
+	return purls
 }
 
 // isJavaClassName reports whether the last segment of an import names a class:

@@ -53,7 +53,7 @@ func (s *stubSourceAnalyzer) AnalyzePythonModuleCoupling(_ context.Context, _ st
 	return nil, nil
 }
 
-func (s *stubSourceAnalyzer) AnalyzeJavaPackageCoupling(_ context.Context, _ string, _ map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error) {
+func (s *stubSourceAnalyzer) AnalyzeJavaPackageCoupling(_ context.Context, _ string, _, _ map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error) {
 	return nil, nil
 }
 
@@ -777,7 +777,7 @@ func (s *retrySourceAnalyzer) AnalyzePythonModuleCoupling(_ context.Context, _ s
 	return nil, nil
 }
 
-func (s *retrySourceAnalyzer) AnalyzeJavaPackageCoupling(_ context.Context, _ string, _ map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error) {
+func (s *retrySourceAnalyzer) AnalyzeJavaPackageCoupling(_ context.Context, _ string, _, _ map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error) {
 	return nil, nil
 }
 

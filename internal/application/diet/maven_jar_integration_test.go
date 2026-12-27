@@ -20,21 +20,29 @@ import (
 // credited when Java source imports them while every artifact below is declared.
 var mavenCreditCases = []struct {
 	class string
-	// owners are the space-separated artifacts that contain the class (for a
-	// starter or another empty jar: that pull it in).
+	// owners are the space-separated artifacts that contain the class, in some
+	// version, or pull it in (starters, empty jars and mockserver-netty).
 	owners string
 	// siblings are credited too although they do not contain the class, because
-	// they match through a shared groupId or a same-spelled prefix (#547).
+	// they match through a shared groupId (#547).
 	siblings string
 }{
 	{class: "au.com.bytecode.opencsv.CSVReader", owners: "net.sf.opencsv/opencsv"},
 	{class: "brave.Tracing", owners: "io.zipkin.brave/brave"},
 	{class: "com.codahale.metrics.MetricRegistry", owners: "com.codahale.metrics/metrics-core io.dropwizard.metrics/metrics-core"},
 	{class: "com.codahale.metrics.annotation.Gauge", owners: "io.dropwizard.metrics/metrics-annotation", siblings: "com.codahale.metrics/metrics-core"},
+	{class: "com.codahale.metrics.caffeine.MetricsStatsCounter", owners: "io.dropwizard.metrics/metrics-caffeine", siblings: "com.codahale.metrics/metrics-core"},
+	{class: "com.codahale.metrics.graphite.GraphiteReporter", owners: "io.dropwizard.metrics/metrics-graphite", siblings: "com.codahale.metrics/metrics-core"},
 	{class: "com.codahale.metrics.health.HealthCheck", owners: "io.dropwizard.metrics/metrics-healthchecks", siblings: "com.codahale.metrics/metrics-core"},
+	{class: "com.codahale.metrics.httpclient.InstrumentedHttpClients", owners: "io.dropwizard.metrics/metrics-httpclient", siblings: "com.codahale.metrics/metrics-core"},
+	{class: "com.codahale.metrics.jdbi3.InstrumentedSqlLogger", owners: "io.dropwizard.metrics/metrics-jdbi3", siblings: "com.codahale.metrics/metrics-core"},
+	{class: "com.codahale.metrics.jersey2.MetricsFeature", owners: "io.dropwizard.metrics/metrics-jersey2", siblings: "com.codahale.metrics/metrics-core"},
+	{class: "com.codahale.metrics.jetty9.InstrumentedHandler", owners: "io.dropwizard.metrics/metrics-jetty9", siblings: "com.codahale.metrics/metrics-core"},
 	{class: "com.codahale.metrics.jmx.JmxReporter", owners: "io.dropwizard.metrics/metrics-jmx", siblings: "com.codahale.metrics/metrics-core"},
 	{class: "com.codahale.metrics.json.MetricsModule", owners: "io.dropwizard.metrics/metrics-json", siblings: "com.codahale.metrics/metrics-core"},
 	{class: "com.codahale.metrics.jvm.ThreadDump", owners: "io.dropwizard.metrics/metrics-jvm", siblings: "com.codahale.metrics/metrics-core"},
+	{class: "com.codahale.metrics.logback.InstrumentedAppender", owners: "io.dropwizard.metrics/metrics-logback", siblings: "com.codahale.metrics/metrics-core"},
+	{class: "com.codahale.metrics.servlets.MetricsServlet", owners: "io.dropwizard.metrics/metrics-servlets", siblings: "com.codahale.metrics/metrics-core"},
 	{class: "com.ctc.wstx.stax.WstxInputFactory", owners: "com.fasterxml.woodstox/woodstox-core"},
 	{class: "com.drew.metadata.Metadata", owners: "com.drewnoakes/metadata-extractor"},
 	{class: "com.fasterxml.jackson.annotation.JsonProperty", owners: "com.fasterxml.jackson.core/jackson-annotations"},
@@ -54,11 +62,13 @@ var mavenCreditCases = []struct {
 	{class: "com.google.gson.Gson", owners: "com.google.code.gson/gson"},
 	{class: "com.google.i18n.phonenumbers.PhoneNumberUtil", owners: "com.googlecode.libphonenumber/libphonenumber"},
 	{class: "com.ibm.wsdl.Constants", owners: "wsdl4j/wsdl4j"},
+	{class: "com.ibatis.sqlmap.client.SqlMapClient", owners: "org.apache.ibatis/ibatis-sqlmap org.mybatis/mybatis"},
 	{class: "com.jcraft.jsch.JSch", owners: "com.github.mwiede/jsch com.jcraft/jsch"},
 	{class: "com.lowagie.text.Document", owners: "com.github.librepdf/openpdf com.lowagie/itext"},
 	{class: "com.microsoft.aad.msal4j.ConfidentialClientApplication", owners: "com.microsoft.azure/msal4j"},
 	{class: "com.microsoft.schemas.vml.STExt", owners: "org.apache.poi/ooxml-schemas org.apache.poi/poi-ooxml-full org.apache.poi/poi-ooxml-lite org.apache.poi/poi-ooxml-schemas"},
 	{class: "com.mongodb.ConnectionString", owners: "org.mongodb/mongo-java-driver org.mongodb/mongodb-driver-core", siblings: "org.mongodb/mongodb-driver-legacy"},
+	{class: "com.mongodb.MongoClient", owners: "org.mongodb/mongo-java-driver org.mongodb/mongodb-driver-legacy", siblings: "org.mongodb/mongodb-driver-core"},
 	{class: "com.mongodb.client.MongoClient", owners: "org.mongodb/mongo-java-driver org.mongodb/mongodb-driver-sync"},
 	{class: "com.mongodb.client.cursor.TimeoutMode", owners: "org.mongodb/mongodb-driver-core"},
 	{class: "com.mongodb.client.gridfs.codecs.GridFSFileCodec", owners: "org.mongodb/mongo-java-driver org.mongodb/mongodb-driver-core"},
@@ -72,30 +82,40 @@ var mavenCreditCases = []struct {
 	{class: "com.opensymphony.xwork2.ActionSupport", owners: "org.apache.struts.xwork/xwork-core org.apache.struts/struts2-core"},
 	{class: "com.squareup.moshi.Moshi", owners: "com.squareup.moshi/moshi"},
 	{class: "com.sun.jna.Native", owners: "net.java.dev.jna/jna"},
-	{class: "com.sun.jna.Platform", owners: "net.java.dev.jna/jna", siblings: "net.java.dev.jna/jna-platform"},
+	{class: "com.sun.jna.Platform", owners: "net.java.dev.jna/jna"},
+	{class: "com.sun.jna.platform.win32.User32", owners: "net.java.dev.jna/jna-platform"},
 	{class: "edu.umd.cs.findbugs.annotations.SuppressFBWarnings", owners: "com.github.spotbugs/spotbugs-annotations com.google.code.findbugs/annotations"},
 	{class: "feign.Feign", owners: "io.github.openfeign/feign-core"},
 	{class: "feign.form.FormData", owners: "io.github.openfeign.form/feign-form"},
 	{class: "feign.form.spring.SpringFormEncoder", owners: "io.github.openfeign.form/feign-form-spring"},
-	{class: "feign.gson.GsonCodec", owners: "io.github.openfeign/feign-gson"},
+	{class: "feign.gson.GsonDecoder", owners: "io.github.openfeign/feign-gson"},
 	{class: "feign.httpclient.ApacheHttpClient", owners: "io.github.openfeign/feign-httpclient"},
-	{class: "feign.jackson.JacksonCodec", owners: "io.github.openfeign/feign-jackson"},
+	{class: "feign.jackson.JacksonDecoder", owners: "io.github.openfeign/feign-jackson"},
 	{class: "feign.okhttp.OkHttpClient", owners: "io.github.openfeign/feign-okhttp"},
 	{class: "feign.slf4j.Slf4jLogger", owners: "io.github.openfeign/feign-slf4j"},
 	{class: "freemarker.template.Configuration", owners: "org.freemarker/freemarker"},
 	{class: "gnu.trove.Version", owners: "net.sf.trove4j/trove4j"},
 	{class: "graphql.GraphQL", owners: "com.graphql-java/graphql-java"},
-	{class: "graphql.Scalars", owners: "com.graphql-java/graphql-java", siblings: "com.graphql-java/graphql-java-extended-scalars"},
+	{class: "graphql.Scalars", owners: "com.graphql-java/graphql-java"},
 	{class: "graphql.kickstart.tools.GenericType", owners: "com.graphql-java-kickstart/graphql-java-tools"},
+	{class: "graphql.scalars.ExtendedScalars", owners: "com.graphql-java/graphql-java-extended-scalars"},
 	{class: "groovy.json.JsonSlurper", owners: "org.apache.groovy/groovy-json org.codehaus.groovy/groovy-all org.codehaus.groovy/groovy-json"},
 	{class: "groovy.lang.Closure", owners: "org.apache.groovy/groovy org.codehaus.groovy/groovy org.codehaus.groovy/groovy-all"},
+	{class: "groovy.util.XmlNodePrinter", owners: "org.codehaus.groovy/groovy-all org.codehaus.groovy/groovy-xml"},
+	{class: "groovy.util.XmlParser", owners: "org.codehaus.groovy/groovy-all org.codehaus.groovy/groovy-xml"},
+	{class: "groovy.util.XmlSlurper", owners: "org.codehaus.groovy/groovy-all org.codehaus.groovy/groovy-xml"},
+	{class: "groovy.util.slurpersupport.GPathResult", owners: "org.codehaus.groovy/groovy-all org.codehaus.groovy/groovy-xml"},
+	{class: "groovy.xml.MarkupBuilder", owners: "org.codehaus.groovy/groovy-all org.codehaus.groovy/groovy-xml"},
+	{class: "groovy.xml.QName", owners: "org.codehaus.groovy/groovy org.codehaus.groovy/groovy-all"},
 	{class: "io.github.bucket4j.Bucket", owners: "com.bucket4j/bucket4j-core"},
-	{class: "io.reactivex.Observable", owners: "io.reactivex.rxjava2/rxjava", siblings: "io.reactivex/rxjava"},
+	{class: "io.reactivex.Observable", owners: "io.reactivex.rxjava2/rxjava", siblings: "io.reactivex/rxjava io.reactivex/rxjava-reactive-streams"},
 	{class: "io.reactivex.rxjava3.core.Observable", owners: "io.reactivex.rxjava3/rxjava"},
 	{class: "io.restassured.RestAssured", owners: "io.rest-assured/rest-assured"},
+	{class: "io.restassured.common.mapper.TypeRef", owners: "io.rest-assured/rest-assured-common"},
 	{class: "io.restassured.module.jsv.JsonSchemaValidator", owners: "io.rest-assured/json-schema-validator"},
 	{class: "io.restassured.module.mockmvc.RestAssuredMockMvc", owners: "io.rest-assured/spring-mock-mvc"},
 	{class: "io.restassured.path.json.JsonPath", owners: "io.rest-assured/json-path"},
+	{class: "io.restassured.path.xml.XmlPath", owners: "io.rest-assured/xml-path"},
 	{class: "io.swagger.annotations.Api", owners: "io.swagger/swagger-annotations"},
 	{class: "io.swagger.v3.core.util.Json", owners: "io.swagger.core.v3/swagger-core io.swagger.core.v3/swagger-core-jakarta", siblings: "io.swagger/swagger-annotations"},
 	{class: "io.swagger.v3.oas.annotations.Operation", owners: "io.swagger.core.v3/swagger-annotations io.swagger.core.v3/swagger-annotations-jakarta", siblings: "io.swagger/swagger-annotations"},
@@ -107,7 +127,7 @@ var mavenCreditCases = []struct {
 	{class: "javax.annotation.Nonnull", owners: "com.google.code.findbugs/annotations com.google.code.findbugs/jsr305", siblings: "javax.annotation/javax.annotation-api"},
 	{class: "javax.annotation.PostConstruct", owners: "javax.annotation/javax.annotation-api"},
 	{class: "javax.annotation.concurrent.GuardedBy", owners: "com.google.code.findbugs/annotations com.google.code.findbugs/jsr305", siblings: "javax.annotation/javax.annotation-api"},
-	{class: "javax.inject.Inject", owners: "", siblings: "javax.inject/javax.inject"},
+	{class: "javax.inject.Inject", owners: "javax.inject/javax.inject"},
 	{class: "javax.mail.Session", owners: "com.sun.mail/javax.mail javax.mail/mail org.springframework.boot/spring-boot-starter-mail"},
 	{class: "javax.mail.Transport", owners: "com.sun.mail/javax.mail javax.mail/mail org.springframework.boot/spring-boot-starter-mail"},
 	{class: "javax.persistence.Entity", owners: "org.springframework.boot/spring-boot-starter-data-jpa"},
@@ -182,15 +202,17 @@ var mavenCreditCases = []struct {
 	{class: "org.apache.http.nio.IOControl", owners: "org.apache.httpcomponents/httpcore-nio"},
 	{class: "org.apache.http.nio.client.HttpAsyncClient", owners: "org.apache.httpcomponents/httpasyncclient"},
 	{class: "org.apache.http.nio.conn.ClientAsyncConnection", owners: "org.apache.httpcomponents/httpasyncclient"},
-	{class: "org.apache.ibatis.annotations.Mapper", owners: "org.mybatis/mybatis"},
+	{class: "org.apache.ibatis.annotations.Mapper", owners: "org.mybatis/mybatis", siblings: "org.apache.ibatis/ibatis-sqlmap"},
 	{class: "org.apache.log4j.Logger", owners: "ch.qos.reload4j/reload4j log4j/log4j org.apache.logging.log4j/log4j-1.2-api"},
 	{class: "org.apache.logging.log4j.LogManager", owners: "org.apache.logging.log4j/log4j-api", siblings: "org.apache.logging.log4j/log4j-1.2-api"},
 	{class: "org.apache.oro.text.regex.Pattern", owners: "oro/oro"},
-	{class: "org.apache.struts.action.ActionForm", owners: "org.apache.struts/struts-core", siblings: "org.apache.struts/struts2-convention-plugin org.apache.struts/struts2-core org.apache.struts/struts2-json-plugin"},
+	{class: "org.apache.struts.action.ActionForm", owners: "org.apache.struts/struts-core", siblings: "org.apache.struts/struts2-convention-plugin org.apache.struts/struts2-core org.apache.struts/struts2-json-plugin org.apache.struts/struts2-rest-plugin"},
 	{class: "org.apache.struts2.ServletActionContext", owners: "org.apache.struts/struts2-core"},
 	{class: "org.apache.struts2.convention.StringTools", owners: "org.apache.struts/struts2-convention-plugin"},
 	{class: "org.apache.struts2.json.JSONUtil", owners: "org.apache.struts/struts2-json-plugin"},
+	{class: "org.apache.struts2.rest.HttpHeaders", owners: "org.apache.struts/struts2-rest-plugin"},
 	{class: "org.apache.tools.ant.Task", owners: "org.apache.ant/ant"},
+	{class: "org.apache.tools.ant.launch.Launcher", owners: "org.apache.ant/ant-launcher"},
 	{class: "org.apache.tools.zip.ZipEntry", owners: "org.apache.ant/ant"},
 	{class: "org.apache.velocity.Template", owners: "org.apache.velocity/velocity-engine-core velocity/velocity"},
 	{class: "org.apache.velocity.VelocityContext", owners: "org.apache.velocity/velocity-engine-core velocity/velocity"},
@@ -199,13 +221,15 @@ var mavenCreditCases = []struct {
 	{class: "org.apache.xml.serialize.Method", owners: "xerces/xercesImpl"},
 	{class: "org.aspectj.lang.annotation.Aspect", owners: "org.springframework.boot/spring-boot-starter-aop"},
 	{class: "org.bson.Document", owners: "org.mongodb/bson org.mongodb/mongo-java-driver"},
-	{class: "org.codehaus.groovy.control.CompilerConfiguration", owners: "org.apache.groovy/groovy org.codehaus.groovy/groovy org.codehaus.groovy/groovy-all", siblings: "org.codehaus.groovy/groovy-json"},
+	{class: "org.bson.codecs.record.RecordCodec", owners: "org.mongodb/bson-record-codec"},
+	{class: "org.codehaus.groovy.control.CompilerConfiguration", owners: "org.apache.groovy/groovy org.codehaus.groovy/groovy org.codehaus.groovy/groovy-all", siblings: "org.codehaus.groovy/groovy-json org.codehaus.groovy/groovy-xml"},
 	{class: "org.codehaus.stax2.XMLInputFactory2", owners: "org.codehaus.woodstox/stax2-api"},
 	{class: "org.custommonkey.xmlunit.XMLAssert", owners: "xmlunit/xmlunit"},
 	{class: "org.dom4j.Document", owners: "dom4j/dom4j org.dom4j/dom4j"},
 	{class: "org.dozer.Mapper", owners: "net.sf.dozer/dozer"},
 	{class: "org.fest.assertions.Assertions", owners: "org.easytesting/fest-assert"},
 	{class: "org.hibernate.Session", owners: "org.hibernate.orm/hibernate-core org.hibernate/hibernate-core"},
+	{class: "org.hibernate.annotations.common.reflection.ReflectionManager", owners: "org.hibernate.common/hibernate-commons-annotations", siblings: "org.hibernate/hibernate-core"},
 	{class: "org.hibernate.cache.jcache.JCacheHelper", owners: "org.hibernate.orm/hibernate-jcache", siblings: "org.hibernate/hibernate-core"},
 	{class: "org.hibernate.community.dialect.SQLiteDialect", owners: "org.hibernate.orm/hibernate-community-dialects", siblings: "org.hibernate/hibernate-core"},
 	{class: "org.hibernate.envers.Audited", owners: "org.hibernate.orm/hibernate-envers", siblings: "org.hibernate/hibernate-core"},
@@ -215,13 +239,19 @@ var mavenCreditCases = []struct {
 	{class: "org.jaxen.XPath", owners: "jaxen/jaxen"},
 	{class: "org.jdom2.Element", owners: "org.jdom/jdom2"},
 	{class: "org.joda.time.DateTime", owners: "joda-time/joda-time"},
+	{class: "org.joda.time.contrib.jsptag.FormatTag", owners: "joda-time/joda-time-jsptags"},
 	{class: "org.jose4j.jwt.JwtClaims", owners: "org.bitbucket.b_c/jose4j"},
 	{class: "org.json.JSONObject", owners: "org.json/json"},
 	{class: "org.json.simple.JSONObject", owners: "com.googlecode.json-simple/json-simple", siblings: "org.json/json"},
 	{class: "org.junit.Test", owners: "junit/junit"},
-	{class: "org.junitpioneer.jupiter.SetEnvironmentVariable", owners: "org.junit-pioneer/junit-pioneer"},
+	{class: "org.junitpioneer.jupiter.DefaultLocale", owners: "org.junit-pioneer/junit-pioneer"},
 	{class: "org.kohsuke.args4j.Option", owners: "args4j/args4j"},
+	{class: "org.mockserver.cli.Main", owners: "org.mock-server/mockserver-netty"},
 	{class: "org.mockserver.client.MockServerClient", owners: "org.mock-server/mockserver-client-java"},
+	{class: "org.mockserver.dashboard.DashboardHandler", owners: "org.mock-server/mockserver-netty"},
+	{class: "org.mockserver.integration.ClientAndServer", owners: "org.mock-server/mockserver-netty"},
+	{class: "org.mockserver.lifecycle.LifeCycle", owners: "org.mock-server/mockserver-netty"},
+	{class: "org.mockserver.model.HttpRequest", owners: "org.mock-server/mockserver-core org.mock-server/mockserver-netty"},
 	{class: "org.mockserver.netty.MockServer", owners: "org.mock-server/mockserver-netty"},
 	{class: "org.mozilla.javascript.Context", owners: "org.mozilla/rhino"},
 	{class: "org.mozilla.universalchardet.Constants", owners: "com.github.albfernandez/juniversalchardet com.googlecode.juniversalchardet/juniversalchardet", siblings: "org.mozilla/rhino"},
@@ -230,8 +260,22 @@ var mavenCreditCases = []struct {
 	{class: "org.objectweb.asm.ClassVisitor", owners: "org.ow2.asm/asm"},
 	{class: "org.objectweb.asm.commons.Method", owners: "org.ow2.asm/asm-commons"},
 	{class: "org.objectweb.asm.tree.Util", owners: "org.ow2.asm/asm-tree"},
+	{class: "org.objectweb.asm.tree.analysis.Analyzer", owners: "org.ow2.asm/asm-analysis"},
 	{class: "org.objectweb.asm.util.Printer", owners: "org.ow2.asm/asm-util"},
 	{class: "org.openqa.selenium.WebDriver", owners: "org.seleniumhq.selenium/selenium-api org.seleniumhq.selenium/selenium-java"},
+	{class: "org.openqa.selenium.chrome.ChromeDriver", owners: "org.seleniumhq.selenium/selenium-chrome-driver org.seleniumhq.selenium/selenium-java"},
+	{class: "org.openqa.selenium.edge.EdgeDriver", owners: "org.seleniumhq.selenium/selenium-edge-driver org.seleniumhq.selenium/selenium-java"},
+	{class: "org.openqa.selenium.firefox.FirefoxDriver", owners: "org.seleniumhq.selenium/selenium-firefox-driver org.seleniumhq.selenium/selenium-java"},
+	{class: "org.openqa.selenium.htmlunit.HtmlUnitDriver", owners: "org.seleniumhq.selenium/htmlunit-driver"},
+	{class: "org.openqa.selenium.ie.InternetExplorerDriver", owners: "org.seleniumhq.selenium/selenium-ie-driver org.seleniumhq.selenium/selenium-java"},
+	{class: "org.openqa.selenium.io.TemporaryFilesystem", owners: "org.seleniumhq.selenium/selenium-java org.seleniumhq.selenium/selenium-remote-driver"},
+	{class: "org.openqa.selenium.json.Json", owners: "org.seleniumhq.selenium/selenium-java org.seleniumhq.selenium/selenium-remote-driver"},
+	{class: "org.openqa.selenium.net.PortProber", owners: "org.seleniumhq.selenium/selenium-java org.seleniumhq.selenium/selenium-remote-driver"},
+	{class: "org.openqa.selenium.opera.OperaDriver", owners: "org.seleniumhq.selenium/selenium-java org.seleniumhq.selenium/selenium-opera-driver"},
+	{class: "org.openqa.selenium.os.CommandLine", owners: "org.seleniumhq.selenium/selenium-java org.seleniumhq.selenium/selenium-remote-driver"},
+	{class: "org.openqa.selenium.phantomjs.PhantomJSDriver", owners: "com.codeborne/phantomjsdriver"},
+	{class: "org.openqa.selenium.remote.RemoteWebDriver", owners: "org.seleniumhq.selenium/selenium-java org.seleniumhq.selenium/selenium-remote-driver"},
+	{class: "org.openqa.selenium.safari.SafariDriver", owners: "org.seleniumhq.selenium/selenium-java org.seleniumhq.selenium/selenium-safari-driver"},
 	{class: "org.openqa.selenium.support.ui.WebDriverWait", owners: "org.seleniumhq.selenium/selenium-java org.seleniumhq.selenium/selenium-support"},
 	{class: "org.openxmlformats.schemas.drawingml.x2006.chart.CTTx", owners: "org.apache.poi/ooxml-schemas org.apache.poi/poi-ooxml-full org.apache.poi/poi-ooxml-lite org.apache.poi/poi-ooxml-schemas"},
 	{class: "org.owasp.html.PolicyFactory", owners: "com.googlecode.owasp-java-html-sanitizer/owasp-java-html-sanitizer"},
@@ -285,6 +329,7 @@ var mavenCreditCases = []struct {
 	{class: "retrofit2.converter.jackson.JacksonConverterFactory", owners: "com.squareup.retrofit2/converter-jackson"},
 	{class: "retrofit2.converter.scalars.ScalarsConverterFactory", owners: "com.squareup.retrofit2/converter-scalars"},
 	{class: "rx.Observable", owners: "io.reactivex/rxjava"},
+	{class: "rx.RxReactiveStreams", owners: "io.reactivex/rxjava-reactive-streams"},
 	{class: "scala.App", owners: "org.scala-lang/scala-library"},
 	{class: "scala.reflect.api.Types", owners: "org.scala-lang/scala-reflect"},
 	{class: "springfox.documentation.swagger2.annotations.EnableSwagger2", owners: "io.springfox/springfox-swagger2"},
@@ -340,25 +385,45 @@ func runDiet(t *testing.T, analyzer SourceAnalyzer, dir string, purls []string, 
 	return got
 }
 
-func TestRun_MavenJarPackages_CreditedArtifacts(t *testing.T) {
-	// These two rows are never the longest match while the others are declared.
-	covered := map[string]bool{
-		"org.springframework.boot/spring-boot-starter":      true,
-		"org.springframework.boot/spring-boot-starter-json": true,
-	}
+// TestMavenPackageTables_HaveOwnerExamples requires a class from the artifact's
+// own jar for each row. An example of a sibling does not count: it shows only
+// that the row can match a class of another jar.
+func TestMavenPackageTables_HaveOwnerExamples(t *testing.T) {
+	hasExample := make(map[string]bool)
 	for _, c := range mavenCreditCases {
-		for _, a := range strings.Fields(c.owners + " " + c.siblings) {
-			covered[strings.ToLower(a)] = true
+		for _, a := range strings.Fields(c.owners) {
+			hasExample[strings.ToLower(a)] = true
 		}
 	}
+	// TestRun_MavenSpringBootStarters covers these two: they are never the
+	// longest match while the artifacts of mavenCreditCases are declared.
+	hasExample["org.springframework.boot/spring-boot-starter"] = true
+	hasExample["org.springframework.boot/spring-boot-starter-json"] = true
+
 	for _, table := range []map[string][]string{mavenPackageOverrides, mavenJarPackages} {
 		for key := range table {
-			if !covered[key] {
-				t.Errorf("%q has no case; add a class from its jar", key)
+			if !hasExample[key] {
+				t.Errorf("%q has no case that names it in owners; add a class from its jar", key)
 			}
 		}
 	}
+}
 
+func TestRun_MavenSpringBootStarters(t *testing.T) {
+	analyzer := treesitter.NewAnalyzer()
+	t.Cleanup(analyzer.Close)
+	for purl, class := range map[string]string{
+		"pkg:maven/org.springframework.boot/spring-boot-starter@3.3.0":      "org.springframework.boot.SpringApplication",
+		"pkg:maven/org.springframework.boot/spring-boot-starter-json@3.3.0": "com.fasterxml.jackson.databind.ObjectMapper",
+	} {
+		dir := writeSources(t, map[string]string{"Main.java": javaUse(class)})
+		if got := runDiet(t, analyzer, dir, []string{purl}, nil)[purl].ImportFileCount; got != 1 {
+			t.Errorf("import %s: ImportFileCount of %s = %d, want 1", class, purl, got)
+		}
+	}
+}
+
+func TestRun_MavenJarPackages_CreditedArtifacts(t *testing.T) {
 	purls := mavenCreditPURLs()
 	analyzer := treesitter.NewAnalyzer()
 	t.Cleanup(analyzer.Close)
@@ -410,13 +475,15 @@ func TestRun_MavenJarPackages_KeepOtherResults(t *testing.T) {
 
 func TestRun_MavenJarPackages_MixedProjects(t *testing.T) {
 	const (
+		gson        = "pkg:maven/com.google.code.gson/gson@2.10"
+		scala       = "pkg:maven/org.scala-lang/scala-library@2.13.16"
 		graphqlJava = "pkg:maven/com.graphql-java/graphql-java@21.5"
 		jsr305      = "pkg:maven/com.google.code.findbugs/jsr305@3.0.2"
 		lombok      = "pkg:maven/org.projectlombok/lombok@1.18.30"
 	)
 	type counts struct {
 		imports, calls, breadth int
-		unused                  bool
+		wildcard, unused        bool
 	}
 	unused := counts{unused: true}
 	tests := []struct {
@@ -472,7 +539,7 @@ func TestRun_MavenJarPackages_MixedProjects(t *testing.T) {
 			},
 			want: map[string]counts{
 				lombok: {imports: 1, calls: 1, breadth: 1},
-				jsr305: {imports: 1},
+				jsr305: {imports: 1, wildcard: true},
 			},
 		},
 		{
@@ -515,7 +582,7 @@ func TestRun_MavenJarPackages_MixedProjects(t *testing.T) {
 			purls: []string{lombok, "pkg:maven/com.example.app/helper@1.0"},
 			files: map[string]string{"User.java": "import lombok.*;\n\n@Data\nclass User { String name; }\n"},
 			want: map[string]counts{
-				lombok:                                 {imports: 1},
+				lombok:                                 {imports: 1, wildcard: true},
 				"pkg:maven/com.example.app/helper@1.0": {},
 			},
 		},
@@ -532,7 +599,7 @@ func TestRun_MavenJarPackages_MixedProjects(t *testing.T) {
 			},
 			want: map[string]counts{
 				"pkg:maven/com.google.code.gson/gson@2.10":                   {imports: 1, calls: 1, breadth: 1},
-				"pkg:maven/com.squareup.okhttp3/okhttp-urlconnection@4.12.0": {imports: 1},
+				"pkg:maven/com.squareup.okhttp3/okhttp-urlconnection@4.12.0": {imports: 1, wildcard: true},
 				// It has only okhttp3.logging, which okhttp3.* does not import.
 				"pkg:maven/com.squareup.okhttp3/logging-interceptor@4.12.0": unused,
 			},
@@ -546,6 +613,36 @@ func TestRun_MavenJarPackages_MixedProjects(t *testing.T) {
 				"pkg:maven/io.reactivex.rxjava3/rxjava@3.1.8":  {imports: 1, calls: 1, breadth: 1},
 			},
 		},
+		{
+			name:  "longer groupId wins whatever its case in the PURL",
+			purls: []string{"pkg:maven/io.reactivex.rxjava2/rxjava@2.2.21", "pkg:maven/Io.ReactiveX.RxJava3/rxjava@3.1.8"},
+			files: map[string]string{"Main.java": javaUse("io.reactivex.rxjava3.core.Observable")},
+			want: map[string]counts{
+				"pkg:maven/io.reactivex.rxjava2/rxjava@2.2.21": unused,
+				"pkg:maven/Io.ReactiveX.RxJava3/rxjava@3.1.8":  {imports: 1, calls: 1, breadth: 1},
+			},
+		},
+		{
+			name:  "wildcard import of a one-word package known without the table",
+			purls: []string{scala, gson},
+			files: map[string]string{
+				"Json.java": javaUse("com.google.gson.Gson"),
+				"Main.java": "import scala.*;\n\nclass Main { Option<String> name; }\n",
+			},
+			want: map[string]counts{
+				scala: {imports: 1, wildcard: true},
+				gson:  {imports: 1, calls: 1, breadth: 1},
+			},
+		},
+		{
+			name:  "a one-word wildcard match alone leaves the others unjudged",
+			purls: []string{scala, gson},
+			files: map[string]string{"Main.java": "import scala.*;\n\nclass Main { Option<String> name; }\n"},
+			want: map[string]counts{
+				scala: {imports: 1, wildcard: true},
+				gson:  {},
+			},
+		},
 	}
 	analyzer := treesitter.NewAnalyzer()
 	t.Cleanup(analyzer.Close)
@@ -553,7 +650,7 @@ func TestRun_MavenJarPackages_MixedProjects(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := make(map[string]counts)
 			for purl, c := range runDiet(t, analyzer, writeSources(t, tt.files), tt.purls, tt.wheels) {
-				got[purl] = counts{c.ImportFileCount, c.CallSiteCount, c.APIBreadth, c.IsUnused}
+				got[purl] = counts{c.ImportFileCount, c.CallSiteCount, c.APIBreadth, c.HasWildcardImport, c.IsUnused}
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("coupling = %+v, want %+v", got, tt.want)
@@ -563,17 +660,28 @@ func TestRun_MavenJarPackages_MixedProjects(t *testing.T) {
 }
 
 // TestAnalyzeCoupling_OneWordWildcardStaysUnmatched pins the shared analysis:
-// if it matched "import junit.*", a project where nothing matched before would
-// get unused verdicts for its other dependencies.
+// if it matched these imports, a project where nothing matched before would get
+// unused verdicts for its other dependencies.
 func TestAnalyzeCoupling_OneWordWildcardStaysUnmatched(t *testing.T) {
 	analyzer := treesitter.NewAnalyzer()
 	t.Cleanup(analyzer.Close)
-	dir := writeSources(t, map[string]string{"Main.java": "import junit.*;\n\nclass Main {}\n"})
-	got, err := analyzer.AnalyzeCoupling(context.Background(), dir, buildImportPaths([]string{"pkg:maven/junit/junit@4.13.2"}))
-	if err != nil {
-		t.Fatalf("AnalyzeCoupling() error: %v", err)
-	}
-	if got != nil {
-		t.Errorf("AnalyzeCoupling() = %v, want nil", got)
+	for _, tt := range []struct{ name, source, purl string }{
+		{"package name", "import junit.*;\n\nclass Main {}\n", "pkg:maven/junit/junit@4.13.2"},
+		{"name spelled like the import", "import lombok.*;\n\nclass Main {}\n", "pkg:generic/lombok.%2A@1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeSources(t, map[string]string{"Main.java": tt.source})
+			importPaths := buildImportPaths([]string{tt.purl})
+			if len(importPaths) == 0 {
+				t.Fatalf("no import paths for %s", tt.purl)
+			}
+			got, err := analyzer.AnalyzeCoupling(context.Background(), dir, importPaths)
+			if err != nil {
+				t.Fatalf("AnalyzeCoupling() error: %v", err)
+			}
+			if got != nil {
+				t.Errorf("AnalyzeCoupling() = %v, want nil", got)
+			}
+		})
 	}
 }

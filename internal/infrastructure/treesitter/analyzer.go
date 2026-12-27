@@ -265,7 +265,7 @@ func (a *Analyzer) AnalyzeCoupling(
 	sourceRoot string,
 	importPaths map[string][]string,
 ) (map[string]*domaindiet.CouplingAnalysis, error) {
-	return a.analyzeCoupling(ctx, sourceRoot, importPaths, func(string) bool { return true })
+	return a.analyzeCoupling(ctx, sourceRoot, importPaths, nil, func(string) bool { return true })
 }
 
 // AnalyzePythonModuleCoupling is AnalyzeCoupling for Python files only. modules
@@ -284,30 +284,22 @@ func (a *Analyzer) AnalyzePythonModuleCoupling(
 			}
 		}
 	}
-	return a.analyzeCoupling(ctx, sourceRoot, importPaths, onlyLang(langPython))
+	return a.analyzeCoupling(ctx, sourceRoot, importPaths, nil, onlyLang(langPython))
 }
 
-// AnalyzeJavaPackageCoupling is AnalyzeCoupling for Java files only. packages
-// maps PURL to package or class names. A class name "a.B" also matches
-// "import a.*", because that import can be how B is used.
-// "import lombok.*", a one-word package, is matched only here.
+// AnalyzeJavaPackageCoupling is AnalyzeCoupling for Java files only, and it also
+// matches "import lombok.*", a wildcard import of a one-word package. packages
+// maps PURL to known package or class names. They are matched with their case:
+// com.sun.jna.Platform is a class of one jar, com.sun.jna.platform a package of
+// another. A class name "a.B" also matches "import a.*", because that import can
+// be how B is used.
 func (a *Analyzer) AnalyzeJavaPackageCoupling(
 	ctx context.Context,
 	sourceRoot string,
+	importPaths map[string][]string,
 	packages map[string][]string,
 ) (map[string]*domaindiet.CouplingAnalysis, error) {
-	importPaths := make(map[string][]string, len(packages))
-	for purl, names := range packages {
-		for _, name := range names {
-			importPaths[purl] = append(importPaths[purl], name)
-			if i := strings.LastIndexByte(name, '.'); i < 0 {
-				importPaths[purl] = append(importPaths[purl], javaWildcardKey(name))
-			} else if isJavaClassName(name[i+1:]) {
-				importPaths[purl] = append(importPaths[purl], javaWildcardKey(name[:i]))
-			}
-		}
-	}
-	return a.analyzeCoupling(ctx, sourceRoot, importPaths, onlyLang(langJava))
+	return a.analyzeCoupling(ctx, sourceRoot, importPaths, newJavaPackages(packages), onlyLang(langJava))
 }
 
 // onlyLang returns a file filter that accepts source files of one language.
@@ -319,10 +311,12 @@ func onlyLang(want langID) func(path string) bool {
 }
 
 // analyzeCoupling implements AnalyzeCoupling for the files that include accepts.
+// java is nil except in AnalyzeJavaPackageCoupling.
 func (a *Analyzer) analyzeCoupling(
 	ctx context.Context,
 	sourceRoot string,
 	importPaths map[string][]string,
+	java *javaPackages,
 	include func(path string) bool,
 ) (map[string]*domaindiet.CouplingAnalysis, error) {
 	importToPURL := buildImportToPURL(importPaths)
@@ -385,7 +379,7 @@ func (a *Analyzer) analyzeCoupling(
 			defer parser.Close()
 			local := make(map[string]*accumulator)
 			for j := range jobCh {
-				a.analyzeFile(j.path, j.relPath, parser, importToPURL, goDirs, local)
+				a.analyzeFile(j.path, j.relPath, parser, importToPURL, java, goDirs, local)
 			}
 			partials[idx] = local
 		}(w)
@@ -481,6 +475,7 @@ func (a *Analyzer) analyzeFile(
 	path, relPath string,
 	parser *sitter.Parser,
 	importToPURL map[string][]string,
+	java *javaPackages,
 	goDirs *goDirIndex,
 	accum map[string]*accumulator,
 ) {
@@ -546,7 +541,7 @@ func (a *Analyzer) analyzeFile(
 		goNames = inferGoNames(root, src, path, importToPURL, goDirs, cursor)
 	}
 	exportNames := make(map[boundAlias]string)
-	fileAliases := a.extractImports(cfg, root, src, importToPURL, goNames, exportNames, lid, cursor)
+	fileAliases := a.extractImports(cfg, root, src, importToPURL, java, goNames, exportNames, lid, cursor)
 
 	// Record import files. uncounted holds, for each PURL this file imports in a
 	// way the call-site queries cannot follow, its call count before this file.
@@ -654,6 +649,7 @@ func (a *Analyzer) extractImports(
 	root *sitter.Node,
 	src []byte,
 	importToPURL map[string][]string,
+	java *javaPackages,
 	goNames map[string]string,
 	exportNames map[boundAlias]string,
 	lid langID,
@@ -707,7 +703,7 @@ func (a *Analyzer) extractImports(
 
 			// For Java: match as prefix of the full import path.
 			if lid == langJava {
-				a.handleJavaImport(node, value, importToPURL, aliasMap)
+				a.handleJavaImport(node, value, importToPURL, java, aliasMap)
 				continue
 			}
 

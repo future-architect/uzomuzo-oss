@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,9 +26,11 @@ type SourceAnalyzer interface {
 	// AnalyzePythonModuleCoupling reads only Python files. modules maps PURL ->
 	// dotted module names; "a.b" also matches "from a import b".
 	AnalyzePythonModuleCoupling(ctx context.Context, sourceRoot string, modules map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error)
-	// AnalyzeJavaPackageCoupling reads only Java files. packages maps PURL ->
-	// package or class names; "a.B" also matches "import a.*".
-	AnalyzeJavaPackageCoupling(ctx context.Context, sourceRoot string, packages map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error)
+	// AnalyzeJavaPackageCoupling reads only Java files and, unlike AnalyzeCoupling,
+	// matches wildcard imports of one-word packages. packages maps PURL -> known
+	// package or class names, matched with their case; "a.B" also matches
+	// "import a.*".
+	AnalyzeJavaPackageCoupling(ctx context.Context, sourceRoot string, importPaths, packages map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error)
 }
 
 // GraphAnalyzer abstracts dependency graph analysis from an SBOM.
@@ -460,7 +463,8 @@ func (s *Service) addNamespaceCoupling(
 }
 
 // addMavenJarCoupling adds results for the Maven dependencies that coupling
-// does not have yet, using mavenJarPackages. Like addNamespaceCoupling it is a
+// does not have yet, using mavenJarPackages and, for "import scala.*", one-word
+// packages. Like addNamespaceCoupling it is a
 // separate analysis: in the shared one, a name such as "graphql" would also match
 // JavaScript and Python imports and change what those are credited to (#547).
 func (s *Service) addMavenJarCoupling(
@@ -469,27 +473,27 @@ func (s *Service) addMavenJarCoupling(
 	directDeps []string,
 	coupling map[string]*domaindiet.CouplingAnalysis,
 ) map[string]*domaindiet.CouplingAnalysis {
-	unmatched := make(map[string][]string)
 	var mavenDeps []string
 	for _, purl := range directDeps {
-		name, ecosystem, _ := parsePURLParts(purl)
-		if ecosystem != "maven" {
-			continue
+		if _, ecosystem, _ := parsePURLParts(purl); ecosystem == "maven" {
+			mavenDeps = append(mavenDeps, purl)
 		}
-		mavenDeps = append(mavenDeps, purl)
-		if packages := mavenJarPackages[strings.ToLower(name)]; len(packages) > 0 {
+	}
+	importPaths := buildImportPaths(mavenDeps)
+	isOneWord := func(path string) bool { return !strings.Contains(path, ".") }
+	unmatched := make(map[string][]string)
+	for _, purl := range mavenDeps {
+		name, _, _ := parsePURLParts(purl)
+		packages := mavenJarPackages[strings.ToLower(name)]
+		if len(packages) > 0 || slices.ContainsFunc(importPaths[purl], isOneWord) {
 			unmatched[purl] = packages
 		}
 	}
 	return addUnmatchedCoupling(ctx, sourceRoot, unmatched, coupling,
-		func(ctx context.Context, sourceRoot string, paths map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error) {
-			// Include the other dependencies so that a longer groupId still wins:
-			// io.reactivex.rxjava3 is not a use of RxJava 2 ("io.reactivex").
-			all := buildImportPaths(mavenDeps)
-			for purl, packages := range paths {
-				all[purl] = append(all[purl], packages...)
-			}
-			return s.sourceAnalyzer.AnalyzeJavaPackageCoupling(ctx, sourceRoot, all)
+		func(ctx context.Context, sourceRoot string, packages map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error) {
+			// importPaths has all Maven dependencies so that a longer groupId still
+			// wins: io.reactivex.rxjava3 is not a use of RxJava 2 ("io.reactivex").
+			return s.sourceAnalyzer.AnalyzeJavaPackageCoupling(ctx, sourceRoot, importPaths, packages)
 		})
 }
 
