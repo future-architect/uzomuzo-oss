@@ -89,15 +89,6 @@ func TestParser_Parse(t *testing.T) {
 			map[string]depparser.DependencyRelation{"pkg:npm/express@4.18.2": depparser.RelationDirect},
 		},
 		{
-			"requested by URL, although resolved looks like a registry tarball",
-			[]byte(`{"lockfileVersion": 3, "packages": {
-				"": {"dependencies": {"a": "https://example.com/a.tgz", "b": "npm:c@1", "d": "latest"}},
-				"node_modules/a": {"version": "1.0.0", "resolved": "https://example.com/a.tgz"},
-				"node_modules/b": {"name": "c", "version": "1.0.0"},
-				"node_modules/d": {"version": "1.0.0"}}}`),
-			map[string]depparser.DependencyRelation{"pkg:npm/c@1.0.0": depparser.RelationDirect, "pkg:npm/d@1.0.0": depparser.RelationDirect},
-		},
-		{
 			"fields in another order than npm writes",
 			[]byte(`{"packages": {
     "node_modules/a": {
@@ -130,72 +121,6 @@ func TestParser_Parse(t *testing.T) {
 				"node_modules/@node_modules/demo": {"version": "1.0.0"},
 				"node_modules/demo": {"version": "1.0.0"}}}`),
 			map[string]depparser.DependencyRelation{"pkg:npm/%40node_modules/demo@1.0.0": depparser.RelationDirect, "pkg:npm/%40scope/node_modules@1.0.0": depparser.RelationDirect, "pkg:npm/demo@1.0.0": depparser.RelationDirect},
-		},
-		{
-			"a direct git package does not make its registry namesake direct",
-			[]byte(`{"lockfileVersion": 3, "packages": {
-				"": {"dependencies": {"foo": "github:example/foo", "b": "1"}},
-				"node_modules/foo": {"version": "1.0.0", "resolved": "git+ssh://git@github.com/example/foo.git#abc"},
-				"node_modules/b": {"version": "1.0.0", "dependencies": {"foo": "1"}},
-				"node_modules/b/node_modules/foo": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz"}}}`),
-			map[string]depparser.DependencyRelation{"pkg:npm/b@1.0.0": depparser.RelationDirect, "pkg:npm/foo@1.0.0": depparser.RelationTransitive},
-		},
-		{
-			"a URL dependency of an entry without a version",
-			[]byte(`{"lockfileVersion": 3, "packages": {
-				"": {"dependencies": {"local": "file:local.tgz"}},
-				"node_modules/local": {"resolved": "file:local.tgz", "dependencies": {"child": "https://example.com/child.tgz"}},
-				"node_modules/child": {"version": "1.0.0", "resolved": "https://example.com/child.tgz"}}}`),
-			map[string]depparser.DependencyRelation{},
-		},
-		{
-			"a peer dependency on git that npm did not use",
-			[]byte(`{"lockfileVersion": 3, "packages": {
-				"": {"dependencies": {"foo": "^1.0.0", "b": "1"}, "peerDependencies": {"foo": "github:example/foo"}},
-				"node_modules/foo": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz"},
-				"node_modules/b": {"version": "1.0.0", "peerDependencies": {"foo": "https://example.com/foo.tgz"}}}}`),
-			map[string]depparser.DependencyRelation{"pkg:npm/foo@1.0.0": depparser.RelationDirect, "pkg:npm/b@1.0.0": depparser.RelationDirect},
-		},
-		{
-			"a URL dependency that an override replaced with a registry version",
-			[]byte(`{"lockfileVersion": 3, "packages": {
-				"": {"dependencies": {"b": "1"}},
-				"node_modules/a": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"},
-				"node_modules/b": {"version": "1.0.0", "dependencies": {"a": "https://example.com/a.tgz"}}}}`),
-			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": depparser.RelationTransitive, "pkg:npm/b@1.0.0": depparser.RelationDirect},
-		},
-		{
-			"a peer dependency on a git address that is not a valid URL",
-			[]byte(`{"lockfileVersion": 3, "packages": {
-				"": {"dependencies": {"foo": "1", "b": "1"}},
-				"node_modules/foo": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz"},
-				"node_modules/b": {"version": "1.0.0", "peerDependencies": {"foo": "git+ssh://git@github.com:org/foo.git"}}}}`),
-			map[string]depparser.DependencyRelation{"pkg:npm/foo@1.0.0": depparser.RelationDirect, "pkg:npm/b@1.0.0": depparser.RelationDirect},
-		},
-		{
-			"a URL that npm rewrote to a mirror",
-			[]byte(`{"lockfileVersion": 3, "packages": {
-				"": {"dependencies": {"a": "https://archives.example/vendor/a.tgz?rev=7"}},
-				"node_modules/a": {"version": "1.0.0", "resolved": "https://mirror.example/vendor/a.tgz"}}}`),
-			map[string]depparser.DependencyRelation{},
-		},
-		{
-			"a linked folder inside another project's node_modules",
-			[]byte(`{"lockfileVersion": 3, "packages": {
-				"": {"dependencies": {"a": "file:../other/node_modules/lib"}},
-				"../other/node_modules/lib": {"version": "1.0.0", "dependencies": {"child": "1"}},
-				"../other/node_modules/lib/node_modules/child": {"version": "1.0.0"},
-				"node_modules/a": {"resolved": "node_modules/b", "link": true},
-				"node_modules/b": {"resolved": "../other/node_modules/lib", "link": true}}}`),
-			map[string]depparser.DependencyRelation{"pkg:npm/child@1.0.0": depparser.RelationDirect},
-		},
-		{
-			"resolved spells the requested URL differently, or is absent",
-			[]byte(`{"lockfileVersion": 3, "packages": {
-				"": {"dependencies": {"a": "https://EXAMPLE.com/%61.tgz#sha", "b": "github:example/b"}},
-				"node_modules/a": {"version": "1.0.0", "resolved": "https://example.com/a.tgz"},
-				"node_modules/b": {"version": "1.0.0"}}}`),
-			map[string]depparser.DependencyRelation{},
 		},
 		{
 			"project without dependencies",
@@ -245,6 +170,144 @@ func TestParser_Parse_LogsWhatIsLeftOut(t *testing.T) {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("log misses %s:\n%s", want, logs.String())
 		}
+	}
+}
+
+// Only "resolved" decides whether a package is evaluated. What a package.json asks
+// for adds a warning at most.
+func TestParser_Parse_PackageSource(t *testing.T) {
+	const (
+		direct     = depparser.RelationDirect
+		transitive = depparser.RelationTransitive
+		registry   = "https://registry.npmjs.org/a/-/a-1.0.0.tgz"
+	)
+	tests := []struct {
+		name      string
+		packages  string
+		want      map[string]depparser.DependencyRelation
+		wantURL   string // packages in the warning about URL requests
+		wantOmits string // packages in the warning about git and local files
+	}{
+		{
+			"requested by URL",
+			`"": {"dependencies": {"a": "https://example.com/a.tgz", "b": "npm:c@1", "d": "latest"}},
+			"node_modules/a": {"version": "1.0.0", "resolved": "https://example.com/a.tgz"},
+			"node_modules/b": {"name": "c", "version": "1.0.0"},
+			"node_modules/d": {"version": "1.0.0"}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct, "pkg:npm/c@1.0.0": direct, "pkg:npm/d@1.0.0": direct}, "a@1.0.0", "",
+		},
+		{
+			"requested by a URL that Go cannot parse",
+			`"": {"dependencies": {"a": "https://example.com/a.tgz#100%"}},
+			"node_modules/a": {"version": "1.0.0", "resolved": "https://example.com/a.tgz#100%"}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct}, "a@1.0.0", "",
+		},
+		{
+			"requested by URL and fetched from a mirror",
+			`"": {"dependencies": {"a": "https://archives.example/vendor/a.tgz?rev=7"}},
+			"node_modules/a": {"version": "1.0.0", "resolved": "https://mirror.example/vendor/a.tgz"}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct}, "a@1.0.0", "",
+		},
+		{
+			"a URL that an override replaced with a registry version",
+			`"": {"dependencies": {"b": "1"}},
+			"node_modules/a": {"version": "1.0.0", "resolved": "` + registry + `"},
+			"node_modules/b": {"version": "1.0.0", "dependencies": {"a": "https://example.com/a.tgz"}}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": transitive, "pkg:npm/b@1.0.0": direct}, "a@1.0.0", "",
+		},
+		{
+			"a peer dependency on another registry's tarball that npm did not use",
+			`"": {"dependencies": {"a": "1.0.0", "b": "1"}},
+			"node_modules/a": {"version": "1.0.0", "resolved": "` + registry + `"},
+			"node_modules/b": {"version": "1.0.0", "peerDependencies": {"a": "https://registry.yarnpkg.com/a/-/a-1.0.0.tgz"}}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct, "pkg:npm/b@1.0.0": direct}, "a@1.0.0", "",
+		},
+		{
+			"a peer dependency on git next to a version",
+			`"": {"dependencies": {"a": "^1.0.0"}, "peerDependencies": {"a": "git+ssh://git@github.com:example/a.git"}},
+			"node_modules/a": {"version": "1.0.0", "resolved": "` + registry + `"}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct}, "a@1.0.0", "",
+		},
+		{
+			"bundled packages have no resolved value",
+			`"": {"dependencies": {"b": "1"}},
+			"node_modules/b": {"version": "1.0.0", "dependencies": {"a": "github:example/a", "c": "1"}},
+			"node_modules/b/node_modules/a": {"version": "1.0.0", "inBundle": true},
+			"node_modules/b/node_modules/c": {"version": "1.0.0", "inBundle": true}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": transitive, "pkg:npm/b@1.0.0": direct, "pkg:npm/c@1.0.0": transitive}, "a@1.0.0", "",
+		},
+		{
+			"a second copy is requested by URL",
+			`"": {"dependencies": {"a": "1", "b": "1"}},
+			"node_modules/a": {"version": "1.0.0", "resolved": "` + registry + `"},
+			"node_modules/b": {"version": "1.0.0", "dependencies": {"a": "https://example.com/a.tgz"}},
+			"node_modules/b/node_modules/a": {"version": "1.0.0", "resolved": "https://example.com/a.tgz"}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct, "pkg:npm/b@1.0.0": direct}, "a@1.0.0", "",
+		},
+		{
+			"a direct git package does not make its registry namesake direct",
+			`"": {"dependencies": {"a": "github:example/a", "b": "1"}},
+			"node_modules/a": {"version": "1.0.0", "resolved": "git+ssh://git@github.com/example/a.git#abc"},
+			"node_modules/b": {"version": "1.0.0", "dependencies": {"a": "1"}},
+			"node_modules/b/node_modules/a": {"version": "1.0.0", "resolved": "` + registry + `"}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": transitive, "pkg:npm/b@1.0.0": direct}, "", "a@1.0.0",
+		},
+		{
+			"a dependency of a local tarball without a version",
+			`"": {"dependencies": {"local": "file:local.tgz"}},
+			"node_modules/local": {"resolved": "file:local.tgz", "dependencies": {"a": "https://example.com/a.tgz"}},
+			"node_modules/a": {"version": "1.0.0", "resolved": "https://example.com/a.tgz"}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": transitive}, "a@1.0.0", "",
+		},
+		{
+			"a link to an installed package",
+			`"": {"dependencies": {"a": "1.0.0", "copy": "file:node_modules/a"}},
+			"node_modules/a": {"version": "1.0.0", "resolved": "` + registry + `"},
+			"node_modules/copy": {"resolved": "node_modules/a", "link": true}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct}, "", "",
+		},
+		{
+			"a link to an installed package without a resolved value",
+			`"": {"dependencies": {"a": "1.0.0", "copy": "file:node_modules/a"}},
+			"node_modules/a": {"version": "1.0.0"},
+			"node_modules/copy": {"resolved": "node_modules/a", "link": true}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct}, "", "",
+		},
+		{
+			"a linked folder inside another project's node_modules",
+			`"": {"dependencies": {"b": "file:../other/node_modules/lib"}},
+			"../other/node_modules/lib": {"version": "1.0.0", "dependencies": {"a": "1"}},
+			"../other/node_modules/lib/node_modules/a": {"version": "1.0.0"},
+			"node_modules/b": {"resolved": "../other/node_modules/lib", "link": true}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct}, "", "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			deps, err := (&Parser{}).Parse(context.Background(), []byte(`{"lockfileVersion": 3, "packages": {`+tt.packages+`}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make(map[string]depparser.DependencyRelation, len(deps))
+			for _, d := range deps {
+				got[d.PURL] = d.Relation
+			}
+			if len(deps) != len(tt.want) || !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got  %v\nwant %v", got, tt.want)
+			}
+			for message, packages := range map[string]string{"the installed code may differ": tt.wantURL, "are not evaluated, because registry data": tt.wantOmits} {
+				line := ""
+				for l := range strings.Lines(logs.String()) {
+					if strings.Contains(l, message) {
+						line = l
+					}
+				}
+				if packages == "" && line != "" || packages != "" && !strings.Contains(line, "level=WARN") || !strings.Contains(line, packages) {
+					t.Errorf("warning %q = %q, want packages %q", message, line, packages)
+				}
+			}
+		})
 	}
 }
 
@@ -328,13 +391,8 @@ func TestParser_Parse_WarnsAboutIncompleteLockfile(t *testing.T) {
 			`links that only point to each other are ignored" paths=[node_modules/lib]`,
 		},
 		{
-			"git package without a resolved value",
-			`{"lockfileVersion": 3, "packages": {"": {"dependencies": {"b": "github:example/b"}}, "node_modules/b": {"version": "1.0.0"}}}`,
-			"packages=[b@1.0.0]",
-		},
-		{
 			"git package that is only a development dependency",
-			`{"lockfileVersion": 3, "packages": {"": {"devDependencies": {"a": "github:example/a"}}, "node_modules/a": {"version": "1.0.0", "dev": true}}}`,
+			`{"lockfileVersion": 3, "packages": {"": {"devDependencies": {"a": "github:example/a"}}, "node_modules/a": {"version": "1.0.0", "dev": true, "resolved": "git+ssh://git@github.com/example/a.git#abc"}}}`,
 			"packages=[a@1.0.0]",
 		},
 		{

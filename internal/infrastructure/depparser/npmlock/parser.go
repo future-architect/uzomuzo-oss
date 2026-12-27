@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/url"
 	"slices"
 	"strings"
 
@@ -52,7 +51,8 @@ type installed struct {
 	name, version string
 	purl          string // "" when the entry has no valid name or version
 	dev           bool
-	unregistered  bool // from git, a local file or a plain URL
+	gitOrFile     bool // by "resolved"; such a package is not evaluated
+	askedByURL    bool // a dependent names a URL, git or a file
 }
 
 func (p *installed) id() string { return p.name + "@" + p.version }
@@ -67,8 +67,8 @@ func (p *Parser) FormatName() string { return FileName }
 // Parse returns the registry packages in a package-lock.json as PURLs, one per
 // name and version. Dependencies that the root project, a workspace or a linked
 // folder declares get RelationDirect, all others RelationTransitive.
-// Development dependencies, local folders, and packages that do not come from a
-// registry are left out and logged.
+// Development dependencies, local folders, and packages from git or a local file
+// are left out and logged.
 func (p *Parser) Parse(_ context.Context, data []byte) ([]depparser.ParsedDependency, error) {
 	lock, err := decode(data)
 	if err != nil {
@@ -82,19 +82,23 @@ func (p *Parser) Parse(_ context.Context, data []byte) ([]depparser.ParsedDepend
 	var deps []depparser.ParsedDependency
 	kept := make(map[string]struct{})
 	dev := make(map[string]struct{})
-	unregistered := make(map[string]struct{})
+	gitOrFile := make(map[string]struct{})
+	askedByURL := make(map[string]struct{})
 	for _, path := range paths {
 		pkg, ok := pkgs[path]
 		if !ok || pkg.purl == "" {
 			continue
 		}
-		if pkg.unregistered {
-			unregistered[pkg.id()] = struct{}{}
+		if pkg.gitOrFile {
+			gitOrFile[pkg.id()] = struct{}{}
 			continue
 		}
 		if pkg.dev {
 			dev[pkg.id()] = struct{}{}
 			continue
+		}
+		if pkg.askedByURL {
+			askedByURL[pkg.id()] = struct{}{}
 		}
 		if _, seen := kept[pkg.id()]; seen {
 			continue
@@ -125,9 +129,13 @@ func (p *Parser) Parse(_ context.Context, data []byte) ([]depparser.ParsedDepend
 	if folders > 0 {
 		slog.Info("package-lock.json: workspaces and linked folders are not evaluated themselves, only their dependencies", "count", folders)
 	}
-	if len(unregistered) > 0 {
-		slog.Warn("package-lock.json: packages from git, a local file or a URL are not evaluated, because registry data may describe a different package",
-			"packages", slices.Sorted(maps.Keys(unregistered)))
+	if len(gitOrFile) > 0 {
+		slog.Warn("package-lock.json: packages from git or a local file are not evaluated, because registry data may describe a different package",
+			"packages", slices.Sorted(maps.Keys(gitOrFile)))
+	}
+	if len(askedByURL) > 0 {
+		slog.Warn("package-lock.json: packages requested from a URL, git or a file were evaluated by name and version in the registry; the installed code may differ",
+			"packages", slices.Sorted(maps.Keys(askedByURL)))
 	}
 	return deps, nil
 }
@@ -165,7 +173,7 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, in
 	pkgs := make(map[string]*installed, len(paths))
 	folders := 0
 	var unreadable, broken, circular []string
-	linked := make(map[string]struct{}) // folders that links lead to
+	linked := make(map[string]struct{}) // folders outside the project
 	for _, path := range paths {
 		target, ok := path, true
 		for range paths { // a longer chain has a loop
@@ -181,7 +189,7 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, in
 			broken = append(broken, path)
 		case lock.Packages[target].Link:
 			circular = append(circular, path)
-		case target != path:
+		case target != path && strings.HasPrefix(target, "../") && lock.Packages[target].Resolved == "":
 			linked[target] = struct{}{}
 		}
 	}
@@ -201,11 +209,11 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, in
 			name = e.Name
 		}
 		pkg := &installed{
-			name:         name,
-			version:      e.Version,
-			purl:         packagePURL(name, e.Version),
-			dev:          e.Dev,
-			unregistered: !fromRegistry(e.Resolved),
+			name:      name,
+			version:   e.Version,
+			purl:      packagePURL(name, e.Version),
+			dev:       e.Dev,
+			gitOrFile: fromGitOrFile(e.Resolved),
 		}
 		if pkg.purl == "" {
 			unreadable = append(unreadable, path)
@@ -226,7 +234,7 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, in
 
 // resolveRelations follows the dependencies each entry declares. It returns the
 // names of the direct dependencies and the dependency graph, both by install
-// path. It also marks packages installed from the URL a dependent asked for.
+// path. It also marks packages that a dependent asks for by URL, git or file.
 func resolveRelations(lock *lockfile, paths []string, pkgs map[string]*installed) (map[string]string, map[string][]string) {
 	directNames := make(map[string]string)
 	adj := make(map[string][]string)
@@ -237,34 +245,31 @@ func resolveRelations(lock *lockfile, paths []string, pkgs map[string]*installed
 			continue
 		}
 		_, isPackage := pkgs[path]
-		// When a name is declared more than once, npm uses the last of these.
-		declared := make(map[string]string)
-		for _, section := range []map[string]string{e.PeerDependencies, e.Dependencies, e.OptionalDependencies, e.DevDependencies} {
-			maps.Copy(declared, section)
-		}
-		for name, spec := range declared {
-			target, found := resolve(lock, path, name)
-			if !found {
-				// npm may leave out optional and peer dependencies, and what
-				// they require.
-				_, required := e.Dependencies[name]
-				_, optional := e.OptionalDependencies[name]
-				if required && !optional && !e.Dev && !e.Optional {
-					missing[name+"@"+spec] = struct{}{}
+		for _, declared := range []map[string]string{e.Dependencies, e.DevDependencies, e.OptionalDependencies, e.PeerDependencies} {
+			for name, spec := range declared {
+				target, found := resolve(lock, path, name)
+				if !found {
+					// npm may leave out optional and peer dependencies, and what
+					// they require.
+					_, required := e.Dependencies[name]
+					_, optional := e.OptionalDependencies[name]
+					if required && !optional && !e.Dev && !e.Optional {
+						missing[name+"@"+spec] = struct{}{}
+					}
+					continue
 				}
-				continue
-			}
-			to, ok := pkgs[target]
-			if !ok { // a local folder
-				continue
-			}
-			if installedFromSpec(spec, lock.Packages[target].Resolved) {
-				to.unregistered = true
-			}
-			if !isPackage {
-				directNames[target] = to.name
-			} else if !e.Dev {
-				adj[path] = append(adj[path], target)
+				to, ok := pkgs[target]
+				if !ok { // a local folder
+					continue
+				}
+				if !registrySpec(spec) {
+					to.askedByURL = true
+				}
+				if !isPackage {
+					directNames[target] = to.name
+				} else if !e.Dev {
+					adj[path] = append(adj[path], target)
+				}
 			}
 		}
 	}
@@ -275,13 +280,13 @@ func resolveRelations(lock *lockfile, paths []string, pkgs map[string]*installed
 	return directNames, adj
 }
 
-// relationsByPURL merges the install paths of each PURL. A copy that is not from
-// a registry says nothing about a registry package with the same PURL.
+// relationsByPURL merges the install paths of each PURL. A copy from git or
+// a file says nothing about a registry package with the same PURL.
 func relationsByPURL(pkgs map[string]*installed, directNames map[string]string, viaByPath map[string][]string) (map[string]struct{}, map[string]map[string]struct{}) {
 	direct := make(map[string]struct{})
 	via := make(map[string]map[string]struct{})
 	for path, pkg := range pkgs {
-		if pkg.unregistered {
+		if pkg.gitOrFile {
 			continue
 		}
 		if _, ok := directNames[path]; ok {
@@ -343,30 +348,10 @@ func packagePURL(name, version string) string {
 	return sbomgraph.NormalizePURL(packageurl.NewPackageURL("npm", namespace, base, version, nil, "").ToString())
 }
 
-// fromRegistry reports whether a "resolved" value can be a registry tarball.
-// npm omits it for bundled packages and with omit-lockfile-registry-resolved.
-func fromRegistry(resolved string) bool {
-	return resolved == "" || strings.HasPrefix(resolved, "https://") || strings.HasPrefix(resolved, "http://")
-}
-
-// installedFromSpec reports whether a package was installed from the URL, git
-// repository or file that spec names. npm may have used another dependent's spec
-// or an override instead, so "resolved" decides when it is present.
-func installedFromSpec(spec, resolved string) bool {
-	if registrySpec(spec) {
-		return false
-	}
-	if resolved == "" {
-		return true
-	}
-	// Git and file specs never resolve to a tarball URL, see fromRegistry.
-	want, err := url.Parse(spec)
-	if err != nil || want.Scheme != "https" && want.Scheme != "http" {
-		return false
-	}
-	// With replace-registry-host npm changes the host and drops the query.
-	got, err := url.Parse(resolved)
-	return err != nil || want.Path == got.Path
+// fromGitOrFile reports whether "resolved" says that npm took a package from a
+// git repository or a local file.
+func fromGitOrFile(resolved string) bool {
+	return strings.HasPrefix(resolved, "git") || strings.HasPrefix(resolved, "file:")
 }
 
 // registrySpec reports whether a declared dependency names a registry package:

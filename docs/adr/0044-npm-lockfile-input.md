@@ -29,8 +29,8 @@ A new user had to install a second tool before seeing a first result.
 | Needed by a development and an optional dependency (`devOptional`) | evaluated |
 | npm alias (`"my-lodash": "npm:lodash@4"`) | reported as the real package (`lodash`) |
 | Workspace or linked folder itself | left out, count logged |
-| Package from git, a local file or a URL, also for development | left out, names logged as a warning and not in the count above. Its name and version can match an unrelated package in the registry |
-| Package with an `http(s)` tarball URL that was requested by version, or with no URL | evaluated. A private registry or mirror cannot be told apart from another web server, and the lockfile does not record that `overrides` replaced a version with a URL |
+| Package whose `resolved` is git or a local file, also for development | left out, names logged as a warning and not in the count above. Its name and version can match an unrelated package in the registry |
+| Any other package, with an `http(s)` URL or without `resolved` | always evaluated. When a dependent asks for it from a URL, git or a file, a warning says that the installed code may differ from the registry's. A mirror cannot be told apart from another web server, and npm may not have used that request, so leaving the package out could hide a real dependency. A URL set only in `overrides` is not in the lockfile and gives no warning |
 | Link to another link | followed; a warning when it leads nowhere |
 | Required package or linked folder without an entry, or an entry without a name or version | warning with the names |
 
@@ -40,7 +40,7 @@ A new user had to install a second tool before seeing a first result.
 
 On 2026-12-28 the parser was compared with Trivy v0.77.0 SBOMs of 18 public version 2 and 3 lockfiles. No package was found only in the lockfile. All differences have one of these causes:
 
-- **Local folders and git packages.** Trivy lists them as npm packages; uzomuzo leaves them out.
+- **Local folders and packages from git or a file.** Trivy lists them as npm packages; uzomuzo leaves them out.
 - **Dependencies of a workspace.** Trivy marks the workspace itself as direct and its dependencies as transitive, so a default scan of a monorepo evaluates the project's own folders. uzomuzo marks the dependencies as direct, because the project can change them.
 - **No recorded parent.** Trivy's SBOM lists some transitive packages directly below the lockfile, for example ones installed under an alias. uzomuzo marks them transitive.
 
