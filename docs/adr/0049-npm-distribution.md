@@ -29,7 +29,7 @@ npm 12 does not run dependency install scripts by default, and a tool that warns
   - If any package already has a newer version, nothing is published. A release is compared with releases, a prerelease with prereleases, and both with the dist-tag (`latest` or `next`).
   - Until all seven packages exist, CI publishes nothing and prints a warning, because npm accepts a trusted publisher only for an existing package. The first publish (`--first`) requires `npm owner ls` to list the maintainer for every name that already exists.
 - The launcher goes last.
-- The job has `concurrency` with `queue: max`, so a waiting job is not replaced by a later one. actionlint does not know the key yet; `.github/actionlint.yaml` ignores that one message.
+- The job has no `concurrency` group: by default GitHub cancels a waiting job when a later one arrives, so a rerun of an old release could cancel a new one. The checks before publishing cover reruns. Two releases tagged within the same minutes could still race; do not tag them together.
 
 ## Alternatives considered
 

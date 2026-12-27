@@ -382,10 +382,3 @@ test("pack writes the same bytes under another umask, so reruns match", () => {
     assert.ok(readFileSync(join(out, basename(file))).equals(readFileSync(file)), name);
   }
 });
-
-// A second run would be cancelled while it waits, if the queue held only one job.
-test("release.yml keeps every waiting npm job", () => {
-  const workflow = readFileSync(join(HERE, "..", ".github", "workflows", "release.yml"), "utf8");
-  const job = workflow.split(/^  npm:$/m)[1].split(/^  \w[\w-]*:$/m)[0];
-  assert.match(job, /concurrency:\n      group: publish-npm\n      queue: max\n/);
-});
