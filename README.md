@@ -105,7 +105,7 @@ Put both binaries in a directory on your `PATH` (`go install` uses `go env GOBIN
 
 ## Common uses
 
-**Your project's dependencies.** In a Go module, run `uzomuzo scan` with no arguments and nothing piped in; it reads `go.mod`. In an npm project, it reads `package-lock.json` (`lockfileVersion` 2 or 3); a directory that has both files is scanned as a Go module, and a message says so. Piped input takes priority, so in scripts and CI use `uzomuzo scan --file go.mod` or `--file package-lock.json`. For other languages and lockfiles, generate a CycloneDX JSON SBOM with Trivy or Syft and pipe it in:
+**Your project's dependencies.** In a Go module, run `uzomuzo scan` with no arguments and nothing piped in; it reads `go.mod`. In an npm project, it reads `package-lock.json` (`lockfileVersion` 2 or 3); a directory that has both files is scanned as a Go module, and a message says so. Piped input takes priority, so in scripts and CI use `uzomuzo scan --file go.mod` or `--file package-lock.json`. Development dependencies in `package-lock.json` are not checked: a project that has only those passes with exit code 0, also with `--fail-on`, and a message says that nothing was evaluated. For other languages and lockfiles, generate a CycloneDX JSON SBOM with Trivy or Syft and pipe it in:
 
 ```bash
 uzomuzo scan                                          # reads go.mod or package-lock.json in the current directory

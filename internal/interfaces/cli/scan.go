@@ -191,6 +191,9 @@ func runScanFile(ctx context.Context, svc *scanapp.Service, opts ScanOptions, pa
 		if err != nil {
 			return fmt.Errorf("scan failed: %w", err)
 		}
+		if parser == parsers["npmlock"] {
+			writeNoLockfileEntriesNotice(os.Stderr, result)
+		}
 		return finalizeScanOutput(svc, result, opts, len(result.Entries))
 	}
 
@@ -334,6 +337,9 @@ func runScanAutoDetect(ctx context.Context, svc *scanapp.Service, opts ScanOptio
 		return fmt.Errorf("scan failed: %w", err)
 	}
 
+	if file.parserKey == "npmlock" {
+		writeNoLockfileEntriesNotice(os.Stderr, result)
+	}
 	return finalizeScanOutput(svc, result, opts, len(result.Entries))
 }
 

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"reflect"
 	"strings"
@@ -152,5 +153,51 @@ func TestPackageLockEndToEnd(t *testing.T) {
 				t.Errorf("evaluated %v, want %v", source.inputs, want)
 			}
 		})
+	}
+}
+
+// --fail-on passes when nothing was evaluated, so the notice must not depend on
+// the log level.
+func TestPackageLockNothingEvaluatedNotice(t *testing.T) {
+	const notice = "scan: 0 dependencies evaluated from package-lock.json"
+	tests := []struct {
+		name string
+		data string
+		want bool
+	}{
+		{"only development dependencies", `{"lockfileVersion": 3, "packages": {"": {"devDependencies": {"a": "1"}}, "node_modules/a": {"version": "1.0.0", "dev": true}}}`, true},
+		{"one production dependency", `{"lockfileVersion": 3, "packages": {"": {"dependencies": {"a": "1"}}, "node_modules/a": {"version": "1.0.0"}}}`, false},
+	}
+	parsers := map[string]depparser.DependencyParser{"npmlock": &npmlock.Parser{}}
+	for _, tt := range tests {
+		for _, filename := range []string{"", "package-lock.json"} {
+			t.Run(tt.name+"/file="+filename, func(t *testing.T) {
+				t.Chdir(t.TempDir())
+				if err := os.WriteFile("package-lock.json", []byte(tt.data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				previous := slog.Default()
+				slog.SetDefault(slog.New(slog.DiscardHandler))
+				t.Cleanup(func() { slog.SetDefault(previous) })
+				svc, err := scanapp.NewService(application.NewAnalysisService(&sarifInputSource{}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				opts := ScanOptions{Format: FormatTable, ProcessingOptions: ProcessingOptions{Filename: filename}}
+				_, stderr := captureStdoutStderr(t, func() {
+					if filename == "" {
+						err = runScanAutoDetect(context.Background(), svc, opts, parsers, scan.FailPolicy{})
+					} else {
+						err = runScanFile(context.Background(), svc, opts, parsers, scan.FailPolicy{}, infradepparser.DetectFileParser, nil, nil, scanapp.ActionsConfig{})
+					}
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(stderr, notice); got != tt.want {
+					t.Errorf("notice = %v, want %v:\n%s", got, tt.want, stderr)
+				}
+			})
+		}
 	}
 }

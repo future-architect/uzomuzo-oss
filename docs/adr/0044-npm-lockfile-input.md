@@ -25,12 +25,13 @@ A new user had to install a second tool before seeing a first result.
 | --- | --- |
 | Listed by the root project, a workspace or a linked folder | direct |
 | Any other production package | transitive: skipped by default and counted, evaluated with `--show-transitive` |
-| Development dependency (`dev`) | left out, count logged; a warning when nothing else is left. A version that is also installed for production is evaluated |
+| Development dependency (`dev`) | left out, count logged. When nothing is evaluated, the scan still exits 0, also with `--fail-on`, and one stderr line that does not depend on the log level says so. A version that is also installed for production is evaluated |
 | Needed by a development and an optional dependency (`devOptional`) | evaluated |
 | npm alias (`"my-lodash": "npm:lodash@4"`) | reported as the real package (`lodash`) |
 | Workspace or linked folder itself | left out, count logged |
 | Package from git, a local file or a URL, also for development | left out, names logged as a warning and not in the count above. Its name and version can match an unrelated package in the registry |
 | Package with an `http(s)` tarball URL that was requested by version, or with no URL | evaluated. A private registry or mirror cannot be told apart from another web server, and the lockfile does not record that `overrides` replaced a version with a URL |
+| Link to another link | followed; a warning when it leads nowhere |
 | Required package or linked folder without an entry, or an entry without a name or version | warning with the names |
 
 5. **A file that is not a supported input produces one error** that names the supported inputs, instead of one warning per line. A PURL list in which at most half of the lines are invalid still warns per line and runs.
@@ -60,7 +61,7 @@ On 2026-12-28 the parser was compared with Trivy v0.77.0 SBOMs of 18 public vers
 ### Negative
 
 - uzomuzo has to follow npm when it changes the format. An unknown `lockfileVersion` is an error, so a new version cannot be misread silently.
-- A project whose packages are all development dependencies gets an empty result and a warning. An SBOM that includes them is the way to evaluate those.
+- A project whose packages are all development dependencies gets an empty result, exit code 0 and a notice on stderr. An SBOM that includes them is the way to evaluate those.
 - Line numbers are not recorded, so SARIF results point at the file, as for an SBOM.
 
 Add another lockfile format only after comparing its output with an SBOM's on real projects.

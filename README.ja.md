@@ -107,7 +107,7 @@ CGO_ENABLED=1 go build -o uzomuzo-diet ./cmd/uzomuzo-diet  # requires a C compil
 
 ## よくある使い方
 
-**自分のプロジェクトの依存パッケージを調べる。** Go モジュールのディレクトリで、引数もパイプの入力も付けずに `uzomuzo scan` を実行すると、そこの `go.mod` を読みます。npm のプロジェクトでは `package-lock.json` (`lockfileVersion` が 2 か 3 のもの) を読みます。両方あるディレクトリでは `go.mod` を読み、そのことを画面に出します。パイプの入力があるとそちらを先に読むので、スクリプトや CI では `uzomuzo scan --file go.mod` や `--file package-lock.json` と書いてください。ほかの言語やロックファイルでは、Trivy や Syft で CycloneDX 形式 (JSON) の SBOM を作り、パイプで渡します。
+**自分のプロジェクトの依存パッケージを調べる。** Go モジュールのディレクトリで、引数もパイプの入力も付けずに `uzomuzo scan` を実行すると、そこの `go.mod` を読みます。npm のプロジェクトでは `package-lock.json` (`lockfileVersion` が 2 か 3 のもの) を読みます。両方あるディレクトリでは `go.mod` を読み、そのことを画面に出します。パイプの入力があるとそちらを先に読むので、スクリプトや CI では `uzomuzo scan --file go.mod` や `--file package-lock.json` と書いてください。`package-lock.json` の開発用の依存パッケージは調べません。開発用しか無いプロジェクトは、`--fail-on` を付けても終了コード 0 で終わり、何も評価しなかったことを画面に出します。ほかの言語やロックファイルでは、Trivy や Syft で CycloneDX 形式 (JSON) の SBOM を作り、パイプで渡します。
 
 ```bash
 uzomuzo scan                                          # reads go.mod or package-lock.json in the current directory

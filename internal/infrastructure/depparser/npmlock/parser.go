@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -68,7 +69,7 @@ func (p *Parser) FormatName() string { return FileName }
 // folder declares get RelationDirect, all others RelationTransitive.
 // Development dependencies, local folders, and packages that do not come from a
 // registry are left out and logged.
-func (p *Parser) Parse(ctx context.Context, data []byte) ([]depparser.ParsedDependency, error) {
+func (p *Parser) Parse(_ context.Context, data []byte) ([]depparser.ParsedDependency, error) {
 	lock, err := decode(data)
 	if err != nil {
 		return nil, err
@@ -119,11 +120,7 @@ func (p *Parser) Parse(ctx context.Context, data []byte) ([]depparser.ParsedDepe
 		delete(dev, id)
 	}
 	if len(dev) > 0 {
-		level := slog.LevelInfo
-		if len(kept) == 0 { // an empty result must not look like a clean one
-			level = slog.LevelWarn
-		}
-		slog.Log(ctx, level, "package-lock.json: development dependencies are not evaluated", "count", len(dev), "production", len(kept))
+		slog.Info("package-lock.json: development dependencies are not evaluated", "count", len(dev))
 	}
 	if folders > 0 {
 		slog.Info("package-lock.json: workspaces and linked folders are not evaluated themselves, only their dependencies", "count", folders)
@@ -167,7 +164,7 @@ func decode(data []byte) (*lockfile, error) {
 func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, int) {
 	pkgs := make(map[string]*installed, len(paths))
 	folders := 0
-	var unreadable, broken []string
+	var unreadable, broken, circular []string
 	for _, path := range paths {
 		e := lock.Packages[path]
 		name, isInstalled := installName(path)
@@ -178,8 +175,19 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, in
 			continue
 		}
 		if e.Link { // the folder it points to has its own entry
-			if target, ok := lock.Packages[e.Resolved]; !ok || e.Resolved == "" || target.Link {
+			target, ok := e, true
+			for range paths { // a longer chain has a loop
+				if !target.Link || !ok {
+					break
+				}
+				next := target.Resolved
+				target, ok = lock.Packages[next]
+				ok = ok && next != ""
+			}
+			if !ok {
 				broken = append(broken, path)
+			} else if target.Link {
+				circular = append(circular, path)
 			}
 			continue
 		}
@@ -204,13 +212,15 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, in
 	if len(broken) > 0 {
 		slog.Warn("package-lock.json: linked folders have no entry, so their dependencies are not evaluated; the lockfile may be out of date", "paths", broken)
 	}
+	if len(circular) > 0 {
+		slog.Warn("package-lock.json: links that only point to each other are ignored", "paths", circular)
+	}
 	return pkgs, folders
 }
 
 // resolveRelations follows the dependencies each entry declares. It returns the
 // names of the direct dependencies and the dependency graph, both by install
-// path. It also marks packages requested by URL, whose "resolved" value can look
-// like a registry tarball.
+// path. It also marks packages installed from the URL a dependent asked for.
 func resolveRelations(lock *lockfile, paths []string, pkgs map[string]*installed) (map[string]string, map[string][]string) {
 	directNames := make(map[string]string)
 	adj := make(map[string][]string)
@@ -221,31 +231,34 @@ func resolveRelations(lock *lockfile, paths []string, pkgs map[string]*installed
 			continue
 		}
 		_, isPackage := pkgs[path]
-		for _, declared := range []map[string]string{e.Dependencies, e.DevDependencies, e.OptionalDependencies, e.PeerDependencies} {
-			for name, spec := range declared {
-				target, found := resolve(lock, path, name)
-				if !found {
-					// npm may leave out optional and peer dependencies, and what
-					// they require.
-					_, required := e.Dependencies[name]
-					_, optional := e.OptionalDependencies[name]
-					if required && !optional && !e.Dev && !e.Optional {
-						missing[name+"@"+spec] = struct{}{}
-					}
-					continue
+		// When a name is declared more than once, npm uses the last of these.
+		declared := make(map[string]string)
+		for _, section := range []map[string]string{e.PeerDependencies, e.Dependencies, e.OptionalDependencies, e.DevDependencies} {
+			maps.Copy(declared, section)
+		}
+		for name, spec := range declared {
+			target, found := resolve(lock, path, name)
+			if !found {
+				// npm may leave out optional and peer dependencies, and what
+				// they require.
+				_, required := e.Dependencies[name]
+				_, optional := e.OptionalDependencies[name]
+				if required && !optional && !e.Dev && !e.Optional {
+					missing[name+"@"+spec] = struct{}{}
 				}
-				to, ok := pkgs[target]
-				if !ok { // a local folder
-					continue
-				}
-				if !registrySpec(spec) {
-					to.unregistered = true
-				}
-				if !isPackage {
-					directNames[target] = to.name
-				} else if !e.Dev {
-					adj[path] = append(adj[path], target)
-				}
+				continue
+			}
+			to, ok := pkgs[target]
+			if !ok { // a local folder
+				continue
+			}
+			if installedFromSpec(spec, lock.Packages[target].Resolved) {
+				to.unregistered = true
+			}
+			if !isPackage {
+				directNames[target] = to.name
+			} else if !e.Dev {
+				adj[path] = append(adj[path], target)
 			}
 		}
 	}
@@ -328,6 +341,27 @@ func packagePURL(name, version string) string {
 // npm omits it for bundled packages and with omit-lockfile-registry-resolved.
 func fromRegistry(resolved string) bool {
 	return resolved == "" || strings.HasPrefix(resolved, "https://") || strings.HasPrefix(resolved, "http://")
+}
+
+// installedFromSpec reports whether a package was installed from the URL, git
+// repository or file that spec names. npm may have used another dependent's spec
+// or an override instead, so "resolved" decides when it is present.
+func installedFromSpec(spec, resolved string) bool {
+	if registrySpec(spec) {
+		return false
+	}
+	if resolved == "" {
+		return true
+	}
+	want, err := url.Parse(spec)
+	if err != nil {
+		return true
+	}
+	got, err := url.Parse(resolved)
+	if err != nil {
+		return true
+	}
+	return strings.EqualFold(want.Host, got.Host) && want.Path == got.Path && want.RawQuery == got.RawQuery
 }
 
 // registrySpec reports whether a declared dependency names a registry package:

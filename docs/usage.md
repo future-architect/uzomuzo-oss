@@ -154,6 +154,8 @@ These packages are not evaluated, and a log line on stderr says so:
 - workspaces and linked folders themselves (their dependencies are evaluated)
 - packages from git, a local file or a URL, because the registry may have a different package with the same name
 
+When nothing is left to evaluate, for example because the project has only development dependencies, the scan exits with code 0, also with `--fail-on`, and prints `scan: 0 dependencies evaluated from package-lock.json, ...` on stderr whatever the log level is.
+
 To evaluate them as well, generate an SBOM (`trivy fs . --format cyclonedx --include-dev-deps`) and use `--sbom` with `--show-transitive`. A warning also lists packages that the lockfile requires but does not contain, and entries without a name or version. For yarn, pnpm and other lockfiles, an SBOM is the only way.
 
 ### GitHub Actions Workflow Input

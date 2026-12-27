@@ -55,6 +55,11 @@ func TestDetectFileParser(t *testing.T) {
 			wantParser: "package-lock.json",
 		},
 		{
+			name:       "CycloneDX SBOM named package-lock.json",
+			filePath:   "testdata/sbom-named-as-lockfile/package-lock.json",
+			wantParser: "CycloneDX SBOM",
+		},
+		{
 			name:       "package.json falls through",
 			filePath:   "testdata/npm/package.json",
 			wantParser: "",

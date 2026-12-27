@@ -26,8 +26,8 @@ const goModSniffPrefixLen = 512
 //
 // Detection order:
 //  1. go.mod — by exact filename, OR by content sniffing ("module " directive in first 512 bytes)
-//  2. package-lock.json — by exact filename → parsers["npmlock"]
-//  3. .json with CycloneDX bomFormat header → parsers["sbom"]
+//  2. .json with CycloneDX bomFormat header → parsers["sbom"]
+//  3. package-lock.json — by exact filename → parsers["npmlock"]
 //  4. Unrecognized → (nil, nil, nil)
 func DetectFileParser(filePath string, parsers map[string]depparser.DependencyParser) (depparser.DependencyParser, []byte, error) {
 	// Fast path: exact filename match.
@@ -39,10 +39,6 @@ func DetectFileParser(filePath string, parsers map[string]depparser.DependencyPa
 	// This catches renamed files (e.g., "vuls-go.mod", "my-project-go.mod").
 	if looksLikeGoMod(filePath) {
 		return readGoMod(filePath, parsers)
-	}
-
-	if filepath.Base(filePath) == npmlock.FileName {
-		return readPackageLock(filePath, parsers)
 	}
 
 	if strings.HasSuffix(filePath, ".json") {
@@ -73,6 +69,10 @@ func DetectFileParser(filePath string, parsers map[string]depparser.DependencyPa
 			}
 			return parser, data, nil
 		}
+	}
+
+	if filepath.Base(filePath) == npmlock.FileName {
+		return readPackageLock(filePath, parsers)
 	}
 
 	return nil, nil, nil

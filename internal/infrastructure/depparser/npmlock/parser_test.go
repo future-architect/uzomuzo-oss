@@ -149,6 +149,29 @@ func TestParser_Parse(t *testing.T) {
 			map[string]depparser.DependencyRelation{},
 		},
 		{
+			"a peer dependency on git that npm did not use",
+			[]byte(`{"lockfileVersion": 3, "packages": {
+				"": {"dependencies": {"foo": "^1.0.0", "b": "1"}, "peerDependencies": {"foo": "github:example/foo"}},
+				"node_modules/foo": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz"},
+				"node_modules/b": {"version": "1.0.0", "peerDependencies": {"foo": "https://example.com/foo.tgz"}}}}`),
+			map[string]depparser.DependencyRelation{"pkg:npm/foo@1.0.0": depparser.RelationDirect, "pkg:npm/b@1.0.0": depparser.RelationDirect},
+		},
+		{
+			"a URL dependency that an override replaced with a registry version",
+			[]byte(`{"lockfileVersion": 3, "packages": {
+				"": {"dependencies": {"a": "https://example.com/a.tgz"}},
+				"node_modules/a": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"}}}`),
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": depparser.RelationDirect},
+		},
+		{
+			"resolved spells the requested URL differently, or is absent",
+			[]byte(`{"lockfileVersion": 3, "packages": {
+				"": {"dependencies": {"a": "https://EXAMPLE.com/%61.tgz#sha", "b": "github:example/b"}},
+				"node_modules/a": {"version": "1.0.0", "resolved": "https://example.com/a.tgz"},
+				"node_modules/b": {"version": "1.0.0"}}}`),
+			map[string]depparser.DependencyRelation{},
+		},
+		{
 			"project without dependencies",
 			[]byte(`{"lockfileVersion": 3, "packages": {"": {"name": "example-app"}}}`),
 			map[string]depparser.DependencyRelation{},
@@ -189,7 +212,7 @@ func TestParser_Parse_LogsWhatIsLeftOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`development dependencies are not evaluated" count=1 production=10`, // eslint
+		`development dependencies are not evaluated" count=1`, // eslint
 		`workspaces and linked folders are not evaluated themselves, only their dependencies" count=2`,
 		`packages="[from-git@3.0.0 from-tarball@1.0.0]"`,
 	} {
@@ -241,7 +264,7 @@ func TestParser_Parse_WarnsAboutIncompleteLockfile(t *testing.T) {
 	tests := []struct {
 		name    string
 		data    string
-		wantLog string // "" means no log
+		wantLog string // "" means no warning
 	}{
 		{
 			"required package without an entry",
@@ -264,19 +287,24 @@ func TestParser_Parse_WarnsAboutIncompleteLockfile(t *testing.T) {
 			"paths=[node_modules/lib]",
 		},
 		{
+			"link to a link that leads to a folder",
+			`{"lockfileVersion": 3, "packages": {"": {}, "node_modules/a": {"resolved": "node_modules/b", "link": true}, "node_modules/b": {"resolved": "lib", "link": true}, "lib": {}}}`,
+			"",
+		},
+		{
+			"link to a link without an entry behind it",
+			`{"lockfileVersion": 3, "packages": {"": {}, "node_modules/a": {"resolved": "node_modules/b", "link": true}, "node_modules/b": {"resolved": "lib", "link": true}}}`,
+			`linked folders have no entry, so their dependencies are not evaluated; the lockfile may be out of date" paths="[node_modules/a node_modules/b]"`,
+		},
+		{
 			"link to itself",
 			`{"lockfileVersion": 3, "packages": {"": {"dependencies": {"lib": "file:lib"}}, "node_modules/lib": {"resolved": "node_modules/lib", "link": true}}}`,
-			"paths=[node_modules/lib]",
+			`links that only point to each other are ignored" paths=[node_modules/lib]`,
 		},
 		{
 			"git package that is only a development dependency",
 			`{"lockfileVersion": 3, "packages": {"": {"devDependencies": {"a": "github:example/a"}}, "node_modules/a": {"version": "1.0.0", "dev": true}}}`,
 			"packages=[a@1.0.0]",
-		},
-		{
-			"only development dependencies",
-			`{"lockfileVersion": 3, "packages": {"": {"devDependencies": {"a": "1"}}, "node_modules/a": {"version": "1.0.0", "dev": true}}}`,
-			`level=WARN msg="package-lock.json: development dependencies are not evaluated" count=1 production=0`,
 		},
 		{
 			"entry without a version",
@@ -299,7 +327,7 @@ func TestParser_Parse_WarnsAboutIncompleteLockfile(t *testing.T) {
 			if tt.wantLog != "" && !strings.Contains(logs.String(), "level=WARN") {
 				t.Errorf("logs = %q, want a warning", logs.String())
 			}
-			if tt.wantLog == "" && logs.Len() > 0 || !strings.Contains(logs.String(), tt.wantLog) {
+			if tt.wantLog == "" && strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), tt.wantLog) {
 				t.Errorf("logs = %q, want %q", logs.String(), tt.wantLog)
 			}
 		})
