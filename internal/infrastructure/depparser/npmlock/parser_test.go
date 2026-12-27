@@ -159,9 +159,35 @@ func TestParser_Parse(t *testing.T) {
 		{
 			"a URL dependency that an override replaced with a registry version",
 			[]byte(`{"lockfileVersion": 3, "packages": {
-				"": {"dependencies": {"a": "https://example.com/a.tgz"}},
-				"node_modules/a": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"}}}`),
-			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": depparser.RelationDirect},
+				"": {"dependencies": {"b": "1"}},
+				"node_modules/a": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"},
+				"node_modules/b": {"version": "1.0.0", "dependencies": {"a": "https://example.com/a.tgz"}}}}`),
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": depparser.RelationTransitive, "pkg:npm/b@1.0.0": depparser.RelationDirect},
+		},
+		{
+			"a peer dependency on a git address that is not a valid URL",
+			[]byte(`{"lockfileVersion": 3, "packages": {
+				"": {"dependencies": {"foo": "1", "b": "1"}},
+				"node_modules/foo": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz"},
+				"node_modules/b": {"version": "1.0.0", "peerDependencies": {"foo": "git+ssh://git@github.com:org/foo.git"}}}}`),
+			map[string]depparser.DependencyRelation{"pkg:npm/foo@1.0.0": depparser.RelationDirect, "pkg:npm/b@1.0.0": depparser.RelationDirect},
+		},
+		{
+			"a URL that npm rewrote to a mirror",
+			[]byte(`{"lockfileVersion": 3, "packages": {
+				"": {"dependencies": {"a": "https://archives.example/vendor/a.tgz?rev=7"}},
+				"node_modules/a": {"version": "1.0.0", "resolved": "https://mirror.example/vendor/a.tgz"}}}`),
+			map[string]depparser.DependencyRelation{},
+		},
+		{
+			"a linked folder inside another project's node_modules",
+			[]byte(`{"lockfileVersion": 3, "packages": {
+				"": {"dependencies": {"a": "file:../other/node_modules/lib"}},
+				"../other/node_modules/lib": {"version": "1.0.0", "dependencies": {"child": "1"}},
+				"../other/node_modules/lib/node_modules/child": {"version": "1.0.0"},
+				"node_modules/a": {"resolved": "node_modules/b", "link": true},
+				"node_modules/b": {"resolved": "../other/node_modules/lib", "link": true}}}`),
+			map[string]depparser.DependencyRelation{"pkg:npm/child@1.0.0": depparser.RelationDirect},
 		},
 		{
 			"resolved spells the requested URL differently, or is absent",
@@ -300,6 +326,11 @@ func TestParser_Parse_WarnsAboutIncompleteLockfile(t *testing.T) {
 			"link to itself",
 			`{"lockfileVersion": 3, "packages": {"": {"dependencies": {"lib": "file:lib"}}, "node_modules/lib": {"resolved": "node_modules/lib", "link": true}}}`,
 			`links that only point to each other are ignored" paths=[node_modules/lib]`,
+		},
+		{
+			"git package without a resolved value",
+			`{"lockfileVersion": 3, "packages": {"": {"dependencies": {"b": "github:example/b"}}, "node_modules/b": {"version": "1.0.0"}}}`,
+			"packages=[b@1.0.0]",
 		},
 		{
 			"git package that is only a development dependency",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/future-architect/uzomuzo-oss/internal/domain/depparser"
@@ -53,11 +54,6 @@ func TestDetectFileParser(t *testing.T) {
 			name:       "package-lock.json",
 			filePath:   "testdata/npm/package-lock.json",
 			wantParser: "package-lock.json",
-		},
-		{
-			name:       "CycloneDX SBOM named package-lock.json",
-			filePath:   "testdata/sbom-named-as-lockfile/package-lock.json",
-			wantParser: "CycloneDX SBOM",
 		},
 		{
 			name:       "package.json falls through",
@@ -181,6 +177,37 @@ func TestDetectFileParser_ContentSniffing(t *testing.T) {
 			}
 			if !tt.wantParser && parser != nil {
 				t.Errorf("expected nil parser, got %q", parser.FormatName())
+			}
+		})
+	}
+}
+
+// The name package-lock.json is decided by the top-level keys, wherever they are.
+func TestDetectFileParser_PackageLockContent(t *testing.T) {
+	parsers := map[string]depparser.DependencyParser{
+		"sbom":    &stubParser{name: "CycloneDX SBOM"},
+		"npmlock": &stubParser{name: "package-lock.json"},
+	}
+	filler := strings.Repeat("x", 600)
+	tests := []struct {
+		name, data, want string
+	}{
+		{"nested bomFormat in a lockfile", `{"packages": {"": {"bin": {"bomFormat": "CycloneDX"}, "license": "` + filler + `"}}, "lockfileVersion": 3}`, "package-lock.json"},
+		{"bomFormat after the first 512 bytes", `{"components": [{"name": "` + filler + `"}], "bomFormat": "CycloneDX"}`, "CycloneDX SBOM"},
+		{"broken JSON", `{`, "package-lock.json"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "package-lock.json")
+			if err := os.WriteFile(path, []byte(tt.data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			parser, data, err := infradepparser.DetectFileParser(path, parsers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if parser == nil || parser.FormatName() != tt.want || string(data) != tt.data {
+				t.Errorf("parser = %v, want %s", parser, tt.want)
 			}
 		})
 	}

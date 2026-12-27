@@ -165,29 +165,35 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, in
 	pkgs := make(map[string]*installed, len(paths))
 	folders := 0
 	var unreadable, broken, circular []string
+	linked := make(map[string]struct{}) // folders that links lead to
+	for _, path := range paths {
+		target, ok := path, true
+		for range paths { // a longer chain has a loop
+			if !ok || !lock.Packages[target].Link {
+				break
+			}
+			target = lock.Packages[target].Resolved
+			_, ok = lock.Packages[target]
+			ok = ok && target != ""
+		}
+		switch {
+		case !ok:
+			broken = append(broken, path)
+		case lock.Packages[target].Link:
+			circular = append(circular, path)
+		case target != path:
+			linked[target] = struct{}{}
+		}
+	}
 	for _, path := range paths {
 		e := lock.Packages[path]
-		name, isInstalled := installName(path)
-		if !isInstalled {
-			if path != "" {
-				folders++
-			}
+		if e.Link { // the folder it points to has its own entry
 			continue
 		}
-		if e.Link { // the folder it points to has its own entry
-			target, ok := e, true
-			for range paths { // a longer chain has a loop
-				if !target.Link || !ok {
-					break
-				}
-				next := target.Resolved
-				target, ok = lock.Packages[next]
-				ok = ok && next != ""
-			}
-			if !ok {
-				broken = append(broken, path)
-			} else if target.Link {
-				circular = append(circular, path)
+		name, isInstalled := installName(path)
+		if _, isLinked := linked[path]; isLinked || !isInstalled {
+			if path != "" {
+				folders++
 			}
 			continue
 		}
@@ -353,15 +359,14 @@ func installedFromSpec(spec, resolved string) bool {
 	if resolved == "" {
 		return true
 	}
+	// Git and file specs never resolve to a tarball URL, see fromRegistry.
 	want, err := url.Parse(spec)
-	if err != nil {
-		return true
+	if err != nil || want.Scheme != "https" && want.Scheme != "http" {
+		return false
 	}
+	// With replace-registry-host npm changes the host and drops the query.
 	got, err := url.Parse(resolved)
-	if err != nil {
-		return true
-	}
-	return strings.EqualFold(want.Host, got.Host) && want.Path == got.Path && want.RawQuery == got.RawQuery
+	return err != nil || want.Path == got.Path
 }
 
 // registrySpec reports whether a declared dependency names a registry package:

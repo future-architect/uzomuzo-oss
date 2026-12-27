@@ -5,6 +5,7 @@ package depparser
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -26,8 +27,8 @@ const goModSniffPrefixLen = 512
 //
 // Detection order:
 //  1. go.mod — by exact filename, OR by content sniffing ("module " directive in first 512 bytes)
-//  2. .json with CycloneDX bomFormat header → parsers["sbom"]
-//  3. package-lock.json — by exact filename → parsers["npmlock"]
+//  2. package-lock.json — by exact filename → parsers["npmlock"], or parsers["sbom"] when it holds a CycloneDX SBOM
+//  3. .json with CycloneDX bomFormat header → parsers["sbom"]
 //  4. Unrecognized → (nil, nil, nil)
 func DetectFileParser(filePath string, parsers map[string]depparser.DependencyParser) (depparser.DependencyParser, []byte, error) {
 	// Fast path: exact filename match.
@@ -39,6 +40,10 @@ func DetectFileParser(filePath string, parsers map[string]depparser.DependencyPa
 	// This catches renamed files (e.g., "vuls-go.mod", "my-project-go.mod").
 	if looksLikeGoMod(filePath) {
 		return readGoMod(filePath, parsers)
+	}
+
+	if filepath.Base(filePath) == npmlock.FileName {
+		return readPackageLock(filePath, parsers)
 	}
 
 	if strings.HasSuffix(filePath, ".json") {
@@ -71,10 +76,6 @@ func DetectFileParser(filePath string, parsers map[string]depparser.DependencyPa
 		}
 	}
 
-	if filepath.Base(filePath) == npmlock.FileName {
-		return readPackageLock(filePath, parsers)
-	}
-
 	return nil, nil, nil
 }
 
@@ -91,11 +92,23 @@ func readGoMod(filePath string, parsers map[string]depparser.DependencyParser) (
 	return parser, data, nil
 }
 
-// readPackageLock reads the file and returns the package-lock.json parser.
+// readPackageLock reads the file and returns the package-lock.json parser, or
+// the SBOM parser when the content is a CycloneDX SBOM.
 func readPackageLock(filePath string, parsers map[string]depparser.DependencyParser) (depparser.DependencyParser, []byte, error) {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read file '%s': %w", filePath, err)
+	}
+	var header struct {
+		BOMFormat string `json:"bomFormat"`
+	}
+	// The npm parser reports broken JSON.
+	if err := json.Unmarshal(data, &header); err == nil && header.BOMFormat == "CycloneDX" {
+		parser, ok := parsers["sbom"]
+		if !ok {
+			return nil, nil, fmt.Errorf("SBOM parser not available")
+		}
+		return parser, data, nil
 	}
 	parser, ok := parsers["npmlock"]
 	if !ok {

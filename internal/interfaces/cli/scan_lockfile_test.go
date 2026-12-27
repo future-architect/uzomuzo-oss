@@ -160,13 +160,17 @@ func TestPackageLockEndToEnd(t *testing.T) {
 // the log level.
 func TestPackageLockNothingEvaluatedNotice(t *testing.T) {
 	const notice = "scan: 0 dependencies evaluated from package-lock.json"
+	policy, err := scan.ParseFailPolicy("eol-confirmed")
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name string
 		data string
-		want bool
+		want int
 	}{
-		{"only development dependencies", `{"lockfileVersion": 3, "packages": {"": {"devDependencies": {"a": "1"}}, "node_modules/a": {"version": "1.0.0", "dev": true}}}`, true},
-		{"one production dependency", `{"lockfileVersion": 3, "packages": {"": {"dependencies": {"a": "1"}}, "node_modules/a": {"version": "1.0.0"}}}`, false},
+		{"only development dependencies", `{"lockfileVersion": 3, "packages": {"": {"devDependencies": {"a": "1"}}, "node_modules/a": {"version": "1.0.0", "dev": true}}}`, 1},
+		{"one production dependency", `{"lockfileVersion": 3, "packages": {"": {"dependencies": {"a": "1"}}, "node_modules/a": {"version": "1.0.0"}}}`, 0},
 	}
 	parsers := map[string]depparser.DependencyParser{"npmlock": &npmlock.Parser{}}
 	for _, tt := range tests {
@@ -186,16 +190,16 @@ func TestPackageLockNothingEvaluatedNotice(t *testing.T) {
 				opts := ScanOptions{Format: FormatTable, ProcessingOptions: ProcessingOptions{Filename: filename}}
 				_, stderr := captureStdoutStderr(t, func() {
 					if filename == "" {
-						err = runScanAutoDetect(context.Background(), svc, opts, parsers, scan.FailPolicy{})
+						err = runScanAutoDetect(context.Background(), svc, opts, parsers, policy)
 					} else {
-						err = runScanFile(context.Background(), svc, opts, parsers, scan.FailPolicy{}, infradepparser.DetectFileParser, nil, nil, scanapp.ActionsConfig{})
+						err = runScanFile(context.Background(), svc, opts, parsers, policy, infradepparser.DetectFileParser, nil, nil, scanapp.ActionsConfig{})
 					}
 				})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := strings.Contains(stderr, notice); got != tt.want {
-					t.Errorf("notice = %v, want %v:\n%s", got, tt.want, stderr)
+				if got := strings.Count(stderr, notice); got != tt.want {
+					t.Errorf("notices = %d, want %d:\n%s", got, tt.want, stderr)
 				}
 			})
 		}
