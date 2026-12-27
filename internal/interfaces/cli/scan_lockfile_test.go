@@ -11,6 +11,8 @@ import (
 	scanapp "github.com/future-architect/uzomuzo-oss/internal/application/scan"
 	"github.com/future-architect/uzomuzo-oss/internal/domain/depparser"
 	"github.com/future-architect/uzomuzo-oss/internal/domain/scan"
+	infradepparser "github.com/future-architect/uzomuzo-oss/internal/infrastructure/depparser"
+	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/depparser/npmlock"
 )
 
 // onePackageParser returns one direct dependency without a declaration line.
@@ -111,6 +113,43 @@ func TestPackageLockSARIFLocation(t *testing.T) {
 			locs := log.Runs[0].Results[0].Locations
 			if len(locs) != 1 || locs[0].PhysicalLocation.ArtifactLocation.URI != "package-lock.json" || locs[0].PhysicalLocation.Region != nil {
 				t.Errorf("locations = %+v, want package-lock.json without a region", locs)
+			}
+		})
+	}
+}
+
+// The real detector and parser, with both ways to name the file.
+func TestPackageLockEndToEnd(t *testing.T) {
+	data, err := os.ReadFile("../../infrastructure/depparser/testdata/npm/package-lock.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("package-lock.json", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parsers := map[string]depparser.DependencyParser{"npmlock": &npmlock.Parser{}}
+	for _, name := range []string{"auto-detect", "--file"} {
+		t.Run(name, func(t *testing.T) {
+			source := &sarifInputSource{}
+			svc, err := scanapp.NewService(application.NewAnalysisService(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := ScanOptions{Format: FormatTable}
+			captureStdoutStderr(t, func() {
+				if name == "--file" {
+					opts.Filename = "package-lock.json"
+					err = runScanFile(context.Background(), svc, opts, parsers, scan.FailPolicy{}, infradepparser.DetectFileParser, nil, nil, scanapp.ActionsConfig{})
+				} else {
+					err = runScanAutoDetect(context.Background(), svc, opts, parsers, scan.FailPolicy{})
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"pkg:npm/express@4.18.2"}; !reflect.DeepEqual(source.inputs, want) {
+				t.Errorf("evaluated %v, want %v", source.inputs, want)
 			}
 		})
 	}

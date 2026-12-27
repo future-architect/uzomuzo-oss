@@ -123,6 +123,31 @@ func TestParser_Parse(t *testing.T) {
 			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": depparser.RelationDirect, "pkg:npm/version@2.0.0": depparser.RelationTransitive},
 		},
 		{
+			"a scope named like the install folder",
+			[]byte(`{"lockfileVersion": 3, "packages": {
+				"": {"dependencies": {"@node_modules/demo": "1", "demo": "1"}},
+				"node_modules/@node_modules/demo": {"version": "1.0.0"},
+				"node_modules/demo": {"version": "1.0.0"}}}`),
+			map[string]depparser.DependencyRelation{"pkg:npm/%40node_modules/demo@1.0.0": depparser.RelationDirect, "pkg:npm/demo@1.0.0": depparser.RelationDirect},
+		},
+		{
+			"a direct git package does not make its registry namesake direct",
+			[]byte(`{"lockfileVersion": 3, "packages": {
+				"": {"dependencies": {"foo": "github:example/foo", "b": "1"}},
+				"node_modules/foo": {"version": "1.0.0", "resolved": "git+ssh://git@github.com/example/foo.git#abc"},
+				"node_modules/b": {"version": "1.0.0", "dependencies": {"foo": "1"}},
+				"node_modules/b/node_modules/foo": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/foo/-/foo-1.0.0.tgz"}}}`),
+			map[string]depparser.DependencyRelation{"pkg:npm/b@1.0.0": depparser.RelationDirect, "pkg:npm/foo@1.0.0": depparser.RelationTransitive},
+		},
+		{
+			"a URL dependency of an entry without a version",
+			[]byte(`{"lockfileVersion": 3, "packages": {
+				"": {"dependencies": {"local": "file:local.tgz"}},
+				"node_modules/local": {"resolved": "file:local.tgz", "dependencies": {"child": "https://example.com/child.tgz"}},
+				"node_modules/child": {"version": "1.0.0", "resolved": "https://example.com/child.tgz"}}}`),
+			map[string]depparser.DependencyRelation{},
+		},
+		{
 			"project without dependencies",
 			[]byte(`{"lockfileVersion": 3, "packages": {"": {"name": "example-app"}}}`),
 			map[string]depparser.DependencyRelation{},
@@ -133,6 +158,9 @@ func TestParser_Parse(t *testing.T) {
 			deps, err := (&Parser{}).Parse(context.Background(), tt.data)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if len(deps) != len(tt.want) {
+				t.Errorf("%d dependencies, want %d without duplicates: %+v", len(deps), len(tt.want), deps)
 			}
 			got := make(map[string]depparser.DependencyRelation, len(deps))
 			for _, d := range deps {
@@ -160,7 +188,7 @@ func TestParser_Parse_LogsWhatIsLeftOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`development dependencies are not evaluated" count=1 evaluated=10`, // eslint
+		`development dependencies are not evaluated" count=1 production=10`, // eslint
 		`workspaces and linked folders are not evaluated themselves, only their dependencies" count=2`,
 		`packages="[from-git@3.0.0 from-tarball@1.0.0]"`,
 	} {
@@ -171,13 +199,16 @@ func TestParser_Parse_LogsWhatIsLeftOut(t *testing.T) {
 }
 
 func TestParser_Parse_ViaParents(t *testing.T) {
-	// The nested copy of c belongs to b, so a does not pull it in. A git
-	// package is not evaluated but still named as a parent.
+	// The nested copy of c belongs to b, so a does not pull it in, although both
+	// have a copy of x@1.0.0. A git package is not evaluated but still named as a
+	// parent.
 	data := []byte(`{"lockfileVersion": 3, "packages": {
 		"": {"dependencies": {"a": "1", "b": "1", "g": "github:example/g"}},
-		"node_modules/a": {"version": "1.0.0", "dependencies": {"c": "1", "alias": "npm:real@1"}},
+		"node_modules/a": {"version": "1.0.0", "dependencies": {"x": "1", "alias": "npm:real@1"}},
+		"node_modules/x": {"version": "1.0.0", "dependencies": {"c": "*"}},
 		"node_modules/alias": {"name": "real", "version": "1.0.0"},
-		"node_modules/b": {"version": "1.0.0", "dependencies": {"c": "2"}},
+		"node_modules/b": {"version": "1.0.0", "dependencies": {"x": "1"}},
+		"node_modules/b/node_modules/x": {"version": "1.0.0", "dependencies": {"c": "*"}},
 		"node_modules/b/node_modules/c": {"version": "2.0.0"},
 		"node_modules/c": {"version": "1.0.0"},
 		"node_modules/g": {"version": "1.0.0", "resolved": "git+ssh://git@github.com/example/g.git#abc", "dependencies": {"c": "1"}}}}`)
@@ -195,6 +226,7 @@ func TestParser_Parse_ViaParents(t *testing.T) {
 		"pkg:npm/c@1.0.0":    {"a", "g"},
 		"pkg:npm/c@2.0.0":    {"b"},
 		"pkg:npm/real@1.0.0": {"a"},
+		"pkg:npm/x@1.0.0":    {"a", "b"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %v\nwant %v", got, want)
@@ -218,9 +250,14 @@ func TestParser_Parse_WarnsAboutIncompleteLockfile(t *testing.T) {
 			"",
 		},
 		{
+			"link to a folder without an entry",
+			`{"lockfileVersion": 3, "packages": {"": {"dependencies": {"lib": "file:packages/lib"}}, "node_modules/lib": {"resolved": "packages/lib", "link": true}}}`,
+			"paths=[node_modules/lib]",
+		},
+		{
 			"only development dependencies",
 			`{"lockfileVersion": 3, "packages": {"": {"devDependencies": {"a": "1"}}, "node_modules/a": {"version": "1.0.0", "dev": true}}}`,
-			`level=WARN msg="package-lock.json: development dependencies are not evaluated" count=1 evaluated=0`,
+			`level=WARN msg="package-lock.json: development dependencies are not evaluated" count=1 production=0`,
 		},
 		{
 			"entry without a version",

@@ -163,6 +163,7 @@ func TestCategorizeFileLines_Warnings(t *testing.T) {
 			[]string{"2 of 2 lines", `line 3, "express@^4.18.2:"`, "package-lock.json", "--sbom -"}},
 		{"minified JSON has one very long line", `{"a":"` + strings.Repeat("x", 100_000) + `"}`, 0,
 			[]string{"line 1 is too long", "package-lock.json", "--sbom -"}},
+		{"exactly half of the lines are bad", "# comment\npkg:npm/a@1\nbad\n", 1, nil},
 		{"a few bad lines in a PURL list still warn one by one", "pkg:npm/a@1\nbad\npkg:npm/b@1\nworse\npkg:npm/c@1\n", 2, nil},
 	}
 	for _, tt := range tests {

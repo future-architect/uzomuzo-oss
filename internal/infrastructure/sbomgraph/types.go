@@ -355,15 +355,16 @@ func BuildAdjacencyList(deps []Dependency, refMap map[string]string) map[string]
 	return adj
 }
 
-// ResolveViaParents maps each PURL reachable from a direct dependency to the
-// sorted names of the direct dependencies that pull it in. directNames maps the
-// PURL of every direct dependency to the name to report; direct dependencies
-// themselves have no entry in the result. adj is a PURL → []PURL adjacency list.
+// ResolveViaParents maps each node reachable from a direct dependency to the
+// sorted names of the direct dependencies that pull it in. A node is a PURL, or
+// any other key that adj and directNames share. directNames maps every direct
+// dependency to the name to report; direct dependencies have no entry in the
+// result.
 func ResolveViaParents(adj map[string][]string, directNames map[string]string) map[string][]string {
 	via := make(map[string][]string)
-	for directPURL, name := range directNames {
-		visited := map[string]bool{directPURL: true}
-		queue := []string{directPURL}
+	for direct, name := range directNames {
+		visited := map[string]bool{direct: true}
+		queue := []string{direct}
 		for len(queue) > 0 {
 			curr := queue[0]
 			queue = queue[1:]
@@ -379,8 +380,8 @@ func ResolveViaParents(adj map[string][]string, directNames map[string]string) m
 			}
 		}
 	}
-	for purl := range via {
-		sort.Strings(via[purl])
+	for node := range via {
+		sort.Strings(via[node])
 	}
 	return via
 }

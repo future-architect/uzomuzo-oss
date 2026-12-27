@@ -22,7 +22,7 @@ import (
 const FileName = "package-lock.json"
 
 // nodeModules is the folder npm installs packages into.
-const nodeModules = "node_modules/"
+const nodeModules = "node_modules"
 
 // lockfile is the part of a version 2 or 3 package-lock.json this parser reads.
 type lockfile struct {
@@ -48,9 +48,10 @@ type entry struct {
 
 // installed is a package npm installs below a node_modules folder.
 type installed struct {
-	name, version, purl string
-	dev                 bool
-	unregistered        bool // from git, a local file or a plain URL
+	name, version string
+	purl          string // "" when the entry has no valid name or version
+	dev           bool
+	unregistered  bool // from git, a local file or a plain URL
 }
 
 func (p *installed) id() string { return p.name + "@" + p.version }
@@ -75,7 +76,7 @@ func (p *Parser) Parse(ctx context.Context, data []byte) ([]depparser.ParsedDepe
 	paths := slices.Sorted(maps.Keys(lock.Packages))
 	pkgs, folders := collectInstalled(lock, paths)
 	directNames, adj := resolveRelations(lock, paths, pkgs)
-	viaParents := sbomgraph.ResolveViaParents(adj, directNames)
+	directPURLs, viaParents := relationsByPURL(pkgs, directNames, sbomgraph.ResolveViaParents(adj, directNames))
 
 	var deps []depparser.ParsedDependency
 	kept := make(map[string]struct{})
@@ -83,7 +84,7 @@ func (p *Parser) Parse(ctx context.Context, data []byte) ([]depparser.ParsedDepe
 	unregistered := make(map[string]struct{})
 	for _, path := range paths {
 		pkg, ok := pkgs[path]
-		if !ok {
+		if !ok || pkg.purl == "" {
 			continue
 		}
 		if pkg.dev {
@@ -105,10 +106,10 @@ func (p *Parser) Parse(ctx context.Context, data []byte) ([]depparser.ParsedDepe
 			Version:   pkg.version,
 			Relation:  depparser.RelationTransitive,
 		}
-		if _, ok := directNames[pkg.purl]; ok {
+		if _, ok := directPURLs[pkg.purl]; ok {
 			dep.Relation = depparser.RelationDirect
 		} else {
-			dep.ViaParents = viaParents[pkg.purl]
+			dep.ViaParents = slices.Sorted(maps.Keys(viaParents[pkg.purl]))
 		}
 		deps = append(deps, dep)
 	}
@@ -122,7 +123,7 @@ func (p *Parser) Parse(ctx context.Context, data []byte) ([]depparser.ParsedDepe
 		if len(kept) == 0 { // an empty result must not look like a clean one
 			level = slog.LevelWarn
 		}
-		slog.Log(ctx, level, "package-lock.json: development dependencies are not evaluated", "count", len(dev), "evaluated", len(kept))
+		slog.Log(ctx, level, "package-lock.json: development dependencies are not evaluated", "count", len(dev), "production", len(kept))
 	}
 	if folders > 0 {
 		slog.Info("package-lock.json: workspaces and linked folders are not evaluated themselves, only their dependencies", "count", folders)
@@ -166,55 +167,60 @@ func decode(data []byte) (*lockfile, error) {
 func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, int) {
 	pkgs := make(map[string]*installed, len(paths))
 	folders := 0
-	var unreadable []string
+	var unreadable, broken []string
 	for _, path := range paths {
 		e := lock.Packages[path]
-		if !isInstallPath(path) {
+		name, isInstalled := installName(path)
+		if !isInstalled {
 			if path != "" {
 				folders++
 			}
 			continue
 		}
 		if e.Link { // the folder it points to has its own entry
+			if _, ok := lock.Packages[e.Resolved]; !ok {
+				broken = append(broken, path)
+			}
 			continue
 		}
-		name := e.Name
-		if name == "" {
-			name = path[strings.LastIndex(path, nodeModules)+len(nodeModules):]
+		if e.Name != "" {
+			name = e.Name
 		}
-		purl := packagePURL(name, e.Version)
-		if purl == "" {
-			unreadable = append(unreadable, path)
-			continue
-		}
-		pkgs[path] = &installed{
+		pkg := &installed{
 			name:         name,
 			version:      e.Version,
-			purl:         purl,
+			purl:         packagePURL(name, e.Version),
 			dev:          e.Dev,
 			unregistered: !fromRegistry(e.Resolved),
 		}
+		if pkg.purl == "" {
+			unreadable = append(unreadable, path)
+		}
+		pkgs[path] = pkg
 	}
 	if len(unreadable) > 0 {
 		slog.Warn("package-lock.json: entries without a valid name and version are not evaluated", "paths", unreadable)
+	}
+	if len(broken) > 0 {
+		slog.Warn("package-lock.json: linked folders have no entry, so their dependencies are not evaluated; the lockfile may be out of date", "paths", broken)
 	}
 	return pkgs, folders
 }
 
 // resolveRelations follows the dependencies each entry declares. It returns the
-// names of the direct dependencies by PURL and the PURL → []PURL graph. It also
-// marks packages requested by URL, whose "resolved" value can look like a
-// registry tarball.
+// names of the direct dependencies and the dependency graph, both by install
+// path. It also marks packages requested by URL, whose "resolved" value can look
+// like a registry tarball.
 func resolveRelations(lock *lockfile, paths []string, pkgs map[string]*installed) (map[string]string, map[string][]string) {
 	directNames := make(map[string]string)
 	adj := make(map[string][]string)
 	missing := make(map[string]struct{})
 	for _, path := range paths {
 		e := lock.Packages[path]
-		from, isPackage := pkgs[path]
-		if !isPackage && isInstallPath(path) {
-			continue // a link or an unreadable entry
+		if e.Link {
+			continue
 		}
+		_, isPackage := pkgs[path]
 		for _, declared := range []map[string]string{e.Dependencies, e.DevDependencies, e.OptionalDependencies, e.PeerDependencies} {
 			for name, spec := range declared {
 				target, found := resolve(lock, path, name)
@@ -229,18 +235,16 @@ func resolveRelations(lock *lockfile, paths []string, pkgs map[string]*installed
 					continue
 				}
 				to, ok := pkgs[target]
-				if !ok {
+				if !ok { // a local folder
 					continue
 				}
 				if !registrySpec(spec) {
 					to.unregistered = true
 				}
-				if isPackage {
-					if !from.dev {
-						adj[from.purl] = append(adj[from.purl], to.purl)
-					}
-				} else {
-					directNames[to.purl] = to.name
+				if !isPackage {
+					directNames[target] = to.name
+				} else if !e.Dev {
+					adj[path] = append(adj[path], target)
 				}
 			}
 		}
@@ -252,11 +256,33 @@ func resolveRelations(lock *lockfile, paths []string, pkgs map[string]*installed
 	return directNames, adj
 }
 
+// relationsByPURL merges the install paths of each PURL. A copy that is not from
+// a registry says nothing about a registry package with the same PURL.
+func relationsByPURL(pkgs map[string]*installed, directNames map[string]string, viaByPath map[string][]string) (map[string]struct{}, map[string]map[string]struct{}) {
+	direct := make(map[string]struct{})
+	via := make(map[string]map[string]struct{})
+	for path, pkg := range pkgs {
+		if pkg.unregistered {
+			continue
+		}
+		if _, ok := directNames[path]; ok {
+			direct[pkg.purl] = struct{}{}
+		}
+		for _, parent := range viaByPath[path] {
+			if via[pkg.purl] == nil {
+				via[pkg.purl] = make(map[string]struct{})
+			}
+			via[pkg.purl][parent] = struct{}{}
+		}
+	}
+	return direct, via
+}
+
 // resolve finds the install path of a dependency the way Node.js does: in the
 // node_modules folder of the dependent, then in those of its parent folders.
 func resolve(lock *lockfile, from, name string) (string, bool) {
 	for dir := from; ; {
-		candidate := nodeModules + name
+		candidate := nodeModules + "/" + name
 		if dir != "" {
 			candidate = dir + "/" + candidate
 		}
@@ -270,9 +296,16 @@ func resolve(lock *lockfile, from, name string) (string, bool) {
 	}
 }
 
-// isInstallPath reports whether path is below a node_modules folder.
-func isInstallPath(path string) bool {
-	return strings.HasPrefix(path, nodeModules) || strings.Contains(path, "/"+nodeModules)
+// installName returns the name a package is installed under, and false when path
+// is not below a node_modules folder.
+func installName(path string) (string, bool) {
+	parts := strings.Split(path, "/")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if parts[i] == nodeModules {
+			return strings.Join(parts[i+1:], "/"), true
+		}
+	}
+	return "", false
 }
 
 // packagePURL returns the PURL in the form SBOM input uses, or "" when the name

@@ -150,11 +150,11 @@ Packages that the root `package.json`, a workspace or a linked folder lists are 
 
 These packages are not evaluated, and a log line on stderr says so:
 
-- development dependencies
+- packages installed only for development (`dev` in the lockfile)
 - workspaces and linked folders themselves (their dependencies are evaluated)
 - packages from git, a local file or a URL, because the registry may have a different package with the same name
 
-To evaluate them as well, generate an SBOM (`trivy fs . --format cyclonedx --include-dev-deps`) and use `--sbom`. A warning also lists packages that the lockfile requires but does not contain, and entries without a name or version. For yarn, pnpm and other lockfiles, an SBOM is the only way.
+To evaluate them as well, generate an SBOM (`trivy fs . --format cyclonedx --include-dev-deps`) and use `--sbom` with `--show-transitive`. A warning also lists packages that the lockfile requires but does not contain, and entries without a name or version. For yarn, pnpm and other lockfiles, an SBOM is the only way.
 
 ### GitHub Actions Workflow Input
 
@@ -278,7 +278,7 @@ Run:
 
 File mode is designed for large inputs (thousands of lines). `--sample N` (N > 0) enables random sampling. If `--sample` is omitted, the configured default sample size (`APP_SAMPLE_SIZE`) is applied when set; otherwise all entries are processed.
 
-A line that is neither a PURL nor a GitHub URL is skipped with a warning. When more than half of the lines are, uzomuzo treats the file as an unsupported format and stops with one error that lists the supported inputs.
+A line that is neither a PURL nor a GitHub URL is skipped with a warning. When more than half of the lines, not counting blank lines and comments, are like that, uzomuzo treats the file as an unsupported format and stops with one error that lists the supported inputs.
 
 ### Pipe / stdin Input
 
