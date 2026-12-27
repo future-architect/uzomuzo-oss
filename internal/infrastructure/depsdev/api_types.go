@@ -196,6 +196,8 @@ type ReleaseInfo struct {
 	MaxSemverVersion  Version
 	RequestedVersion  Version
 	replacedDefault   Version
+	// notFound is true when the versions endpoint answered 404.
+	notFound bool
 
 	Endpoint string
 	Error    error
@@ -211,7 +213,9 @@ func (r ReleaseInfo) HasAnyVersion() bool {
 		r.RequestedVersion.VersionKey.Version != ""
 }
 
-// BatchResult represents the result of a batch operation
+// BatchResult represents the result of a batch operation.
+// A PURL without a result is one deps.dev answered 404 for, as with NotFound.
+// A result without data means a lookup failed or the two lookups disagreed.
 type BatchResult struct {
 	PURL        string      `json:"purl"`
 	Package     *Package    `json:"package,omitempty"`
@@ -219,6 +223,14 @@ type BatchResult struct {
 	RepoURL     string      `json:"repo_url,omitempty"`
 	Error       *string     `json:"error,omitempty"`
 	ReleaseInfo ReleaseInfo `json:"release_info,omitempty"`
+	// NotFound is true when both the versions and the PURL lookup answered 404.
+	// A nil Package alone can also mean a failed or contradictory lookup.
+	NotFound bool `json:"-"`
+}
+
+// HasData reports whether the lookups gave anything besides the PURL itself.
+func (r *BatchResult) HasData() bool {
+	return r != nil && (r.Package != nil || r.Project != nil || r.RepoURL != "" || r.Error != nil || r.ReleaseInfo.HasAnyVersion())
 }
 
 // AdvisoryKey represents each object within advisoryKeys.

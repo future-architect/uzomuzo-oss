@@ -12,8 +12,10 @@ import (
 
 	"github.com/future-architect/uzomuzo-oss/internal/domain/config"
 
+	"github.com/future-architect/uzomuzo-oss/internal/common"
 	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/crates"
+	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/depsdev"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/github"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/pypi"
 )
@@ -346,5 +348,72 @@ func TestAnalyzeFromPURLs_PopulatesRegistryState(t *testing.T) {
 	}
 	if !a.AllReleasesYanked() {
 		t.Fatalf("expected AllReleasesYanked=true through the production path, got %+v", a.RegistryState)
+	}
+}
+
+// TestEnrichRegistryState_ResolvesDepsDevMiss pins that a deps.dev 404 is marked
+// only when the registry's answer is about the requested package, and that the
+// yank fact itself is recorded either way.
+func TestEnrichRegistryState_ResolvesDepsDevMiss(t *testing.T) {
+	t.Parallel()
+	confirmed, unconfirmed := common.NewConfirmedNotFoundError, common.NewResourceNotFoundError
+	tests := []struct {
+		name, purl, ecosystem string
+		pypiBody, cratesBody  string
+		newError              func(string) *common.ScorecardError
+		fromOtherHost         bool
+		want                  bool
+	}{
+		{name: "pypi same project", purl: "pkg:pypi/python-apt", ecosystem: "pypi", pypiBody: `{"info":{"name":"Python_Apt","yanked":true}}`, newError: confirmed, want: true},
+		{name: "pypi other project", purl: "pkg:pypi/requests", ecosystem: "pypi", pypiBody: `{"info":{"name":"urllib3","yanked":true}}`, newError: confirmed},
+		{name: "pypi other host", purl: "pkg:pypi/python-apt", ecosystem: "pypi", pypiBody: `{"info":{"name":"python-apt","yanked":true}}`, newError: confirmed, fromOtherHost: true},
+		{name: "pypi deps.dev did not answer", purl: "pkg:pypi/python-apt", ecosystem: "pypi", pypiBody: `{"info":{"name":"python-apt","yanked":true}}`, newError: unconfirmed},
+		{name: "cargo same crate", purl: "pkg:cargo/two_words", ecosystem: "cargo", cratesBody: `{"crate":{"name":"Two-Words","yanked":true}}`, newError: confirmed, want: true},
+		{name: "cargo other crate", purl: "pkg:cargo/normal", ecosystem: "cargo", cratesBody: `{"crate":{"name":"other","yanked":true}}`, newError: confirmed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(registryHandler(tt.pypiBody, tt.cratesBody, nil))
+			defer srv.Close()
+			base := srv.URL
+			if tt.fromOtherHost {
+				// 127.0.0.1 and localhost are different hosts for the same listener.
+				base = redirectingServer(t, strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)).URL
+			}
+			a := analysisFor(tt.purl, tt.ecosystem)
+			a.Error = tt.newError("package not found in deps.dev")
+			newRegistryStateService(t, base).enrichRegistryState(t.Context(), map[string]*domain.Analysis{"k": a})
+			if !a.AllReleasesYanked() {
+				t.Errorf("RegistryState = %+v, want all yanked", a.RegistryState)
+			}
+			if got := common.IsRegistryResolvedError(a.Error); got != tt.want {
+				t.Errorf("IsRegistryResolvedError = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestAnalyzeFromPURLs_MissWithRepository pins that a result carrying a
+// repository but no package counts as a 404 only when deps.dev said so.
+func TestAnalyzeFromPURLs_MissWithRepository(t *testing.T) {
+	t.Parallel()
+	for _, notFound := range []bool{true, false} {
+		t.Run(fmt.Sprintf("NotFound=%v", notFound), func(t *testing.T) {
+			t.Parallel()
+			const p = "pkg:cargo/normal"
+			srv := httptest.NewServer(registryHandler("", `{"crate":{"name":"normal","yanked":true}}`, nil))
+			defer srv.Close()
+			crate := crates.NewClient()
+			crate.SetBaseURL(srv.URL)
+			dd := &stubDepsDevClient{details: map[string]*depsdev.BatchResult{p: {PURL: p, RepoURL: "https://gitlab.example/o/r", NotFound: notFound}}}
+			got, err := NewIntegrationService(github.NewClient(&config.Config{}), dd, WithCratesClient(crate)).AnalyzeFromPURLs(t.Context(), []string{p})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !common.IsResourceNotFoundError(got[p].Error) || common.IsRegistryResolvedError(got[p].Error) != notFound {
+				t.Errorf("Error = %#v, want a not-found error with registry resolved = %v", got[p].Error, notFound)
+			}
+		})
 	}
 }

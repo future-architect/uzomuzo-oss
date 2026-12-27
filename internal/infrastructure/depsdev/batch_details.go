@@ -3,6 +3,7 @@ package depsdev
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -67,7 +68,7 @@ func (c *DepsDevClient) fetchBatchPURLs(ctx context.Context, purls []string) (ma
 	}
 
 	// Step 3: Fetch package information once per effective PURL (latest view)
-	effectivePkgMap, err := c.fetchPackageInfoBatch(ctx, effectivePURLs)
+	effectivePkgMap, missingPkgs, err := c.fetchPackageInfoBatch(ctx, effectivePURLs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch package info batch (effective_purls=%d): %w", len(effectivePURLs), err)
 	}
@@ -175,7 +176,21 @@ func (c *DepsDevClient) fetchBatchPURLs(ctx context.Context, purls []string) (ma
 	}
 
 	// Step 6: Build final results (keyed by original PURLs)
-	return c.buildFinalResults(purls, packageInfoMap, purlsWithoutRepo, repoURLMap, projectInfoMap, releaseInfoMap), nil
+	results := c.buildFinalResults(purls, packageInfoMap, purlsWithoutRepo, repoURLMap, projectInfoMap, releaseInfoMap)
+	for _, orig := range purls {
+		r := results[orig]
+		if releaseInfoMap[orig].notFound && missingPkgs[originalToEffective[orig]] {
+			if r != nil {
+				r.NotFound = true
+			}
+			continue
+		}
+		if r == nil {
+			// Without an entry the PURL would count as a 404.
+			results[orig] = &BatchResult{PURL: orig}
+		}
+	}
+	return results, nil
 }
 
 // resolveRepoURLsBatch resolves repository URLs for many PURLs concurrently and returns:
@@ -280,20 +295,29 @@ func isGemSystem(system string) bool {
 	}
 }
 
-// fetchPackageInfoBatch fetches package information for multiple PURLs with internal parallelization
-func (c *DepsDevClient) fetchPackageInfoBatch(ctx context.Context, purls []string) (map[string]*PackageResponse, error) {
+// fetchPackageInfoBatch fetches package information for multiple PURLs with internal parallelization.
+// The second result holds the PURLs whose lookup answered 404.
+func (c *DepsDevClient) fetchPackageInfoBatch(ctx context.Context, purls []string) (map[string]*PackageResponse, map[string]bool, error) {
 	// Pre-flight: count suspicious Maven PURLs for a single summary warning
 	suspiciousMavenCount := countSuspiciousMavenPURLs(purls)
 
 	const maxWorkers = 10
+	// A nil value stands for a 404; other failures are dropped.
 	results := collectBounded[*PackageResponse](ctx, purls, maxWorkers, func(ctx context.Context, p string) (string, *PackageResponse, bool) {
 		packageResp, err := c.fetchPackageInfo(ctx, p)
 		if err != nil {
 			slog.Debug("Failed to fetch package info", "purl", p, "error", err)
-			return "", nil, false
+			return p, nil, errors.Is(err, errPURLNotFound)
 		}
 		return p, packageResp, true
 	})
+	missing := make(map[string]bool)
+	for p, packageResp := range results {
+		if packageResp == nil {
+			missing[p] = true
+			delete(results, p)
+		}
+	}
 
 	if suspiciousMavenCount > 0 {
 		slog.Warn("Suspicious Maven PURLs detected — namespace (groupId) may be missing or incorrect (set LOG_LEVEL=debug for details)",
@@ -302,7 +326,7 @@ func (c *DepsDevClient) fetchPackageInfoBatch(ctx context.Context, purls []strin
 		)
 	}
 	slog.Debug("Package info batch completed", "requested", len(purls), "successful", len(results))
-	return results, nil
+	return results, missing, nil
 }
 
 // countSuspiciousMavenPURLs counts Maven PURLs with missing or suspicious namespace.
