@@ -49,6 +49,10 @@ func (s *stubSourceAnalyzer) AnalyzeCoupling(_ context.Context, _ string, _ map[
 	return s.result, s.err
 }
 
+func (s *stubSourceAnalyzer) AnalyzePythonModuleCoupling(_ context.Context, _ string, _ map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error) {
+	return nil, nil
+}
+
 // --- Tests ---
 
 func TestParsePURLParts(t *testing.T) {
@@ -763,6 +767,10 @@ func (s *retrySourceAnalyzer) AnalyzeCoupling(_ context.Context, _ string, _ map
 		return s.firstResult, nil
 	}
 	return s.secondResult, nil
+}
+
+func (s *retrySourceAnalyzer) AnalyzePythonModuleCoupling(_ context.Context, _ string, _ map[string][]string) (map[string]*domaindiet.CouplingAnalysis, error) {
+	return nil, nil
 }
 
 func TestRun_WheelFallback(t *testing.T) {

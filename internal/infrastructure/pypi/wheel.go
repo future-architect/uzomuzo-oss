@@ -5,8 +5,9 @@ package pypi
 // DDD Layer: Infrastructure
 // Responsibility: Download the smallest wheel for a PyPI package and extract
 // the actual Python import module names from its metadata (top_level.txt,
-// RECORD, or directory listing). This is a last-resort fallback used when
-// heuristic name guessing produces zero coupling matches.
+// RECORD, or directory listing), including the modules inside namespace
+// packages. This is a last-resort fallback used when heuristic name
+// guessing produces zero coupling matches.
 
 import (
 	"archive/zip"
@@ -17,9 +18,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -199,6 +203,10 @@ func (c *Client) downloadWheel(ctx context.Context, dlURL string) ([]byte, error
 //  1. top_level.txt in .dist-info
 //  2. RECORD in .dist-info
 //  3. Directory listing (__init__.py at top level)
+//
+// Without names in top_level.txt, a directory that has no __init__.py is a namespace
+// package other distributions may share, so the modules inside it are added as
+// dotted names (e.g. "google.protobuf").
 func extractImportNamesFromWheel(data []byte) []string {
 	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -212,13 +220,81 @@ func extractImportNamesFromWheel(data []byte) []string {
 	}
 
 	// 2. Try RECORD
-	if names := parseRECORD(r); len(names) > 0 {
-		return names
+	names := parseRECORD(r)
+	if len(names) == 0 {
+		// 3. Fallback: directories containing __init__.py at depth 1
+		names = parseInitPyDirs(r)
+	}
+	return append(names, parseNamespaceModules(r)...)
+}
+
+// nonPackageDirs lists top-level directories that some wheels ship by accident.
+// Without __init__.py they look like namespace packages, and their names are
+// common in the projects diet analyzes.
+var nonPackageDirs = map[string]bool{
+	"benchmarks": true,
+	"doc":        true,
+	"docs":       true,
+	"example":    true,
+	"examples":   true,
+	"scripts":    true,
+	"test":       true,
+	"tests":      true,
+	"tools":      true,
+}
+
+// maxModuleDepth bounds the work per file name: a name in a hostile wheel can
+// have tens of thousands of directories.
+const maxModuleDepth = 32
+
+// parseNamespaceModules returns the dotted names of the shallowest packages and
+// modules inside the namespace packages of a wheel. Modules nested deeper than
+// maxModuleDepth are ignored.
+func parseNamespaceModules(r *zip.Reader) []string {
+	packages := make(map[string]bool) // directories with an __init__ module
+	for _, f := range r.File {
+		if dir, base := path.Split(f.Name); pythonModuleName(base) == "__init__" {
+			packages[strings.TrimSuffix(dir, "/")] = true
+		}
 	}
 
-	// 3. Fallback: directories containing __init__.py at depth 1
-	return parseInitPyDirs(r)
+	modules := make(map[string]struct{})
+	for _, f := range r.File {
+		dir, base := path.Split(f.Name)
+		module := pythonModuleName(base)
+		parts := strings.Split(dir+module, "/")
+		if module == "" || nonPackageDirs[parts[0]] {
+			continue
+		}
+		for i := 1; i < min(len(parts), maxModuleDepth); i++ {
+			if packages[strings.Join(parts[:i], "/")] {
+				parts = parts[:i]
+			}
+		}
+		if len(parts) < 2 || len(parts) > maxModuleDepth || slices.ContainsFunc(parts, func(p string) bool { return !isPyIdentifierSafe(p) }) {
+			continue
+		}
+		modules[strings.Join(parts, ".")] = struct{}{}
+	}
+	return slices.Sorted(maps.Keys(modules))
 }
+
+// pythonModuleName returns the module name of a Python source or extension
+// file ("_message" for "_message.abi3.so"), or "" for any other file. The name
+// may not be importable ("tool.debug" for "tool.debug.py").
+func pythonModuleName(base string) string {
+	if name, ok := strings.CutSuffix(base, ".py"); ok {
+		return name
+	}
+	if m := extensionModuleFile.FindStringSubmatch(base); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// extensionModuleFile matches the file names that CPython loads as extension
+// modules. Any other .so file is a plain shared library.
+var extensionModuleFile = regexp.MustCompile(`^([^.]+)\.(?:(?:cpython-[^.]+\.|abi3\.)?so|(?:cp[^.]+\.)?pyd)$`)
 
 // parseTopLevelTxt looks for a top_level.txt file inside any .dist-info
 // directory and extracts one module name per line.
