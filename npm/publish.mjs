@@ -90,11 +90,13 @@ function readTarballs(dir) {
     .sort((a, b) => (a.name === "uzomuzo") - (b.name === "uzomuzo"));
   const launcher = packages.at(-1);
   if (launcher?.name !== "uzomuzo") throw new Error(`no launcher tarball in ${dir}`);
-  const want = [...BINARIES, "uzomuzo"].map((n) => `${n}@${launcher.version}`).sort().join();
-  const got = packages.map((p) => `${p.name}@${p.version}`);
-  const pinned = Object.entries(launcher.optionalDependencies).map(([n, v]) => `${n}@${v}`);
-  if (want !== [...got].sort().join() || want !== [...pinned, `uzomuzo@${launcher.version}`].sort().join()) {
-    throw new Error(`expected the launcher and its six packages in ${dir}, found ${got.join(", ")}`);
+  // JSON, so that no name or version can pose as two entries.
+  const list = (entries) => JSON.stringify(entries.map(([n, v]) => `${n}@${v}`).sort());
+  const binaries = list(BINARIES.map((n) => [n, launcher.version]));
+  const set = list([...BINARIES, "uzomuzo"].map((n) => [n, launcher.version]));
+  const got = packages.map((p) => [p.name, p.version]);
+  if (list(got) !== set || list(Object.entries(launcher.optionalDependencies)) !== binaries) {
+    throw new Error(`expected the launcher and its six packages in ${dir}, found ${got.map(([n, v]) => `${n}@${v}`).join(", ")}`);
   }
   return packages;
 }
