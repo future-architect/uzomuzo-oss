@@ -1,8 +1,8 @@
 # Publishing to npm and Homebrew
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`. After GoReleaser and cosign finish, the `npm` job publishes seven packages (`uzomuzo` and six `@uzomuzo/<platform>-<arch>`; see [npm](#npm)), and the `homebrew` job pushes `Casks/uzomuzo.rb` to [future-architect/homebrew-tap](https://github.com/future-architect/homebrew-tap). Prerelease tags, such as `v1.0.0-rc.1`, are not pushed.
+Pushing a `v*` tag runs `.github/workflows/release.yml`. After GoReleaser and cosign finish, the `npm` job publishes seven packages (`uzomuzo` and six `@uzomuzo/<platform>-<arch>`; see [npm](#npm)), and the `homebrew` job pushes `Casks/uzomuzo.rb` to [future-architect/homebrew-tap](https://github.com/future-architect/homebrew-tap). Prerelease tags, such as `v1.0.0-rc.1`, go to the npm dist-tag `next` and are not pushed to the tap.
 
-Until the setup below is done, each job prints a warning and succeeds. A failure in either job does not affect the GitHub release. The Homebrew design is in [ADR-0045](adr/0045-homebrew-distribution.md), the npm design in [ADR-0049](adr/0049-npm-distribution.md).
+Until the setup below is done, each job prints a warning and succeeds. The exception: the `npm` job fails for a tag pushed between the first publish and the trusted publishers ([npm](#npm), steps 2 and 3). A failure in either job does not affect the GitHub release. The Homebrew design is in [ADR-0045](adr/0045-homebrew-distribution.md), the npm design in [ADR-0049](adr/0049-npm-distribution.md).
 
 ## Homebrew
 
@@ -110,7 +110,7 @@ Fix the cause, then rerun the job from the workflow run page. A job that only pr
 | Symptom | Likely cause |
 |---|---|
 | Warning "not on the registry yet" | Step 2 is not finished |
-| Warning "nothing published: ... newer than" | A newer release is already on npm. Nothing to do |
+| Warning "nothing published: ... newer than" | A newer version of at least one package is already on npm, so none of the seven is published. Nothing to do after a newer release |
 | "is on the registry with different content" | That version was published from other files, or packed by another Node.js or npm. npm never replaces a version: release a new one |
 | "@uzomuzo:registry is ..." | An npm setting sends the scope to another registry. Remove it |
 | `npm publish` fails with `ENEEDAUTH` | The trusted publisher is missing, expired, or a field does not match exactly. Delete it and repeat step 3 |

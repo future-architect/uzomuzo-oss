@@ -19,14 +19,20 @@ function binaryPath() {
     fail(`no prebuilt binary for ${target}. Other ways to install: ${INSTALL_DOC}`);
   }
   const file = process.platform === "win32" ? "uzomuzo.exe" : "uzomuzo";
+  let found;
   try {
-    return require.resolve(`${name}/bin/${file}`);
+    found = require(`${name}/package.json`).version;
+    if (found === optionalDependencies[name]) {
+      return require.resolve(`${name}/bin/${file}`);
+    }
   } catch {
     return fail(
       `the package ${name} is missing. Reinstall uzomuzo on this machine without ` +
         `--omit=optional; if node_modules was copied from another OS, delete it first.`,
     );
   }
+  // Node also looks in parent directories, where another version may sit.
+  return fail(`the package ${name} is version ${found}, not ${optionalDependencies[name]}. Reinstall uzomuzo.`);
 }
 
 const child = spawn(binaryPath(), process.argv.slice(2), { stdio: "inherit" });

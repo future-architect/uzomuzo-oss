@@ -212,7 +212,9 @@ test("publish sends the launcher last, to the registry it checked", async () => 
   const { status, calls, url } = await publish(registry());
   assert.equal(status, 0);
   assert.equal(calls.length, 7);
-  assert.equal(calls.at(-1), `publish ${tarballOf("uzomuzo")} --access public --tag latest --registry ${url}`);
+  // --scope and the scope's registry override the npmrc settings npm would otherwise follow.
+  const target = `--registry ${url} --@uzomuzo:registry=${url} --scope=@uzomuzo`;
+  assert.equal(calls.at(-1), `publish ${tarballOf("uzomuzo")} --access public --tag latest ${target}`);
 });
 
 test("publish skips versions already there with the same content, so a rerun can finish", async () => {
@@ -268,8 +270,39 @@ test("publish sends nothing when one package already has a newer release", async
   const newer = doc(name, { versions: ["1.10.0"], tags: { latest: "1.10.0" } });
   const older = await publish(registry({ [name]: newer }));
   assert.equal(older.status, 0);
-  assert.match(older.out, /::warning::nothing published: .*@uzomuzo\/darwin-arm64 has latest 1\.10\.0/);
+  assert.match(older.out, /::warning::nothing published: .*@uzomuzo\/darwin-arm64 has 1\.10\.0/);
   assert.deepEqual(older.calls, []);
+});
+
+test("publish counts a newer version that no dist-tag points at", async () => {
+  const name = "@uzomuzo/linux-x64";
+  const untagged = doc(name, { versions: ["1.0.0", "1.3.0"], tags: { latest: "1.0.0" } });
+  const { status, out, calls } = await publish(registry({ [name]: untagged }));
+  assert.equal(status, 0, out);
+  assert.match(out, /@uzomuzo\/linux-x64 has 1\.3\.0/);
+  assert.deepEqual(calls, []);
+});
+
+test("publish refuses a set that is not the seven packages of one version", async () => {
+  const short = join(root, "short");
+  execFileSync("cp", ["-r", dist, short]);
+  rmSync(join(short, `uzomuzo-linux-x64-${VERSION}.tgz`));
+  const { status, out, calls } = await publish(registry(), { tarballs: short });
+  assert.notEqual(status, 0);
+  assert.match(out, /expected the launcher and its six packages/);
+  assert.deepEqual(calls, []);
+});
+
+test("launcher refuses a platform package of another version", () => {
+  const dir = join(root, "stale", "node_modules");
+  const target = `@uzomuzo/${process.platform}-${process.arch}`;
+  unpack("uzomuzo", join(dir, "uzomuzo"));
+  unpack(target, join(dir, target));
+  const manifest = join(dir, target, "package.json");
+  writeFileSync(manifest, readFileSync(manifest, "utf8").replace(VERSION, "1.0.0"));
+  const res = spawnSync(process.execPath, [join(dir, "uzomuzo", "bin", "uzomuzo.js"), "0"], { encoding: "utf8", input: "" });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /is version 1\.0\.0, not 1\.2\.3/);
 });
 
 test("publish does not move next back to an older prerelease", async () => {
@@ -282,6 +315,11 @@ test("publish does not move next back to an older prerelease", async () => {
     assert.equal(older.status, 0, older.out);
     assert.deepEqual(older.calls, [], next);
   }
+  const big = "1.3.0-rc.20261228000000001";
+  const bigger = join(root, "rc-big");
+  const low = "1.3.0-rc.20261228000000000";
+  assert.equal(run("pack.mjs", [low, releaseAs(low), bigger]).status, 0);
+  assert.deepEqual((await publish(withNext(big), { tarballs: bigger })).calls, []);
   for (const next of ["1.3.0-rc.1", "1.3.0-beta.9", "1.3.0-9", "1.2.9"]) {
     const newer = await publish(withNext(next), { tarballs });
     assert.equal(newer.calls.length, 7, next);

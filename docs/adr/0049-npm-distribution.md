@@ -14,7 +14,7 @@ npm 12 does not run dependency install scripts by default, and a tool that warns
 ### Packages
 
 - `uzomuzo` holds only a launcher. Six packages, `@uzomuzo/<process.platform>-<process.arch>`, each hold one binary and set `os` and `cpu`. They are optional dependencies of `uzomuzo` at the exact same version, so npm downloads only the matching one. esbuild uses the same package layout.
-- No package has an install script, and the launcher fetches nothing at run time. It passes arguments, standard streams, the exit code and signals through. When no package matches, it says how to fix that.
+- No package has an install script, and the launcher fetches nothing at run time. It refuses a platform package of another version, and passes arguments, standard streams, the exit code and signals through. When no package matches, it says how to fix that.
 - The platform packages are scoped. Only members of the npm organization `uzomuzo` can publish under `@uzomuzo/`, while anyone could register an unscoped name such as `uzomuzo-linux-x64`.
 - `npm/pack.mjs` takes the archives from the GitHub release, checks each against `checksums.txt`, and copies the binary out. Nothing is rebuilt. In CI the checksums come from the GoReleaser job, not from the release page.
 
@@ -23,9 +23,10 @@ npm 12 does not run dependency install scripts by default, and a tool that warns
 - The `npm` job in `release.yml` publishes with npm trusted publishing (OIDC), which also attaches provenance. There is no npm token.
 - A prerelease tag goes to the npm dist-tag `next`.
 - A published version cannot be replaced, so `npm/publish.mjs` checks all seven packages before it publishes the first one:
-  - The registry it reads and the one it publishes to are the same. An `@uzomuzo:registry` setting that points elsewhere stops it.
+  - The set is the launcher and its six packages, all of one version.
+  - The registry it reads and the one it publishes to are the same. Every npm command gets the registry, the `@uzomuzo` registry and `--scope`, because an npmrc `scope` setting would redirect even the launcher. An `@uzomuzo:registry` setting that points elsewhere stops it.
   - A version that is already there must have the `dist.integrity` of the local tarball. Then it is skipped, so a failed job can be rerun. Otherwise nothing is published.
-  - If any package has a newer version under the dist-tag (`latest` or `next`), nothing is published.
+  - If any package already has a newer version, nothing is published. A release is compared with releases, a prerelease with prereleases, and both with the dist-tag (`latest` or `next`).
   - Until all seven packages exist, CI publishes nothing and prints a warning, because npm accepts a trusted publisher only for an existing package. The first publish (`--first`) requires `npm owner ls` to list the maintainer for every name that already exists.
 - The launcher goes last.
 - The job has `concurrency` with `queue: max`, so a waiting job is not replaced by a later one. actionlint does not know the key yet; `.github/actionlint.yaml` ignores that one message.

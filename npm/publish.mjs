@@ -9,6 +9,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const REGISTRY = (process.env.UZOMUZO_NPM_REGISTRY ?? "https://registry.npmjs.org").replace(/\/+$/, "");
+// Passed to every npm command, so that no npmrc setting picks another registry:
+// a `scope` setting would otherwise redirect even the unscoped launcher.
+const TARGET = ["--registry", REGISTRY, `--@uzomuzo:registry=${REGISTRY}`, "--scope=@uzomuzo"];
 
 // The registry's document for a package, or null when it is not there.
 async function lookup(path) {
@@ -23,8 +26,7 @@ function npm(...args) {
   return execFileSync("npm", args, { encoding: "utf8", stdio: ["inherit", "pipe", "inherit"] }).trim();
 }
 
-// A scope setting in any npmrc wins over --registry, so the binaries could go
-// somewhere else than the launcher.
+// TARGET would override this setting; stop so the maintainer learns about it.
 function checkTarget() {
   const scoped = npm("config", "get", "@uzomuzo:registry");
   if (scoped !== "undefined" && scoped.replace(/\/+$/, "") !== REGISTRY) {
@@ -33,9 +35,9 @@ function checkTarget() {
 }
 
 function checkOwner(names) {
-  const me = npm("whoami", "--registry", REGISTRY);
+  const me = npm("whoami", ...TARGET);
   for (const name of names) {
-    const owners = npm("owner", "ls", name, "--registry", REGISTRY)
+    const owners = npm("owner", "ls", name, ...TARGET)
       .split("\n")
       .map((line) => line.split(" ")[0]);
     if (!owners.includes(me)) throw new Error(`${me} is not an owner of ${name}. Nothing was published.`);
@@ -51,7 +53,7 @@ function isOlder(version, other) {
   // Numbers sort below words.
   const compare = (a, b) => {
     const [x, y] = [a, b].map((s) => /^\d+$/.test(s));
-    if (x && y) return Number(a) - Number(b);
+    if (x && y) return a === b ? 0 : BigInt(a) < BigInt(b) ? -1 : 1;
     if (x !== y) return x ? -1 : 1;
     return a < b ? -1 : a > b ? 1 : 0;
   };
@@ -74,14 +76,20 @@ function readTarballs(dir) {
     .map((f) => {
       const file = join(dir, f);
       const json = execFileSync("tar", ["-xzOf", file, "package/package.json"], { encoding: "utf8" });
-      const { name, version } = JSON.parse(json);
+      const { name, version, optionalDependencies } = JSON.parse(json);
       // The form of the registry's dist.integrity.
       const integrity = `sha512-${createHash("sha512").update(readFileSync(file)).digest("base64")}`;
-      return { file, name, version, integrity };
+      return { file, name, version, optionalDependencies, integrity };
     })
     // The launcher must not be installable before the binaries it needs.
     .sort((a, b) => (a.name === "uzomuzo") - (b.name === "uzomuzo"));
-  if (packages.at(-1)?.name !== "uzomuzo") throw new Error(`no launcher tarball in ${dir}`);
+  const launcher = packages.at(-1);
+  if (launcher?.name !== "uzomuzo") throw new Error(`no launcher tarball in ${dir}`);
+  const want = [...Object.keys(launcher.optionalDependencies), "uzomuzo"].map((n) => `${n}@${launcher.version}`);
+  const got = packages.map((p) => `${p.name}@${p.version}`);
+  if (want.sort().join() !== got.sort().join()) {
+    throw new Error(`expected the launcher and its six packages in ${dir}, found ${got.join(", ")}`);
+  }
   return packages;
 }
 
@@ -122,17 +130,24 @@ async function main(args) {
 
   // Rerunning the job of an old release must not move a dist-tag back. One
   // newer package holds back all seven.
-  const tag = packages[0].version.includes("-") ? "next" : "latest";
-  const newer = packages
-    .filter((p) => p.doc?.["dist-tags"]?.[tag] && isOlder(p.version, p.doc["dist-tags"][tag]))
-    .map((p) => `${p.name} has ${tag} ${p.doc["dist-tags"][tag]}`);
+  const { version } = packages[0];
+  const prerelease = version.includes("-");
+  const tag = prerelease ? "next" : "latest";
+  const newer = packages.flatMap((p) => {
+    // Releases are compared with releases, prereleases with prereleases, and
+    // both with whatever the dist-tag points at.
+    const seen = Object.keys(p.doc?.versions ?? {}).filter((v) => v.includes("-") === prerelease);
+    seen.push(p.doc?.["dist-tags"]?.[tag]);
+    const found = seen.find((v) => v && isOlder(version, v));
+    return found ? [`${p.name} has ${found}`] : [];
+  });
   if (newer.length > 0) {
-    console.log(`::warning::nothing published: ${newer.join(", ")}, newer than ${packages[0].version}`);
+    console.log(`::warning::nothing published: ${newer.join(", ")}, newer than ${version}`);
     return;
   }
 
   for (const { file } of pending) {
-    execFileSync("npm", ["publish", file, "--access", "public", "--tag", tag, "--registry", REGISTRY], {
+    execFileSync("npm", ["publish", file, "--access", "public", "--tag", tag, ...TARGET], {
       stdio: "inherit",
     });
   }
