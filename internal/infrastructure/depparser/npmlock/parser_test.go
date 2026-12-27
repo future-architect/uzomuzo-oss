@@ -125,10 +125,11 @@ func TestParser_Parse(t *testing.T) {
 		{
 			"a scope named like the install folder",
 			[]byte(`{"lockfileVersion": 3, "packages": {
-				"": {"dependencies": {"@node_modules/demo": "1", "demo": "1"}},
+				"": {"dependencies": {"@node_modules/demo": "1", "@scope/node_modules": "1", "demo": "1"}},
+				"node_modules/@scope/node_modules": {"version": "1.0.0"},
 				"node_modules/@node_modules/demo": {"version": "1.0.0"},
 				"node_modules/demo": {"version": "1.0.0"}}}`),
-			map[string]depparser.DependencyRelation{"pkg:npm/%40node_modules/demo@1.0.0": depparser.RelationDirect, "pkg:npm/demo@1.0.0": depparser.RelationDirect},
+			map[string]depparser.DependencyRelation{"pkg:npm/%40node_modules/demo@1.0.0": depparser.RelationDirect, "pkg:npm/%40scope/node_modules@1.0.0": depparser.RelationDirect, "pkg:npm/demo@1.0.0": depparser.RelationDirect},
 		},
 		{
 			"a direct git package does not make its registry namesake direct",
@@ -216,6 +217,9 @@ func TestParser_Parse_ViaParents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(deps) != 6 {
+		t.Errorf("%d dependencies, want 6 without duplicates: %+v", len(deps), deps)
+	}
 	got := make(map[string][]string)
 	for _, d := range deps {
 		got[d.PURL] = d.ViaParents
@@ -253,6 +257,16 @@ func TestParser_Parse_WarnsAboutIncompleteLockfile(t *testing.T) {
 			"link to a folder without an entry",
 			`{"lockfileVersion": 3, "packages": {"": {"dependencies": {"lib": "file:packages/lib"}}, "node_modules/lib": {"resolved": "packages/lib", "link": true}}}`,
 			"paths=[node_modules/lib]",
+		},
+		{
+			"link without a target",
+			`{"lockfileVersion": 3, "packages": {"": {"dependencies": {"lib": "file:packages/lib"}}, "node_modules/lib": {"link": true}}}`,
+			"paths=[node_modules/lib]",
+		},
+		{
+			"git package that is only a development dependency",
+			`{"lockfileVersion": 3, "packages": {"": {"devDependencies": {"a": "github:example/a"}}, "node_modules/a": {"version": "1.0.0", "dev": true}}}`,
+			"packages=[a@1.0.0]",
 		},
 		{
 			"only development dependencies",

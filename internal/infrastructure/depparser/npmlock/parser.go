@@ -87,12 +87,12 @@ func (p *Parser) Parse(ctx context.Context, data []byte) ([]depparser.ParsedDepe
 		if !ok || pkg.purl == "" {
 			continue
 		}
-		if pkg.dev {
-			dev[pkg.id()] = struct{}{}
-			continue
-		}
 		if pkg.unregistered {
 			unregistered[pkg.id()] = struct{}{}
+			continue
+		}
+		if pkg.dev {
+			dev[pkg.id()] = struct{}{}
 			continue
 		}
 		if _, seen := kept[pkg.id()]; seen {
@@ -178,7 +178,7 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, in
 			continue
 		}
 		if e.Link { // the folder it points to has its own entry
-			if _, ok := lock.Packages[e.Resolved]; !ok {
+			if _, ok := lock.Packages[e.Resolved]; !ok || e.Resolved == "" {
 				broken = append(broken, path)
 			}
 			continue
@@ -300,7 +300,7 @@ func resolve(lock *lockfile, from, name string) (string, bool) {
 // is not below a node_modules folder.
 func installName(path string) (string, bool) {
 	parts := strings.Split(path, "/")
-	for i := len(parts) - 1; i >= 0; i-- {
+	for i := len(parts) - 2; i >= 0; i-- { // the last part is always a name
 		if parts[i] == nodeModules {
 			return strings.Join(parts[i+1:], "/"), true
 		}
