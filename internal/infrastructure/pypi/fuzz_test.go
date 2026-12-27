@@ -1,6 +1,9 @@
 package pypi
 
 import (
+	"archive/zip"
+	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +89,47 @@ func FuzzNormalizeGitHub(f *testing.F) {
 		parts := strings.Split(rest, "/")
 		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 			t.Fatalf("normalizeGitHub(%q) = %q, want exactly owner/repo", input, got)
+		}
+	})
+}
+
+// FuzzParseNamespaceModules checks that any set of file names in a wheel gives
+// sorted, dotted, importable names no deeper than maxModuleDepth.
+func FuzzParseNamespaceModules(f *testing.F) {
+	for _, seed := range []string{
+		"google/protobuf/__init__.py\ngoogle/protobuf/json_format.py\ngoogle/_upb/_message.abi3.so",
+		"google/cloud/tasks/__init__.py\ngoogle/cloud/version.py",
+		"ns/plugin.py\ntests/helper.py",
+		"/__init__.py\n//a.py\n../x/y.py\na b/c.py",
+		strings.Repeat("a/", 5000) + "b.py",
+		strings.Repeat("a/", 5000) + "__init__.py\na/__init__.py",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, names string) {
+		var buf bytes.Buffer
+		w := zip.NewWriter(&buf)
+		for _, name := range strings.Split(names, "\n") {
+			if _, err := w.Create(name); err != nil {
+				t.Skip()
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Skip()
+		}
+		r, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+		if err != nil {
+			t.Skip()
+		}
+		got := parseNamespaceModules(r)
+		if !slices.IsSorted(got) {
+			t.Fatalf("not sorted: %q", got)
+		}
+		for _, name := range got {
+			parts := strings.Split(name, ".")
+			if len(parts) < 2 || len(parts) > maxModuleDepth || slices.ContainsFunc(parts, func(p string) bool { return !isPyIdentifierSafe(p) }) {
+				t.Fatalf("bad module name %q from %q", name, names)
+			}
 		}
 	})
 }

@@ -243,8 +243,13 @@ var nonPackageDirs = map[string]bool{
 	"tools":      true,
 }
 
+// maxModuleDepth bounds the work per file name: a name in a hostile wheel can
+// have tens of thousands of directories.
+const maxModuleDepth = 32
+
 // parseNamespaceModules returns the dotted names of the shallowest packages and
-// modules inside the namespace packages of a wheel.
+// modules inside the namespace packages of a wheel. Modules nested deeper than
+// maxModuleDepth are ignored.
 func parseNamespaceModules(r *zip.Reader) []string {
 	packages := make(map[string]bool) // directories with an __init__ module
 	for _, f := range r.File {
@@ -261,12 +266,12 @@ func parseNamespaceModules(r *zip.Reader) []string {
 		if module == "" || nonPackageDirs[parts[0]] {
 			continue
 		}
-		for i := 1; i < len(parts); i++ {
+		for i := 1; i < min(len(parts), maxModuleDepth); i++ {
 			if packages[strings.Join(parts[:i], "/")] {
 				parts = parts[:i]
 			}
 		}
-		if len(parts) < 2 || slices.ContainsFunc(parts, func(p string) bool { return !isPyIdentifierSafe(p) }) {
+		if len(parts) < 2 || len(parts) > maxModuleDepth || slices.ContainsFunc(parts, func(p string) bool { return !isPyIdentifierSafe(p) }) {
 			continue
 		}
 		modules[strings.Join(parts, ".")] = struct{}{}
