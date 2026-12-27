@@ -264,14 +264,24 @@ func TestParser_Parse_PackageSource(t *testing.T) {
 			`"": {"dependencies": {"a": "1.0.0", "copy": "file:node_modules/a"}},
 			"node_modules/a": {"version": "1.0.0", "resolved": "` + registry + `"},
 			"node_modules/copy": {"resolved": "node_modules/a", "link": true}`,
-			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct}, "", "",
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct}, "a@1.0.0", "",
 		},
 		{
-			"a link to an installed package without a resolved value",
-			`"": {"dependencies": {"a": "1.0.0", "copy": "file:node_modules/a"}},
+			"links to an installed package that only another package requires by version",
+			`"": {"dependencies": {"copy": "file:node_modules/second", "b": "1"}},
+			"node_modules/copy": {"resolved": "node_modules/second", "link": true},
+			"node_modules/second": {"resolved": "node_modules/a", "link": true},
 			"node_modules/a": {"version": "1.0.0"},
-			"node_modules/copy": {"resolved": "node_modules/a", "link": true}`,
-			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct}, "", "",
+			"node_modules/b": {"version": "1.0.0", "dependencies": {"a": "1"}}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct, "pkg:npm/b@1.0.0": direct}, "a@1.0.0", "",
+		},
+		{
+			"file names without a slash or a colon",
+			`"": {"dependencies": {"a": "1", "b": "1", "c": "1.x"}, "peerDependencies": {"a": "a.tgz", "b": "B.TAR.GZ"}},
+			"node_modules/a": {"version": "1.0.0"},
+			"node_modules/b": {"version": "1.0.0"},
+			"node_modules/c": {"version": "1.0.0"}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct, "pkg:npm/b@1.0.0": direct, "pkg:npm/c@1.0.0": direct}, "a@1.0.0 b@1.0.0", "",
 		},
 		{
 			"a linked folder inside another project's node_modules",
@@ -297,14 +307,18 @@ func TestParser_Parse_PackageSource(t *testing.T) {
 				t.Errorf("got  %v\nwant %v", got, tt.want)
 			}
 			for message, packages := range map[string]string{"the installed code may differ": tt.wantURL, "are not evaluated, because registry data": tt.wantOmits} {
-				line := ""
-				for l := range strings.Lines(logs.String()) {
-					if strings.Contains(l, message) {
-						line = l
+				var got, want []string
+				for line := range strings.Lines(logs.String()) {
+					if strings.Contains(line, "level=WARN") && strings.Contains(line, message) {
+						_, list, _ := strings.Cut(strings.ReplaceAll(strings.TrimSpace(line), `"`, ""), "packages=")
+						got = append(got, list)
 					}
 				}
-				if packages == "" && line != "" || packages != "" && !strings.Contains(line, "level=WARN") || !strings.Contains(line, packages) {
-					t.Errorf("warning %q = %q, want packages %q", message, line, packages)
+				if packages != "" {
+					want = []string{"[" + packages + "]"}
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("warnings %q list %q, want %q", message, got, want)
 				}
 			}
 		})
@@ -357,7 +371,7 @@ func TestParser_Parse_WarnsAboutIncompleteLockfile(t *testing.T) {
 	}{
 		{
 			"required package without an entry",
-			`{"lockfileVersion": 3, "packages": {"": {"dependencies": {"gone": "^1.0.0"}}}}`,
+			`{"lockfileVersion": 3, "packages": {"": {"dependencies": {"gone": "^1.0.0"}, "peerDependencies": {"gone": "2"}}}}`,
 			"packages=[gone@^1.0.0]",
 		},
 		{

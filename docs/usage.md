@@ -152,9 +152,9 @@ These packages are not evaluated, and a log line on stderr says so:
 
 - packages installed only for development (`dev` in the lockfile)
 - workspaces and linked folders themselves (their dependencies are evaluated)
-- packages that npm took from git or a local file, because the registry may have a different package with the same name
+- packages whose `resolved` value is git or a local file, because the registry may have a different package with the same name
 
-A package requested from a URL is evaluated by its name and version, and a warning says that the installed code may differ from the registry's.
+A package requested from a URL is looked up in the registry by its name and version, like any other, and a warning says that the installed code may differ.
 
 When nothing is left to evaluate, for example because the project has only development dependencies, the scan exits with code 0, also with `--fail-on`, and prints `scan: 0 dependencies evaluated from package-lock.json, ...` on stderr whatever the log level is.
 

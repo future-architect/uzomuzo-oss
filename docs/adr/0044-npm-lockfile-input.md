@@ -30,8 +30,8 @@ A new user had to install a second tool before seeing a first result.
 | npm alias (`"my-lodash": "npm:lodash@4"`) | reported as the real package (`lodash`) |
 | Workspace or linked folder itself | left out, count logged |
 | Package whose `resolved` is git or a local file, also for development | left out, names logged as a warning and not in the count above. Its name and version can match an unrelated package in the registry |
-| Any other package, with an `http(s)` URL or without `resolved` | always evaluated. When a dependent asks for it from a URL, git or a file, a warning says that the installed code may differ from the registry's. A mirror cannot be told apart from another web server, and npm may not have used that request, so leaving the package out could hide a real dependency. A URL set only in `overrides` is not in the lockfile and gives no warning |
-| Link to another link | followed; a warning when it leads nowhere |
+| Any other package, with an `http(s)` URL or without `resolved` | never left out because of its source. It is looked up in the registry by name and version, and when a dependent asks for it from a URL, git or a file, a warning says that the installed code may differ. This includes a bundled git package, which has no `resolved`. A mirror cannot be told apart from another web server, and npm may not have used that request, so leaving the package out could hide a real dependency. npm does not record `overrides`, so a URL that comes only from there gives no warning |
+| Link | followed to its last target, also through other links; a warning when it leads nowhere |
 | Required package or linked folder without an entry, or an entry without a name or version | warning with the names |
 
 5. **A file that is not a supported input produces one error** that names the supported inputs, instead of one warning per line. A PURL list in which at most half of the lines are invalid still warns per line and runs.

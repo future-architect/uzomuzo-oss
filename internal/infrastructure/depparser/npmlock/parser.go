@@ -75,8 +75,8 @@ func (p *Parser) Parse(_ context.Context, data []byte) ([]depparser.ParsedDepend
 		return nil, err
 	}
 	paths := slices.Sorted(maps.Keys(lock.Packages))
-	pkgs, folders := collectInstalled(lock, paths)
-	directNames, adj := resolveRelations(lock, paths, pkgs)
+	pkgs, links, folders := collectInstalled(lock, paths)
+	directNames, adj := resolveRelations(lock, paths, pkgs, links)
 	directPURLs, viaParents := relationsByPURL(pkgs, directNames, sbomgraph.ResolveViaParents(adj, directNames))
 
 	var deps []depparser.ParsedDependency
@@ -134,7 +134,7 @@ func (p *Parser) Parse(_ context.Context, data []byte) ([]depparser.ParsedDepend
 			"packages", slices.Sorted(maps.Keys(gitOrFile)))
 	}
 	if len(askedByURL) > 0 {
-		slog.Warn("package-lock.json: packages requested from a URL, git or a file were evaluated by name and version in the registry; the installed code may differ",
+		slog.Warn("package-lock.json: packages requested from a URL, git or a file are looked up by name and version in the registry; the installed code may differ",
 			"packages", slices.Sorted(maps.Keys(askedByURL)))
 	}
 	return deps, nil
@@ -167,10 +167,12 @@ func decode(data []byte) (*lockfile, error) {
 	return &lock, nil
 }
 
-// collectInstalled returns the installed packages by install path, and the
-// number of local folders other than the root project.
-func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, int) {
+// collectInstalled returns the installed packages by install path, the path each
+// link finally leads to, and the number of local folders other than the root
+// project.
+func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, map[string]string, int) {
 	pkgs := make(map[string]*installed, len(paths))
+	links := make(map[string]string)
 	folders := 0
 	var unreadable, broken, circular []string
 	linked := make(map[string]struct{}) // folders outside the project
@@ -189,8 +191,11 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, in
 			broken = append(broken, path)
 		case lock.Packages[target].Link:
 			circular = append(circular, path)
-		case target != path && strings.HasPrefix(target, "../") && lock.Packages[target].Resolved == "":
-			linked[target] = struct{}{}
+		case target != path:
+			links[path] = target
+			if strings.HasPrefix(target, "../") && lock.Packages[target].Resolved == "" {
+				linked[target] = struct{}{}
+			}
 		}
 	}
 	for _, path := range paths {
@@ -229,13 +234,13 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, in
 	if len(circular) > 0 {
 		slog.Warn("package-lock.json: links that only point to each other are ignored", "paths", circular)
 	}
-	return pkgs, folders
+	return pkgs, links, folders
 }
 
 // resolveRelations follows the dependencies each entry declares. It returns the
 // names of the direct dependencies and the dependency graph, both by install
 // path. It also marks packages that a dependent asks for by URL, git or file.
-func resolveRelations(lock *lockfile, paths []string, pkgs map[string]*installed) (map[string]string, map[string][]string) {
+func resolveRelations(lock *lockfile, paths []string, pkgs map[string]*installed, links map[string]string) (map[string]string, map[string][]string) {
 	directNames := make(map[string]string)
 	adj := make(map[string][]string)
 	missing := make(map[string]struct{})
@@ -254,9 +259,12 @@ func resolveRelations(lock *lockfile, paths []string, pkgs map[string]*installed
 					_, required := e.Dependencies[name]
 					_, optional := e.OptionalDependencies[name]
 					if required && !optional && !e.Dev && !e.Optional {
-						missing[name+"@"+spec] = struct{}{}
+						missing[name+"@"+e.Dependencies[name]] = struct{}{}
 					}
 					continue
+				}
+				if final, ok := links[target]; ok {
+					target = final
 				}
 				to, ok := pkgs[target]
 				if !ok { // a local folder
@@ -355,8 +363,15 @@ func fromGitOrFile(resolved string) bool {
 }
 
 // registrySpec reports whether a declared dependency names a registry package:
-// a version range, a dist-tag or an npm alias. Git, file and URL forms all
-// contain a slash or a colon.
+// a version range, a dist-tag or an npm alias. Git, URL and file forms contain a
+// slash or a colon, start with a dot, or end like a tarball.
 func registrySpec(spec string) bool {
-	return strings.HasPrefix(spec, "npm:") || !strings.ContainsAny(spec, "/:")
+	if strings.HasPrefix(spec, "npm:") {
+		return true
+	}
+	if strings.ContainsAny(spec, "/:") || strings.HasPrefix(spec, ".") {
+		return false
+	}
+	spec = strings.ToLower(spec)
+	return !strings.HasSuffix(spec, ".tgz") && !strings.HasSuffix(spec, ".tar.gz") && !strings.HasSuffix(spec, ".tar")
 }
