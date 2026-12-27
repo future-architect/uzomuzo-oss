@@ -21,6 +21,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import textwrap
 import urllib.parse
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
@@ -1077,13 +1078,15 @@ def _looks_like_install(text: str) -> bool:
 def _subcommand(args: list[str], value_opts: set[str], manager: str) -> tuple[str, list[str], list[str]]:
     """Return (subcommand, options before it, arguments after it).
 
-    An unknown `--long` option followed by a word that is not a command of the
-    manager and then by a known subcommand takes that word as its value; it is
+    A `--long` option followed by a word and then by a known subcommand takes
+    that word as its value when the option is known to take one, or when the
+    word is not a command of the manager; it is
     returned as `--long=value` so later option parsing does not read the value
     as a package.
     """
     known = _KNOWN_SUBCOMMANDS.get(manager, set())
     commands = {"pip": set(), "uv": _UV_SUBCOMMANDS}.get(manager, _NPM_COMMANDS)
+    value_names = set() if manager in ("pip", "uv") else _NPM_OTHER_VALUE_OPTS
     pre: list[str] = []
     i = 0
     while i < len(args):
@@ -1092,9 +1095,9 @@ def _subcommand(args: list[str], value_opts: set[str], manager: str) -> tuple[st
             if "=" not in a and a in value_opts and i + 1 < len(args):
                 pre += [a, args[i + 1]]
                 i += 2
-            elif (a.startswith("--") and "=" not in a and i + 2 < len(args) and args[i + 1] not in known
+            elif (a.startswith("--") and "=" not in a and i + 2 < len(args)
                   and not args[i + 1].startswith("-") and args[i + 2] in known
-                  and (args[i + 1] not in commands or a in _NPM_OTHER_VALUE_OPTS)):
+                  and (args[i + 1] not in known | commands or a in value_names)):
                 pre.append(f"{a}={args[i + 1]}")
                 i += 2
             else:
@@ -1445,6 +1448,13 @@ def _npm_global_configs(configs: list[dict[str, str]], shell: Shell, home: str) 
 _YARN_BERRY_SERVER = re.compile(r"""npmRegistryServer["']?\s*:\s*["']?([^"'\s,}]*)""")
 _YARN_CLASSIC_REGISTRY = re.compile(r"""^\s*["']?(@[^"'\s:]+:)?registry["']?\s+["']?([^"'\s]*)""", re.MULTILINE)
 _PNPM_REGISTRY_BLOCK = re.compile(r"""^["']?(?:registry|registries|_auth)["']?\s*:.*(?:\n(?:[ \t].*)?)*""", re.MULTILINE)
+_YAML_REGISTRY_KEY = re.compile(r"""["']?(?:registry|registries|_auth)["']?\s*:""")
+# A value the text does not show: an alias, a variable, an escape, or a `registry` or `default` key without a URL.
+_YAML_HIDDEN_VALUE = re.compile(r"""[:\s,{\[]\*[\w-]|\$\{|\\|^\s*["']?(?:@[^"'\s:]+|registry|default)["']?\s*:\s*(?![\s{]|.*https?://)\S""",
+                                re.IGNORECASE)
+# A merge key or an explicit key, which can set a registry from another part of the file.
+_YAML_HIDDEN_KEY = re.compile(r"""(?:^|[\s{,])(?:["']?<<["']?\s*:|\?\s)""")
+_YAML_START = re.compile(r"\A(?:\s*%.*\n)*\s*---(?=\s)[ \t]*")
 _YAML_COMMENT = re.compile(r"(?:^|(?<=\s))#.*$", re.MULTILINE)
 
 
@@ -1453,7 +1463,10 @@ def _own_registries(manager: str, scope: str, shell: Shell, home: str, start: st
 
     A value that applies to one scope counts for every scoped name; any other value counts for every name.
     """
-    config = _resolve(_env_get(shell.env, "XDG_CONFIG_HOME"), shell, home) or os.path.join(home, ".config")
+    config = _resolve(_env_get(shell.env, "XDG_CONFIG_HOME"), shell, home)
+    if config is None and manager == "pnpm":  # yarn does not read this directory
+        return [""]
+    config = config or os.path.join(home, ".config")
     names = (".yarnrc.yml", ".yarnrc") if manager == "yarn" else ("pnpm-workspace.yaml",)
     paths = [os.path.join(d, name) for d in [*_parents(start), home] for name in names]
     if manager == "pnpm":
@@ -1468,22 +1481,40 @@ def _own_registries(manager: str, scope: str, shell: Shell, home: str, start: st
             urls.append("") if entries is None else urls.extend(filter(None, [_npm_registry([entries], scope)]))
             continue
         try:
-            with open(path, encoding="utf-8") as fh:
+            with open(path, encoding="utf-8-sig") as fh:
                 text = _YAML_COMMENT.sub("", fh.read())
         except (OSError, UnicodeDecodeError):
             return [""]
+        if name != ".yarnrc":
+            text = textwrap.dedent(_YAML_START.sub("", text)).lstrip("\n")
+            if "regist" in text.lower() and _YAML_HIDDEN_KEY.search(text):
+                urls.append("")
         if name == ".yarnrc.yml":
             for m in _YARN_BERRY_SERVER.finditer(text):
-                nested = text[:m.start()].rpartition("\n")[2].strip("\"'") != ""
-                if scope or not (nested and "npmScopes" in text):
+                if scope or not (_yaml_nested(text, m.start()) and "npmScopes" in text):
                     urls.append(m.group(1))
         elif name == ".yarnrc":
             urls += [m.group(2) for m in _YARN_CLASSIC_REGISTRY.finditer(text) if scope or not m.group(1)]
         else:
-            for line in "\n".join(_PNPM_REGISTRY_BLOCK.findall(text)).splitlines():
+            blocks = _PNPM_REGISTRY_BLOCK.findall(text)
+            if text.startswith("{") and _YAML_REGISTRY_KEY.search(text):
+                blocks = [text]  # which key a URL belongs to is not worked out for a file in braces
+            for line in "\n".join(blocks).splitlines():
                 if scope or not line.lstrip().lstrip("\"'").startswith("@"):
+                    if _YAML_HIDDEN_VALUE.search(line):
+                        urls.append("")
                     urls += re.findall(r"""https?://[^"'\s,}]+""", line, re.IGNORECASE)
     return urls
+
+
+def _yaml_nested(text: str, pos: int) -> bool:
+    """True when the key at pos is certainly below the top level of a dedented YAML text."""
+    before = re.sub(r"""\"[^"\n]*"|'[^'\n]*'""", "", text[:pos].rstrip("\"'"))
+    depth = sum(before.count(c) for c in "{[") - sum(before.count(c) for c in "}]")
+    if depth > 0:
+        return depth > (1 if text.startswith("{") else 0)
+    line = before.rpartition("\n")[2]
+    return line.isspace()
 
 
 def _parents(start: str) -> list[str]:

@@ -1686,6 +1686,12 @@ class PathExpansionTest(unittest.TestCase):
                 with self.subTest(command=command):
                     self.assertEqual(self.skipped(command, cwd=home, home=home), [("x", True)])
 
+    def test_unexpandable_xdg_config_home_is_unknown_for_yarn_and_pnpm(self):
+        with tempfile.TemporaryDirectory() as home:
+            for command in ('XDG_CONFIG_HOME="$PRIVATE" pnpm add x', "XDG_CONFIG_HOME=~other pnpm add x"):
+                with self.subTest(command=command):
+                    self.assertEqual(self.skipped(command, cwd=home, home=home), [("x", True)])
+
     def test_missing_explicit_uv_config_file_is_unknown(self):
         with tempfile.TemporaryDirectory() as home:
             self.assertEqual(self.skipped("uv add --config-file ~/missing.toml x", cwd=home, home=home), [("x", True)])
@@ -2187,14 +2193,30 @@ class PrivateSourceTest(unittest.TestCase):
             (yarn, ".yarnrc", f'"@corp:registry" "{corp}"\n'),
             (pnpm, "pnpm-workspace.yaml", f"packages: []\nregistries:\n  default: {self.NPM}\n  '@corp': {corp}\n"),
             (pnpm, ".config/pnpm/config.yaml", f'registries:\n  "@corp": {corp}\n'),
+            (yarn, ".yarnrc.yml", f"{{npmRegistryServer: '{self.NPM}', npmScopes: {{corp: {{npmRegistryServer: '{corp}'}}}}}}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"registries:\n  default: {self.NPM}\n  '@corp': *private\n"),
             (pnpm, ".config/pnpm/rc", f"@corp:registry={corp}\n"),
             (pnpm, ".config/pnpm/auth.ini", f"@corp:registry={corp}\n"),
         ]
         every = [
             (yarn, ".yarnrc.yml", f"npmRegistryServer: {corp}\n"),
             (yarn, ".yarnrc.yml", 'npmRegistryServer: "${NPM_SERVER}"\n'),
+            (yarn, ".yarnrc.yml", f"{{npmScopes: {{}}, npmRegistryServer: '{corp}'}}\n"),
+            (yarn, ".yarnrc.yml", f"--- {{npmScopes: {{a: {{x: 1}}}}, 'npmRegistryServer': '{corp}'}}\n"),
+            (yarn, ".yarnrc.yml", f"  npmScopes: {{}}\n  npmRegistryServer: '{corp}'\n"),
+            (yarn, ".yarnrc.yml", f"x: &p '{corp}'\nnpmScopes: {{}}\nnpmRegistryServer: *p\n"),
+            (yarn, ".yarnrc.yml", f"npmScopes:\n  a: &b\n    npmRegistryServer: '{corp}'\n<<: *b\n"),
             (yarn, ".yarnrc", f'registry "{corp}"\n'),
             (pnpm, "pnpm-workspace.yaml", f"registry: {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"  packages: []\n  registry: {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"---\n  registry: {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"\ufeffregistry: {corp}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"{{packages: [], registry: '{corp}'}}\n"),
+            (pnpm, "pnpm-workspace.yaml", f"x: &private {corp}\nregistry: *private\n"),
+            (pnpm, "pnpm-workspace.yaml", "registry: ${REG}\n"),
+            (pnpm, "pnpm-workspace.yaml", 'registry: "https:\\/\\/pkg.corp.example/"\n'),
+            (pnpm, "pnpm-workspace.yaml", f"x: &all\n  registry: {corp}\n<<: *all\n"),
+            (pnpm, "pnpm-workspace.yaml", f"? registry\n: {corp}\n"),
             (pnpm, "pnpm-workspace.yaml", f"registries:\n  default: {corp}\n"),
             (pnpm, "pnpm-workspace.yaml", f"registries:\n  {corp}:\n    networkConcurrency: 4\n"),
         ]
@@ -2212,6 +2234,8 @@ class PrivateSourceTest(unittest.TestCase):
                 ("yarn add chalk", ".yarnrc.yml", f"nodeLinker: node-modules\n# npmRegistryServer: {self.CORP}\nnpmRegistryServer: '{self.NPM}'\n"),
                 ("yarn add chalk", ".yarnrc", 'registry "https://registry.yarnpkg.com"\n'),
                 ("pnpm add chalk", "pnpm-workspace.yaml", f"registry: {self.NPM}\noverrides:\n  x: {self.CORP}x.tgz\n"),
+                ("pnpm add chalk", "pnpm-workspace.yaml", f"packages: ['a/*', '*b']\nregistry: '{self.NPM}'\nregistries:\n  default: {self.NPM}\n"),
+                ("pnpm add chalk", "pnpm-workspace.yaml", "packages:\n  - 'packages/*'\ncatalog:\n  x: ^1.0.0\n"),
                 ("npm i chalk", ".yarnrc.yml", f"npmRegistryServer: {self.CORP}\n")):
             with self.subTest(command=command, text=text):
                 self.assertEqual(self.sent(command, {name: text}), [True])
@@ -2235,6 +2259,7 @@ class SubcommandTest(unittest.TestCase):
 
     def test_option_values_before_an_install_do_not_hide_it(self):
         for options in ("--fetch-retries 2", "--fetch-ret 2", "--global true", "--script-shell test", "--message update",
+                        "--script-shell ci", "--script-shell install", "--tag-version-prefix ci",
                         "--unknown value", "--prefix run", "--silent", "--silent --loglevel view", "--min-release-age"):
             with self.subTest(options=options):
                 self.assertEqual(pkgs(f"npm {options} install chalk@5.6.1")[0], self.CHALK)

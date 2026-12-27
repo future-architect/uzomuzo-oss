@@ -388,6 +388,8 @@ it does not send the name either.
   the project directory, every directory above it and the home directory. They
   are searched as text, not parsed: if one scope has a private registry in one
   of the YAML files or `.yarnrc`, no scoped name is sent.
+  A registry given through an alias, a merge key, a variable or an escape in
+  these YAML files counts as unknown, and the name is not sent.
 
 When several of these could apply and the hook cannot tell which one the
 package manager uses, one private registry among them is enough to not send
