@@ -82,9 +82,20 @@ jobs:
           CASK: ${{ needs.goreleaser.outputs.cask }}
         run: |
           mkdir -p Casks
-          version() { sed -n 's/^ *version "\(.*\)"$/\1/p'; }
+          version() { sed -n 's/^ *version "\([^"]*\)".*/\1/p'; }
           new=$(printf '%s\n' "$CASK" | version)
-          old=$(if [ -f Casks/uzomuzo.rb ]; then version < Casks/uzomuzo.rb; fi)
+          if [ "v$new" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The generated cask has version '$new', expected $GITHUB_REF_NAME"
+            exit 1
+          fi
+          old=
+          if [ -f Casks/uzomuzo.rb ]; then
+            old=$(version < Casks/uzomuzo.rb)
+            if ! [[ $old =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+              echo "::error::Cannot read the version in the tap's Casks/uzomuzo.rb"
+              exit 1
+            fi
+          fi
           # Rerunning the job of an old release must not bring that release back.
           if [ "$(printf '%s\n' "$old" "$new" | sort -V | tail -n 1)" != "$new" ]; then
             echo "::warning::Homebrew update skipped: the tap has $old, newer than $new"

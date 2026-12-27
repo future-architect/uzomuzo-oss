@@ -12,7 +12,7 @@ Distribution through npm will be decided separately, later.
 ## Decision
 
 - GoReleaser generates a cask. Its formula generator (`brews`) is deprecated, and a cask with a `binary` stanza installs on both macOS and Linux.
-- GoReleaser does not push the cask (`skip_upload: true`). A failed push would make the GoReleaser step fail and skip the signing steps after it. A separate job pushes the cask once the release is signed. Without a token the job prints a warning and succeeds; with a bad token only that job fails. Prereleases are not pushed.
+- GoReleaser does not push the cask (`skip_upload: true`). A failed push would make the GoReleaser step fail and skip the signing steps after it. A separate job pushes the cask once the release is signed. Without a token the job prints a warning and succeeds; with a bad token only that job fails. Prereleases are not pushed. Generating the cask is still part of the GoReleaser run: if a config change breaks it, the release stops before anything is published.
 - The job does not replace a newer version in the tap, so rerunning an old release is harmless. It has no `concurrency` group: if two runs push at once, git rejects the later push, and rerunning that job is enough.
 - The token is a fine-grained personal access token limited to the tap repository with `Contents: Read and write`. A deploy key would not expire, but organization policy may forbid deploy keys.
 - The job uses the GitHub environment `release`, so the token can be limited to release tags.
