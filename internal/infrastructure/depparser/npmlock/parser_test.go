@@ -271,7 +271,7 @@ func TestParser_Parse_PackageSource(t *testing.T) {
 			`"": {"dependencies": {"copy": "file:node_modules/second", "b": "1"}},
 			"node_modules/copy": {"resolved": "node_modules/second", "link": true},
 			"node_modules/second": {"resolved": "node_modules/a", "link": true},
-			"node_modules/a": {"version": "1.0.0", "integrity": "sha512-AAAA"},
+			"node_modules/a": {"version": "1.0.0"},
 			"node_modules/b": {"version": "1.0.0", "dependencies": {"a": "1"}}`,
 			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct, "pkg:npm/b@1.0.0": direct}, "a@1.0.0", "",
 		},

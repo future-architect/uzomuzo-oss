@@ -200,8 +200,9 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, ma
 			circular = append(circular, path)
 		case target != path:
 			links[path] = target
-			// npm records where a package came from or its hash, but neither for a local folder.
-			if e := lock.Packages[target]; e.Resolved == "" && e.Integrity == "" {
+			// npm records no source and no hash for a local folder. It can also omit
+			// both for a package in the project's own node_modules, so evaluate those.
+			if e := lock.Packages[target]; e.Resolved == "" && e.Integrity == "" && !strings.HasPrefix(target, nodeModules+"/") {
 				linked[target] = struct{}{}
 			}
 		}
