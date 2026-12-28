@@ -233,3 +233,31 @@ func TestScanAction_FileNotFoundReturnsError(t *testing.T) {
 		t.Errorf("error = %q, want it to name the missing file", err.Error())
 	}
 }
+
+func TestScanAction_IncludeActionsPipedURL(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = previous
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	_, writeErr := w.WriteString("https://github.com/owner/repo\n")
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+
+	// Leave the token unset to stop before any API calls.
+	err = buildApp(&domaincfg.Config{}).Run(t.Context(), []string{"uzomuzo", "scan", "--include-actions"})
+	if err == nil || !strings.Contains(err.Error(), "--include-actions requires GITHUB_TOKEN") {
+		t.Fatalf("expected token validation for piped URL, got %v", err)
+	}
+}

@@ -119,14 +119,11 @@ func categorizeFileLines(filename string, opts ProcessingOptions) (purls []strin
 	var unrecognized []unrecognizedLine
 	contentLines := 0
 
-	for scanner.Scan() {
+	for (opts.LineEnd == 0 || lineNum < opts.LineEnd) && scanner.Scan() {
 		lineNum++
 		// Apply pre-filter: skip until start
 		if opts.LineStart > 0 && lineNum < opts.LineStart {
 			continue
-		}
-		if opts.LineEnd > 0 && lineNum > opts.LineEnd {
-			break // early stop once beyond end
 		}
 
 		line := strings.TrimSpace(scanner.Text())
