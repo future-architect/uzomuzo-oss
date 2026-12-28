@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand"
@@ -87,6 +88,19 @@ func categorizeInputs(inputs []string) (purls []string, githubURLs []string) {
 // is silently misinterpreted as a PURL list.
 const unrecognizedLineThreshold = 0.5
 
+// supportedFileInputs names every input --file accepts, for error messages.
+const supportedFileInputs = "CycloneDX SBOM (JSON), go.mod, package-lock.json (npm), GitHub Actions workflow YAML, " +
+	"or a list with one PURL or GitHub URL per line"
+
+// sbomHint tells users of other dependency files how to scan them.
+const sbomHint = "for other dependency files, generate an SBOM: trivy fs . --format cyclonedx | uzomuzo scan --sbom -"
+
+// unrecognizedLine is a list line that is neither a PURL nor a GitHub URL.
+type unrecognizedLine struct {
+	number  int
+	content string
+}
+
 // categorizeFileLines reads file and categorizes each line (unified function).
 func categorizeFileLines(filename string, opts ProcessingOptions) (purls []string, githubURLs []string, locations map[string][]depparser.SourceLocation, err error) {
 	file, err := os.Open(filename)
@@ -102,7 +116,7 @@ func categorizeFileLines(filename string, opts ProcessingOptions) (purls []strin
 	locations = make(map[string][]depparser.SourceLocation)
 	scanner := bufio.NewScanner(file)
 	lineNum := 0
-	unrecognized := 0
+	var unrecognized []unrecognizedLine
 	contentLines := 0
 
 	for scanner.Scan() {
@@ -129,26 +143,33 @@ func categorizeFileLines(filename string, opts ProcessingOptions) (purls []strin
 			githubURLs = append(githubURLs, line)
 			locations[line] = append(locations[line], depparser.SourceLocation{Line: lineNum})
 		} else {
-			unrecognized++
-			slog.Warn("Unsupported line format",
-				"file", filename,
-				"line", lineNum,
-				"content", line,
-				"suggestion", "Expected PURL (pkg:) or GitHub URL format")
+			unrecognized = append(unrecognized, unrecognizedLine{number: lineNum, content: line})
 		}
 	}
 
 	if err := scanner.Err(); err != nil {
+		// A PURL or URL never fills the scanner's buffer; minified JSON does.
+		if errors.Is(err, bufio.ErrTooLong) {
+			return nil, nil, nil, fmt.Errorf("file '%s' is not a supported input: line %d is too long for a PURL or GitHub URL. Supported files: %s; %s",
+				filename, lineNum+1, supportedFileInputs, sbomHint)
+		}
 		return nil, nil, nil, fmt.Errorf("error reading file '%s': %w", filename, err)
 	}
 
-	// Failsafe: if the majority of content lines are unrecognized, the file is likely
-	// a structured format (go.mod, requirements.txt, etc.) that was not detected.
-	if contentLines > 0 && float64(unrecognized)/float64(contentLines) > unrecognizedLineThreshold {
+	// If the majority of content lines are unrecognized, the file is likely another
+	// format, so one error replaces the warning per line.
+	if contentLines > 0 && float64(len(unrecognized))/float64(contentLines) > unrecognizedLineThreshold {
 		return nil, nil, nil, fmt.Errorf(
-			"file '%s' does not appear to be a PURL/URL list: %d/%d lines unrecognized. "+
-				"If this is a go.mod or other dependency file, ensure the format is detected correctly or convert to CycloneDX SBOM first",
-			filename, unrecognized, contentLines)
+			"file '%s' is not a supported input: %d of %d lines are not a PURL or GitHub URL (first: line %d, %.60q). Supported files: %s; %s",
+			filename, len(unrecognized), contentLines, unrecognized[0].number, unrecognized[0].content, supportedFileInputs, sbomHint)
+	}
+
+	for _, u := range unrecognized {
+		slog.Warn("Unsupported line format",
+			"file", filename,
+			"line", u.number,
+			"content", u.content,
+			"suggestion", "Expected PURL (pkg:) or GitHub URL format")
 	}
 
 	return purls, githubURLs, locations, nil

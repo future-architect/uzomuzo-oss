@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"sort"
 
 	"github.com/future-architect/uzomuzo-oss/internal/domain/depparser"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/sbomgraph"
@@ -152,39 +151,15 @@ func resolveViaParents(bom *sbomgraph.BOMEnvelope, refMap map[string]string, dir
 	// Build adjacency list: normalizedPURL → []normalizedPURL.
 	adj := sbomgraph.BuildAdjacencyList(bom.Dependencies, refMap)
 
-	// For each direct dep, BFS to find all reachable transitive deps.
-	viaMap := make(map[string][]string)
+	directNames := make(map[string]string, len(directPURLs))
 	for directPURL := range directPURLs {
 		directDep, err := normalizePURL(directPURL)
 		if err != nil {
 			continue
 		}
-		shortName := directDep.Name
-
-		visited := map[string]bool{directPURL: true}
-		queue := []string{directPURL}
-		for len(queue) > 0 {
-			curr := queue[0]
-			queue = queue[1:]
-			for _, next := range adj[curr] {
-				if visited[next] {
-					continue
-				}
-				visited[next] = true
-				if _, isDirect := directPURLs[next]; !isDirect {
-					viaMap[next] = append(viaMap[next], shortName)
-				}
-				queue = append(queue, next)
-			}
-		}
+		directNames[directPURL] = directDep.Name
 	}
-
-	// Sort each via list for deterministic output.
-	for k := range viaMap {
-		sort.Strings(viaMap[k])
-	}
-
-	return viaMap
+	return sbomgraph.ResolveViaParents(adj, directNames)
 }
 
 // normalizePURL parses and rebuilds a PURL, stripping qualifiers added by tools

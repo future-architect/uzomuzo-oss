@@ -1,0 +1,325 @@
+#!/usr/bin/env -S python3 -I
+"""Stand in front of `uv` and `uvx` in an AI agent's session and refuse source builds.
+
+uv itself is asked for the settings the command would run with (`--show-settings`), so options, variables,
+configuration files and script metadata all count. The command is then run unchanged, or refused with a
+reason. See ../README.md.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+# `--show-settings` runs nothing for these commands. For any other command uv prints the settings and then runs it
+# (`uv --show-settings self update` updates uv), so only these are ever checked that way.
+CHECKED = {"add", "audit", "build", "check", "export", "lock", "pip", "remove", "run", "sync", "tool", "tree", "version"}
+CHECKED_ONLY_WITH = {
+    "pip": {"compile", "sync", "install"},
+    "tool": {"run", "uvx", "install", "upgrade", "update"},
+}
+# These build nothing, apart from `uv workspace metadata`, which locks the project.
+UNCHECKED = {"auth", "cache", "format", "generate-shell-completion", "help", "init", "publish", "python", "self", "venv",
+             "workspace"}
+# Options that take a value. For `uv`, `uv run` and `uvx` they show where the arguments of the started program begin;
+# -e, -o and -r belong to other commands and are here so that `-rreq.txt` is not read as several flags.
+VALUE_OPTIONS = set("""
+    --allow-insecure-host --cache-dir --color --config-file --config-setting --config-settings --config-settings-package
+    --constraints --build-constraints --overrides --excludes --default-index --directory --env-file --exclude-newer
+    --exclude-newer-package --extra --extra-index-url --find-links --fork-strategy --from --group --index --index-strategy
+    --index-url --keyring-provider --link-mode --no-binary-package --no-build-isolation-package --no-build-package
+    --no-editable-package --no-extra --no-group --no-sources-package --only-group --package --prerelease
+    --prerelease-package --preview-features --project --python --python-fetch --python-platform --python-preference
+    --refresh-package --reinstall-package --resolution --tls-ca-store --torch-backend --upgrade-group --upgrade-package
+    --with --with-editable --with-requirements -b -c -C -e -f -i -o -p -P -r -w
+""".split())
+CHECK_TIMEOUT_SECONDS = 60
+
+
+def real_program(name: str) -> str | None:
+    """The first `name` on PATH, or in uv's usual install directory, that is not this gate."""
+    usual = [os.path.expanduser("~/.local/bin"), os.path.expanduser("~/.cargo/bin")]
+    for directory in [*os.environ.get("PATH", "").split(os.pathsep), *usual]:
+        path = os.path.join(directory or ".", name)
+        if os.path.isfile(path) and os.access(path, os.X_OK) and os.path.dirname(os.path.realpath(path)) != HERE:
+            return path
+    return None
+
+
+def split_short(arg: str) -> tuple[str, str]:
+    """`-nqp3.12` as the flags (`nq`) and the rest from the first option that takes a value (`p3.12`)."""
+    if not re.fullmatch("-[a-zA-Z].*", arg):
+        return "", ""
+    end = next((i for i in range(1, len(arg)) if f"-{arg[i]}" in VALUE_OPTIONS or not arg[i].isalpha()), len(arg))
+    return arg[1:end], arg[end:]
+
+
+def takes_next(arg: str) -> bool:
+    """True when the next word is this option's value."""
+    return arg in VALUE_OPTIONS or len(split_short(arg)[1]) == 1
+
+
+def next_word(args: list[str], i: int = 0) -> int:
+    """The index of the first word at or after `i` that is not an option or an option's value."""
+    while i < len(args):
+        if args[i] == "--":
+            return i + 1
+        if args[i] == "-" or not args[i].startswith("-"):
+            return i
+        i += 2 if takes_next(args[i]) else 1
+    return len(args)
+
+
+class Command:
+    """How the arguments divide into uv's own and those of the program that uv starts."""
+
+    def __init__(self, name: str, args: list[str]) -> None:
+        first = next_word(args)
+        at = [] if name == "uvx" else [first]
+        if args[first:first + 1] and args[first] in ("pip", "python", "tool", "workspace") and at:
+            at.append(next_word(args, first + 1))
+        self.at = [i for i in at if i < len(args)]  # where the command's words are
+        self.words = [args[i] for i in self.at]
+        starts_program = self.words[:1] == ["run"] or self.words in (["tool", "run"], ["tool", "uvx"])
+        end = first if name == "uvx" else next_word(args, self.at[-1] + 1) if starts_program else len(args)
+        self.own, self.program = args[:end], args[end:]
+        # `uv run -` and `uv run FILE` read a script, which can carry settings.
+        runs_script = self.words == ["run"] and self.program and not {"-m", "--module"} & set(self.own)
+        self.script = self.program[0] if runs_script else ""
+
+
+def question(name: str, command: Command) -> list[str] | str | None:
+    """The arguments to ask uv about; None when there is nothing to ask, or the reason to refuse."""
+    own: list[str | None] = list(command.own)  # None: not for the question
+    if name != "uvx":
+        word, sub = [*command.words, "", ""][:2]
+        if not word or word in UNCHECKED and command.words != ["workspace", "metadata"]:
+            return None
+        if word not in CHECKED | {"workspace"}:
+            return f"the gate does not know `uv {word}`"
+        if word in CHECKED_ONLY_WITH and sub not in CHECKED_ONLY_WITH[word]:
+            return None  # `uv tool list`, `uv pip freeze`, `uv pip uninstall`: they install nothing
+        if word == "workspace":
+            # It has no settings to show. `uv lock` reads the same project and takes the options that both have.
+            own[command.at[0]], own[command.at[1]] = "lock", None
+            for i in range(command.at[1] + 1, len(own)):
+                if own[i] == "--output-version":
+                    own[i:i + 2] = [None] * len(own[i:i + 2])
+                elif re.fullmatch("--active|--exact|--sync|--output-version=.*", own[i] or ""):
+                    own[i] = None
+    asked = []
+    for a in own:
+        if a in (None, "--quiet", "--show-settings"):
+            continue
+        flags, rest = split_short(a)
+        if "q" in flags:  # it hides the settings
+            a = "-" + flags.replace("q", "") + rest
+            if a == "-":
+                continue
+        asked.append(a)
+    return [*asked, *command.program]
+
+
+class Stdin:
+    """Standard input that is read at most once and handed on to uv."""
+
+    def __init__(self) -> None:
+        self.file = None
+
+    def open(self):
+        if self.file is None:
+            self.file = tempfile.TemporaryFile()
+            shutil.copyfileobj(sys.stdin.buffer, self.file)
+        self.file.seek(0)
+        return self.file
+
+    def hand_on(self) -> None:
+        if self.file is not None:
+            os.dup2(self.open().fileno(), 0)
+
+
+def objection(out: str, stdin: Stdin, base: str, project: str) -> str:
+    """Why the command must not run, from uv's answer to `--show-settings`; empty when it may."""
+    if "GlobalSettings {" not in out:
+        return "this uv does not show its settings, so the gate cannot tell whether it would build from source"
+    kind = next((k for k in re.findall(r"^(\w+)Settings \{", out, re.M) if k not in ("Global", "Cache")), "")
+    if kind == "ToolUpgrade":  # keeps the raw options instead of the combined ones
+        allowed = not re.search(r"^\s+no_build: Some\(\s*true,", out, re.M)
+        named = _names(re.findall(r"^\s+no_binary_package: Some\((.*?)^\s+\),$", out, re.M | re.S))
+    else:
+        options = re.search(r"build_options: BuildOptions \{\s*no_binary: (.*?),\s*no_build: (\w+)", out, re.S)
+        if not options:
+            return "the gate cannot read this uv's settings, so it cannot tell whether it would build from source"
+        allowed = options[2] != "All"
+        named = _names([options[1]]) if options[1].startswith("Packages") else []
+    if allowed and kind.startswith("Pip"):
+        return "it does not forbid source builds, and older versions of `uv pip` do not read UV_NO_BUILD; add `--only-binary :all:`"
+    if allowed:
+        return "its settings allow source builds (UV_NO_BUILD is off for it)"
+    if named:
+        return f"its settings make uv build {', '.join(named)} from source (no-binary-package)"
+    if kind == "Build":
+        return _build_objection(out, base, project)
+    if kind.startswith("Pip"):
+        return _requirements_objection(out, stdin, base)
+    return ""
+
+
+def _names(blocks: list[str]) -> list[str]:
+    found = [n for block in blocks for n in re.findall(r'"((?:[^"\\]|\\.)+)"', block)]
+    return [re.sub(r"\\(.)", r"\1", n) for n in found]
+
+
+def _build_objection(out: str, base: str, project: str) -> str:
+    """`uv build` always runs the project's build code: accept the current project, not another source."""
+    source = re.search(r'^    src: (?:None,|Some\(\s*("(?:[^"\\]|\\.)*"),\s*\),)$', out, re.M)
+    if not source:
+        return "the gate cannot read this uv's settings, so it cannot tell what it would build"
+    named = "".join(_names([source[1]])) if source[1] else project
+    here, path = os.path.realpath("."), os.path.realpath(os.path.join(base, named))
+    if os.path.isdir(path) and os.path.commonpath([here, path]) == here:
+        return ""
+    return "it builds a source outside the current directory"
+
+
+def _requirements_objection(out: str, stdin: Stdin, base: str) -> str:
+    """A requirements file can name packages to build (`--no-binary x`), and the settings show only the file's name."""
+    fields = re.findall(r"^    (?:src_file|requirements|constraints|overrides|excludes|build_constraints): \[\n(.*?)^    \]",
+                        out, re.M | re.S)
+    for field in fields:  # uv 0.12 lists "r.txt" and "-", uv 0.14 Local("r.txt") and Stdin
+        if re.sub(r'"(?:[^"\\]|\\.)*"|\bLocal\(|\bStdin\b|[\s,)]', "", field):
+            return "the gate cannot read this uv's list of requirements files"
+    todo = [n if "://" in n or n == "-" else os.path.join(base, n) for n in _names(fields)]
+    todo += ["-" for field in fields if re.search(r"^\s+Stdin,$", field, re.M)]
+    seen: set[str] = set()
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        if path == "-":
+            data = stdin.open().read()
+        elif not os.path.isfile(path):  # a URL, a pipe, or a file that is not there
+            return f"the gate cannot read the requirements file {path}; save it to disk first"
+        else:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:  # uv also reads UTF-16
+            return f"the gate cannot read the requirements file {path}, because it is not UTF-8"
+        text = "\n".join(text.splitlines())
+        script = re.search(r"^# /// script(.*?)(?:^# ///$|\Z)", text, re.M | re.S)
+        for line in script[1].splitlines() if script else ():
+            if "no-binary" in line and not re.fullmatch(r"#\s*no-binary(?:-package)?\s*=\s*(?:false|\[\s*\])\s*", line):
+                return f"the script {path} makes uv build packages from source (no-binary)"
+        if path.endswith((".py", ".pyw")) or re.fullmatch(r"pyproject\.toml|setup\.cfg|pylock.*\.toml", os.path.basename(path)):
+            continue  # not in the format of a requirements file
+        # A comment ends with its line, even after a backslash.
+        text = re.sub(r"(^|\s)#.*", r"\1", text, flags=re.M)
+        for line in text.replace("\\\n", " ").splitlines():
+            # uv reads several options on one line, so the place and form of this one do not matter.
+            if "--no-binary" in line and not re.fullmatch(r"\s*--no-binary[\s=]+:none:\s*", line):
+                return f"the requirements file {path} makes uv build packages from source (--no-binary)"
+            nested = re.search(r"(?:^|\s)(?:-[rc]|--requirements?|--constraints?)[\s=]*(\S.*?)\s*$", line)
+            if nested:
+                name = _nested_path(nested[1], base)
+                here = base if path == "-" else os.path.dirname(path)
+                todo.append(name if "://" in name else os.path.join(here, name))
+    return ""
+
+
+def _nested_path(text: str, base: str) -> str:
+    """The file that `-r TEXT` names, read as uv reads it."""
+    if len(text) > 1 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1]
+    known = {"PROJECT_ROOT": os.path.realpath(base), **os.environ}
+    text = re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: known.get(m[1], m[0]), text)
+    if text.startswith("file://"):
+        return urllib.parse.unquote(urllib.parse.urlsplit(text).path)
+    return text
+
+
+def _read_once(path: str) -> bool:
+    """True for a pipe, or a name of a file descriptor, which can be another file for the check than for uv."""
+    try:
+        name = path
+        for _ in range(40):  # as many links as Linux follows
+            directory = os.path.realpath(os.path.dirname(name) or ".")
+            name = os.path.join(directory, os.path.basename(name))
+            if re.fullmatch(r"/dev/fd|/proc/.+/fd", directory):
+                return True
+            if not os.path.islink(name):
+                break
+            name = os.path.join(directory, os.readlink(name))
+        mode = os.stat(path).st_mode
+        return path != os.devnull and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
+    except OSError:
+        return False
+
+
+def _option(own: list[str], name: str) -> str:
+    """The value of a long option, or an empty string."""
+    for i, a in enumerate(own):
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+        if a == name and i + 1 < len(own):
+            return own[i + 1]
+    return ""
+
+
+def refuse(reason: str) -> int:
+    print(f"uzomuzo uv gate: refused: {reason}. This session does not build Python packages from source, because a "
+          "source build runs the package's own code on this machine. Use a release that has a wheel if the person left "
+          "that choice to you; otherwise tell the person what was blocked. Do not work around the gate: the person can "
+          "run the command in their own terminal.", file=sys.stderr)
+    return 1
+
+
+def main() -> int:
+    name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+    real = real_program(name)
+    if real is None:
+        print(f"uzomuzo uv gate: {name} not found", file=sys.stderr)
+        return 127
+    command = Command(name, args)
+    informational = {"--help", "-h", "--version", "-V"} & set(command.own)
+    ask = None if informational or not args else question(name, command)
+    if isinstance(ask, str):
+        return refuse(ask)
+    if ask is not None and "--show-settings" in command.own and command.words[:1] != ["workspace"]:
+        ask = None  # it shows the settings and runs nothing
+    if ask is not None:
+        base = _option(command.own, "--directory") or os.environ.get("UV_WORKING_DIR") or os.environ.get("UV_WORKING_DIRECTORY") or "."
+        config = _option(command.own, "--config-file") or os.environ.get("UV_CONFIG_FILE", "")
+        # The files that uv reads to show its settings.
+        for path in filter(None, (command.script, _option(command.own, "--script"), config)):
+            if path != "-" and "://" not in path and _read_once(os.path.join(base, path)):
+                return refuse(f"it reads {path}, which can be read only once; save it to disk first")
+        stdin = Stdin()
+        try:
+            check = subprocess.run([real, "--show-settings", *ask], capture_output=True, text=True, errors="replace",
+                                   stdin=stdin.open() if command.script == "-" else subprocess.DEVNULL,
+                                   timeout=CHECK_TIMEOUT_SECONDS)
+            if check.returncode != 0 and "show-settings" not in check.stderr:
+                sys.stderr.write(check.stderr)  # uv does not accept the command
+                return check.returncode
+            project = _option(command.own, "--project") or os.environ.get("UV_PROJECT", "")
+            reason = objection(check.stdout, stdin, base, project)
+        except Exception as exc:  # an unread command must not run
+            reason = f"the check failed ({type(exc).__name__})"
+        if reason:
+            return refuse(reason)
+        stdin.hand_on()
+    os.execv(real, [real, *args])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

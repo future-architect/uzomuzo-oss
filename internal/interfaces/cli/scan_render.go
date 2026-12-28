@@ -494,6 +494,16 @@ func writeTransitiveSkippedNotice(w io.Writer, s *scanapp.TransitiveSkipped) {
 	_, _ = fmt.Fprintf(w, "scan: %d transitive %s not evaluated (%suse --show-transitive to evaluate them)\n", s.Count, noun, formatSkippedVia(s))
 }
 
+// writeNoLockfileEntriesNotice prints a one-line stderr notice when a
+// package-lock.json scan evaluated nothing, because --fail-on then passes. Like
+// the notice above, it does not depend on the log level.
+func writeNoLockfileEntriesNotice(w io.Writer, result *scanapp.Result) {
+	if len(result.Entries) > 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(w, "scan: 0 dependencies evaluated from package-lock.json, so --fail-on has nothing to check (development dependencies are left out)")
+}
+
 // writeLicenseDeniedNotice writes one line per entry the policy marks
 // license-denied. The default table output shows no licenses, so without this
 // a CI log would fail with no hint which dependency was denied.

@@ -213,7 +213,9 @@ task state outside the repository.
 The checks cover the pull request CI jobs that can run locally: `go build`,
 `go test -race`, and `golangci-lint`; when instruction sources change, the
 generated-file freshness and orphan checks; and when workflows change,
-`actionlint`. CodeQL also runs on pull requests but remains CI-only. CI's
+`actionlint`. CodeQL and the Python hook tests (`install guard hook`, `uv-gate`)
+also run on pull requests but remain CI-only: the gate tests need two pinned uv
+versions. CI's
 doc-examples job and the dependency-scan, scorecard, and release workflows do
 not run on ordinary pull requests, so they are not mirrored. CI's `go vet` step is
 non-blocking, so it has no separate check. Tests emit `-json` so the helper can

@@ -110,6 +110,10 @@ It can be used together with tools that act on the download:
 
 [Using it with other install-time tools](hooks/uzomuzo-install-guard/README.md#using-it-with-other-install-time-tools) has the details, and [`hooks/uzomuzo-install-guard/README.md`](hooks/uzomuzo-install-guard/README.md) has the plugin and manual setup, the decision table and what it does not read.
 
+### `uzomuzo-uv-gate` — Refuse `uv` Commands That Would Build from Source
+
+The install guard reads the command line, so it cannot see a script or a configuration file that lifts the ban on source builds. This gate stands in front of `uv` and `uvx` in an agent's session, asks uv which settings the command would run with, and refuses the command when they allow a source build. It works with Claude Code and Codex CLI, needs a manual setup, and is not a security boundary. See [`hooks/uzomuzo-uv-gate/README.md`](hooks/uzomuzo-uv-gate/README.md) for the setup and for what still builds.
+
 ## Setup
 
 ### Plugin
