@@ -29,7 +29,7 @@ npm 12 does not run dependency install scripts by default, and a tool that warns
   - A version that is already there must have the `dist.integrity` of the local tarball. Then it is skipped, so a failed job can be rerun. Otherwise nothing is published.
   - If any package already has a newer version, nothing is published. A release is compared with releases, a prerelease with prereleases, and both with the dist-tag (`latest` or `next`).
   - Until all seven packages exist, CI publishes nothing and prints a warning.
-- The launcher goes last.
+- The launcher goes last, once npm shows the six packages. npm can take minutes to show a version it has accepted, and a launcher without its binary fails.
 - The job runs one at a time (`concurrency`), so two releases cannot pass the checks together and move a dist-tag back. GitHub keeps one waiting job per group: if a third run arrives, the waiting one is cancelled. The run shows it, and rerunning the job publishes it.
 
 ## Alternatives considered

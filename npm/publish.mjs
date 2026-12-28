@@ -8,6 +8,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const REGISTRY = (process.env.UZOMUZO_NPM_REGISTRY ?? "https://registry.npmjs.org").replace(/\/+$/, "");
+const WAIT_MS = Number(process.env.UZOMUZO_NPM_WAIT_MS ?? 20 * 60_000);
+const POLL_MS = Number(process.env.UZOMUZO_NPM_POLL_MS ?? 15_000);
 // Passed to every npm command, so that no npmrc setting picks another registry:
 // a `scope` setting would otherwise redirect even the unscoped launcher.
 const TARGET = ["--registry", REGISTRY, `--@uzomuzo:registry=${REGISTRY}`, "--scope=@uzomuzo"];
@@ -78,6 +80,21 @@ function readTarballs(dir) {
   return packages;
 }
 
+// npm can take minutes to show a version it has accepted. An error only means
+// to look again: the connection often closed while `npm publish` was running.
+async function waitUntilShown(packages) {
+  const end = Date.now() + WAIT_MS;
+  for (const { name, version } of packages) {
+    let error;
+    while (!(await lookup(name.replace("/", "%2f")).catch((e) => void (error = e)))?.versions?.[version]) {
+      if (Date.now() > end) {
+        throw new Error(`npm does not show ${name}@${version} yet. Rerun the job later.`, { cause: error });
+      }
+      await new Promise((done) => setTimeout(done, POLL_MS));
+    }
+  }
+}
+
 async function main([dirArg]) {
   if (!dirArg) throw new Error("usage: node npm/publish.mjs <tarball-dir>");
   const packages = readTarballs(resolve(dirArg));
@@ -124,7 +141,8 @@ async function main([dirArg]) {
     return;
   }
 
-  for (const { file } of pending) {
+  for (const { file, name } of pending) {
+    if (name === "uzomuzo") await waitUntilShown(packages.slice(0, -1));
     execFileSync("npm", ["publish", file, "--access", "public", "--tag", tag, ...TARGET], {
       stdio: "inherit",
     });

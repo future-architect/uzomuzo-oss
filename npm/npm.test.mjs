@@ -171,7 +171,9 @@ const registry = (overrides = {}) => (name) =>
 
 // Runs publish.mjs against a fake registry, with a fake npm that logs publishes.
 // `packages` returns a document, null for 404, or a number for an HTTP error.
-async function publish(packages, { tarballs = dist } = {}) {
+// Like npm, the registry shows a new version late: at the third look, or never.
+// It drops the connection at the second.
+async function publish(packages, { tarballs = dist, neverShown = "" } = {}) {
   const bin = join(root, "fake-npm");
   const log = join(root, "npm.log");
   mkdirSync(bin, { recursive: true });
@@ -180,24 +182,34 @@ async function publish(packages, { tarballs = dist } = {}) {
 echo "$@" >> "${log}"
 `);
   chmodSync(join(bin, "npm"), 0o755);
+  const looks = {};
   const server = createServer((req, res) => {
     const path = decodeURIComponent(req.url.slice(1));
     const [, name, version] = path.match(/^(@[^/]+\/[^/]+|[^@/]+)(?:\/(.+))?$/);
     let body = packages(name);
+    const file = name.replace("@", "").replace("/", "-");
+    const sent = readFileSync(log, "utf8").match(new RegExp(`/${file}-(\\d\\S*)\\.tgz `));
+    if (sent && name !== neverShown) {
+      looks[name] = (looks[name] ?? 0) + 1;
+      if (looks[name] === 2) return req.socket.destroy();
+      if (looks[name] === 3) writeFileSync(log, `shown ${name}\n`, { flag: "a" });
+      if (looks[name] >= 3) body = { versions: { [sent[1]]: {} } };
+    }
     if (version && typeof body !== "number") body = body?.versions[version] ?? null;
     res.writeHead(typeof body === "number" ? body : body ? 200 : 404).end(JSON.stringify(body));
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
   const url = `http://127.0.0.1:${server.address().port}`;
   const child = spawn(process.execPath, [join(HERE, "publish.mjs"), tarballs], {
-    env: { ...process.env, PATH: bin + delimiter + process.env.PATH, UZOMUZO_NPM_REGISTRY: url },
+    env: { ...process.env, PATH: bin + delimiter + process.env.PATH, UZOMUZO_NPM_REGISTRY: url, UZOMUZO_NPM_WAIT_MS: "1500", UZOMUZO_NPM_POLL_MS: "10" },
   });
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   child.stderr.on("data", (d) => (out += d));
   const [status] = await once(child, "close");
   server.close();
-  return { status, out, url, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
+  const lines = readFileSync(log, "utf8").split("\n").filter(Boolean);
+  return { status, out, url, lines, calls: lines.filter((line) => !line.startsWith("shown ")) };
 }
 
 test("publish sends the launcher last, to the registry it checked", async () => {
@@ -207,6 +219,18 @@ test("publish sends the launcher last, to the registry it checked", async () => 
   // --scope and the scope's registry override the npmrc settings npm would otherwise follow.
   const target = `--registry ${url} --@uzomuzo:registry=${url} --scope=@uzomuzo`;
   assert.equal(calls.at(-1), `publish ${tarballOf("uzomuzo")} --access public --tag latest ${target}`);
+});
+
+test("publish waits until npm shows the six binaries before it sends the launcher", async () => {
+  const { status, out, lines } = await publish(registry());
+  assert.equal(status, 0, out);
+  assert.equal(lines.filter((line) => line.startsWith("shown ")).length, 6);
+  assert.ok(lines.at(-1).startsWith(`publish ${tarballOf("uzomuzo")} `));
+
+  const stuck = await publish(registry(), { neverShown: "@uzomuzo/linux-x64" });
+  assert.notEqual(stuck.status, 0);
+  assert.match(stuck.out, /npm does not show @uzomuzo\/linux-x64@1\.2\.3 yet/);
+  assert.equal(stuck.calls.length, 6);
 });
 
 test("publish skips versions already there with the same content, so a rerun can finish", async () => {
@@ -406,6 +430,7 @@ async function withRegistry(use, { otp = false } = {}) {
     npm_config_cache: join(root, "npm-cache"),
     npm_config_update_notifier: "false",
     UZOMUZO_NPM_REGISTRY: url,
+    UZOMUZO_NPM_POLL_MS: "10",
   };
   // Alone in a directory, as when a maintainer copies it to another machine.
   const setup = join(home, "setup.mjs");
