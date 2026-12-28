@@ -31,6 +31,12 @@ jobs:
       - name: Test install guard hook
         run: python3 -W error::ResourceWarning -m unittest discover -s claude-skills/hooks/uzomuzo-install-guard
 
+      # The version that release.yml uses.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
       - name: Test npm packaging
         run: node --test npm/npm.test.mjs
 

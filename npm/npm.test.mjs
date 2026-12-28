@@ -362,7 +362,7 @@ async function withRegistry(use, { otp = false } = {}) {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const path = decodeURIComponent(req.url.split("?")[0].slice(1));
-    if (path === "-/whoami") return reply(res, 200, { username: "me" });
+    if (path === "-/whoami") return reply(res, 200, { username: req.headers.authorization === "Bearer fake" ? "me" : "other" });
     if (path === "auth/done") return reply(res, 200, { token: "123456" });
     const name = path.replace(/^-\/package\/(.+)\/trust$/, "$1");
     if (req.method === "GET") return name === path ? reply(res, store.has(name) ? 200 : 404, store.get(name) ?? {}) : reply(res, 200, []);
@@ -383,15 +383,24 @@ async function withRegistry(use, { otp = false } = {}) {
   await once(server, "listening");
   const url = `http://127.0.0.1:${server.address().port}`;
   const home = mkdtempSync(join(root, "home with space-"));
-  // The scope setting must not send anything to the other registry.
-  const npmrc = [`//${url.slice(7)}/:_authToken=fake`, "scope=@other", "@other:registry=http://127.0.0.1:1", "@uzomuzo:registry=http://127.0.0.1:1"];
-  writeFileSync(join(home, ".npmrc"), npmrc.join("\n") + "\n");
+  // Settings that would send packages elsewhere, hide the 2FA address, publish
+  // nothing, or put a log into the package.
+  const other = "http://127.0.0.1:1";
+  const settings = ["scope=@other", `@other:registry=${other}`, `@uzomuzo:registry=${other}`, "json=true", "dry-run=true", "logs-dir=."];
+  const npmrc = join(home, ".npmrc");
+  const login = `//${url.slice(7)}/:_authToken=fake\n`;
+  writeFileSync(npmrc, login + settings.join("\n") + "\n");
+  // A project of another account around the temporary directory.
+  const project = join(home, "project");
+  mkdirSync(project);
+  writeFileSync(join(project, "package.json"), "{}");
+  writeFileSync(join(project, ".npmrc"), `//${url.slice(7)}/:_authToken=wrong\n`);
   const inherited = Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key));
   const env = {
     ...Object.fromEntries(inherited),
     HOME: home,
-    TMPDIR: home,
-    npm_config_userconfig: join(home, ".npmrc"),
+    TMPDIR: project,
+    npm_config_userconfig: npmrc,
     npm_config_cache: join(root, "npm-cache"),
     npm_config_update_notifier: "false",
     UZOMUZO_NPM_REGISTRY: url,
@@ -409,7 +418,7 @@ async function withRegistry(use, { otp = false } = {}) {
     return { status, out, seen: seen.splice(0) };
   };
   try {
-    await use({ store, trusted, url, exec, setup, node: (script, args, input) => exec(process.execPath, [script, ...args], input) });
+    await use({ store, trusted, url, cleanNpmrc: () => writeFileSync(npmrc, login), exec, setup, node: (script, args, input) => exec(process.execPath, [script, ...args], input) });
   } finally {
     server.close();
   }
@@ -418,10 +427,11 @@ async function withRegistry(use, { otp = false } = {}) {
 const SETUP_ORDER = ["uzomuzo", ...SCOPED];
 
 test("setup publishes seven empty packages, and the next release replaces them as latest", async () => {
-  await withRegistry(async ({ store, setup, node }) => {
+  await withRegistry(async ({ store, setup, node, cleanNpmrc }) => {
     const first = await node(setup, ["placeholders"], "yes\n");
     assert.equal(first.status, 0, first.out);
     assert.deepEqual(first.seen, SETUP_ORDER);
+    assert.equal(first.out.match(/total files: 2\n/g)?.length, 7, first.out);
     assert.match(first.out, /npm user: me\n.*email address/);
     for (const name of SETUP_ORDER) {
       const { versions, "dist-tags": tags } = store.get(name);
@@ -433,6 +443,7 @@ test("setup publishes seven empty packages, and the next release replaces them a
     assert.equal(again.status, 0, again.out);
     assert.deepEqual(again.seen, []);
 
+    cleanNpmrc(); // publish.mjs runs in CI only.
     const held = store.get("@uzomuzo/linux-x64");
     store.delete("@uzomuzo/linux-x64");
     const early = await node(join(HERE, "publish.mjs"), [dist]);
@@ -499,7 +510,7 @@ test("setup trusts the release workflow and says how to continue after a failure
 
     const failed = await node(setup, ["trust", ...names]);
     assert.equal(failed.status, 1);
-    assert.match(failed.out, /stopped at uzomuzo\..*trust uzomuzo @uzomuzo\/linux-x64\n/);
+    assert.match(failed.out, /stopped at uzomuzo\.[^]*trust uzomuzo @uzomuzo\/linux-x64\n/);
 
     const other = await node(setup, ["trust", "lodash"]);
     assert.equal(other.status, 1);

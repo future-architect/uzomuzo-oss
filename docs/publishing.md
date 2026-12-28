@@ -93,7 +93,7 @@ Until the first release, `npx uzomuzo` fails because the package is empty. A pre
 node setup.mjs trust
 ```
 
-2FA works as in step 2. The script stops at the first failure and prints the packages that are left; pass them to continue, for example `node setup.mjs trust @uzomuzo/linux-x64 @uzomuzo/win32-arm64`. At the end it lists the settings.
+2FA works as in step 2. The script stops at the first failure and prints the packages that are left; pass them to continue, for example `node setup.mjs trust @uzomuzo/linux-x64 @uzomuzo/win32-arm64`. Leave out a package that already has a trusted publisher (`npm trust list <package>`), because npm refuses a second one. At the end it lists the settings.
 
 The same form is on npmjs.com under each package's **Settings → Trusted publishing**: organization `future-architect`, repository `uzomuzo-oss`, workflow filename `release.yml`, environment `release`, with **npm publish** allowed. Without that permission only staged publishing works, and the job fails. npm does not check the values when you save them.
 

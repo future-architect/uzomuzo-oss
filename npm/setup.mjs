@@ -9,9 +9,11 @@ import { createInterface } from "node:readline/promises";
 
 const REPO = "future-architect/uzomuzo-oss";
 const REGISTRY = (process.env.UZOMUZO_NPM_REGISTRY ?? "https://registry.npmjs.org").replace(/\/+$/, "");
-// Overrides the npmrc settings that would pick another registry; a `scope`
-// setting would redirect even the unscoped package.
-const TARGET = `--registry ${REGISTRY} --@uzomuzo:registry=${REGISTRY} --scope=@uzomuzo`;
+// Flags against npmrc settings that would pick another registry (`scope` does
+// so even for the unscoped package), hide the 2FA URL, or publish nothing.
+// `npm trust` refuses the scope flags and does not need them.
+const TRUST_FLAGS = `--registry ${REGISTRY} --json=false`;
+const FLAGS = `${TRUST_FLAGS} --@uzomuzo:registry=${REGISTRY} --scope=@uzomuzo --dry-run=false`;
 // Anyone can take the unscoped name, so it goes first.
 const NAMES = ["uzomuzo"].concat(
   ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"].map((t) => `@uzomuzo/${t}`),
@@ -22,8 +24,10 @@ device, such as a phone; npm goes on by itself when you are done there. If the
 page offers to skip it for 5 minutes, accept: otherwise npm asks for every package.
 `;
 
-// npm runs in here, away from any project's .npmrc.
+// npm runs in here. The package.json keeps it from reading the .npmrc of a
+// project around the temporary directory.
 const work = mkdtempSync(join(tmpdir(), "uzomuzo-npm-"));
+writeFileSync(join(work, "package.json"), "{}");
 
 // The shell finds npm.cmd on Windows. Nothing is quoted, so pass only fixed
 // words, never a path. npm needs the terminal itself to ask for 2FA.
@@ -50,6 +54,8 @@ function stage(name) {
     version: "0.0.0",
     description: "Placeholder for uzomuzo. Not usable yet.",
     license: "Apache-2.0",
+    // npm may write its debug log here (the `logs-dir` setting).
+    files: ["README.md"],
     repository: { type: "git", url: `git+https://github.com/${REPO}.git` },
   };
   writeFileSync(join(dir, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
@@ -72,7 +78,7 @@ async function confirm(question) {
 async function placeholders() {
   let me;
   try {
-    me = read(`whoami ${TARGET}`);
+    me = read(`whoami ${FLAGS}`);
   } catch {
     throw new Error(`npm whoami failed. Log in first: npm login --registry ${REGISTRY}`);
   }
@@ -97,7 +103,7 @@ npm shows the email address of your npm account to everyone.
   todo.forEach((name, i) => {
     console.log(`\n[${i + 1}/${todo.length}] ${name}`);
     try {
-      npm(`publish --access public --tag latest ${TARGET}`, { cwd: stage(name) });
+      npm(`publish --access public ${FLAGS}`, { cwd: stage(name) });
     } catch {
       throw new Error(`stopped at ${name}. Fix the cause, then run the same command again to continue.`);
     }
@@ -117,9 +123,11 @@ function trust(args) {
   names.forEach((name, i) => {
     console.log(`\n[${i + 1}/${names.length}] ${name}`);
     try {
-      npm(`trust github ${name} --repo ${REPO} --file release.yml --env release --allow-publish --yes ${TARGET}`);
+      npm(`trust github ${name} --repo ${REPO} --file release.yml --env release --allow-publish --yes --dry-run=false ${TRUST_FLAGS}`);
     } catch {
-      throw new Error(`stopped at ${name}. Fix the cause, then pass what is left: trust ${names.slice(i).join(" ")}`);
+      throw new Error(
+        `stopped at ${name}. Fix the cause, or leave it out if npm already has its trusted publisher.\nThen pass what is left: trust ${names.slice(i).join(" ")}`,
+      );
     }
     // npm asks for a pause between these requests.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
@@ -127,7 +135,7 @@ function trust(args) {
   console.log("\nThe settings on npm:");
   for (const name of names) {
     console.log(`\n${name}`);
-    npm(`trust list ${name} ${TARGET}`);
+    npm(`trust list ${name} ${TRUST_FLAGS}`);
   }
 }
 
