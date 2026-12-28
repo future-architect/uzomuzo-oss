@@ -324,3 +324,73 @@ func TestResolveDirectPURLs_HierarchicalTrivyMerge(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveDirectPURLs_MergedScanSelfPURLs(t *testing.T) {
+	t.Parallel()
+	marker := []Property{{Name: "aquasecurity:trivy:SchemaVersion", Value: "2"}}
+	first := Component{Type: "application", BOMRef: "first", PURL: "pkg:npm/first", Properties: marker}
+	second := Component{Type: "application", BOMRef: "second", PURL: "pkg:npm/second", Properties: marker}
+	bom := &BOMEnvelope{
+		Metadata: &BOMMetadata{Component: &first},
+		Components: []Component{
+			first, second,
+			{BOMRef: "self", PURL: second.PURL},
+			{BOMRef: "dep", PURL: first.PURL},
+			{BOMRef: "child", PURL: "pkg:npm/child"},
+		},
+		Dependencies: []Dependency{
+			{Ref: "first"},
+			{Ref: "second", DependsOn: []string{"dep", "self"}},
+			{Ref: "self", DependsOn: []string{"dep"}},
+			{Ref: "dep", DependsOn: []string{"child"}},
+		},
+	}
+	direct, project := ResolveDirectAndProjectPURLs(bom, BuildRefMap(bom))
+	if want := map[string]struct{}{first.PURL: {}}; !maps.Equal(direct, want) {
+		t.Errorf("direct = %v, want %v", direct, want)
+	}
+	if want := map[string]struct{}{first.PURL: {}, second.PURL: {}}; !maps.Equal(project, want) {
+		t.Errorf("project = %v, want %v", project, want)
+	}
+}
+
+func TestResolveDirectPURLs_NonTrivyMetadata(t *testing.T) {
+	t.Parallel()
+	marker := []Property{{Name: "aquasecurity:trivy:SchemaVersion", Value: "2"}}
+	for _, tc := range []struct {
+		name       string
+		properties []Property
+		referenced bool
+		wantDirect bool
+	}{
+		{"unmarked application", nil, false, false},
+		{"referenced Trivy application", marker, true, false},
+		{"independent Trivy scan", marker, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bom := &BOMEnvelope{
+				Metadata: &BOMMetadata{Component: &Component{BOMRef: "root"}},
+				Components: []Component{
+					{BOMRef: "a", PURL: "pkg:npm/a"},
+					{BOMRef: "app", Type: "application", Properties: tc.properties},
+					{BOMRef: "b", PURL: "pkg:npm/b"},
+				},
+				Dependencies: []Dependency{
+					{Ref: "root", DependsOn: []string{"a"}},
+					{Ref: "app", DependsOn: []string{"b"}},
+				},
+			}
+			if tc.referenced {
+				bom.Dependencies = append(bom.Dependencies, Dependency{Ref: "a", DependsOn: []string{"app"}})
+			}
+			got := ResolveDirectPURLs(bom, BuildRefMap(bom))
+			want := map[string]struct{}{"pkg:npm/a": {}}
+			if tc.wantDirect {
+				want["pkg:npm/b"] = struct{}{}
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("direct = %v, want %v", got, want)
+			}
+		})
+	}
+}

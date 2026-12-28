@@ -262,14 +262,7 @@ func resolveRelations(bom *BOMEnvelope, refMap map[string]string, belowInvalid b
 		depIndex[d.Ref] = d.DependsOn
 	}
 
-	// Identify PURLs that represent the project itself (not external deps).
-	selfPURLs := make(map[string]struct{})
-	if bom.Metadata.Component.PURL != "" {
-		if p := NormalizePURL(bom.Metadata.Component.PURL); p != "" {
-			selfPURLs[p] = struct{}{}
-		}
-	}
-
+	selfPURLs := scanSelfPURLs(bom.Metadata.Component.PURL)
 	nodes := findProjectNodes(bom.Components, refMap, depIndex, belowInvalid)
 	project = maps.Clone(selfPURLs)
 	for workspace := range nodes.cargoWorkspaces {
@@ -301,8 +294,10 @@ func resolveRelations(bom *BOMEnvelope, refMap map[string]string, belowInvalid b
 			}
 		}
 		// Keep the original root's Maven flattening and direct image dependencies intact.
-		if extra := mergedTrivyDeps(bom, rootRef, depIndex); len(extra) > 0 {
-			additional, modules := resolveDirectRefs(extra, refMap, depIndex, selfPURLs, nodes)
+		for ref, purl := range mergedTrivyRoots(bom, rootRef, depIndex) {
+			self := scanSelfPURLs(purl)
+			maps.Copy(project, self)
+			additional, modules := resolveDirectRefs(depIndex[ref], refMap, depIndex, self, nodes)
 			maps.Copy(direct, additional)
 			maps.Copy(project, modules)
 		}
@@ -331,22 +326,31 @@ func resolveRelations(bom *BOMEnvelope, refMap map[string]string, belowInvalid b
 	return directPURLs, project
 }
 
-// mergedTrivyDeps returns the dependency edges of other Trivy scan roots.
-func mergedTrivyDeps(bom *BOMEnvelope, rootRef string, depIndex map[string][]string) []string {
+func scanSelfPURLs(raw string) map[string]struct{} {
+	self := make(map[string]struct{})
+	if raw != "" {
+		if p := NormalizePURL(raw); p != "" {
+			self[p] = struct{}{}
+		}
+	}
+	return self
+}
+
+// mergedTrivyRoots maps each additional scan root ref to its own PURL.
+func mergedTrivyRoots(bom *BOMEnvelope, rootRef string, depIndex map[string][]string) map[string]string {
 	const schema = "aquasecurity:trivy:SchemaVersion"
-	roots := make(map[string]struct{})
-	images := make(map[string]struct{})
-	trivyRoot := bom.Metadata.Component.property(schema) != ""
+	roots := make(map[string]string)
+	images := make(map[string]string)
 	for _, c := range bom.Components {
 		if c.BOMRef == "" || c.BOMRef == rootRef || c.property(schema) == "" {
 			continue
 		}
 		// A hierarchical merge nests the scanned components under the image.
 		if c.Type == "container" && strings.HasPrefix(c.PURL, "pkg:oci/") && len(c.Components) > 0 {
-			images[c.BOMRef] = struct{}{}
+			images[c.BOMRef] = c.PURL
 		}
-		if trivyRoot && (c.Type == "application" || c.Type == "container") {
-			roots[c.BOMRef] = struct{}{}
+		if c.Type == "application" || c.Type == "container" {
+			roots[c.BOMRef] = c.PURL
 		}
 	}
 	// A flat merge retains the first scan as metadata. Only independent
@@ -359,15 +363,11 @@ func mergedTrivyDeps(bom *BOMEnvelope, rootRef string, depIndex map[string][]str
 		}
 	}
 	for _, ref := range depIndex[rootRef] {
-		if _, ok := images[ref]; ok {
-			roots[ref] = struct{}{}
+		if purl, ok := images[ref]; ok {
+			roots[ref] = purl
 		}
 	}
-	var extra []string
-	for ref := range roots {
-		extra = append(extra, depIndex[ref]...)
-	}
-	return extra
+	return roots
 }
 
 // trivyTypeProperty holds the lockfile type on Trivy's node for a lockfile.
