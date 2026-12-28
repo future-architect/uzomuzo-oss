@@ -300,6 +300,12 @@ func resolveRelations(bom *BOMEnvelope, refMap map[string]string, belowInvalid b
 				project[p] = struct{}{} // a flattened sub-module
 			}
 		}
+		// Keep the original root's Maven flattening and direct image dependencies intact.
+		if extra := mergedTrivyDeps(bom, rootRef, depIndex); len(extra) > 0 {
+			additional, modules := resolveDirectRefs(extra, refMap, depIndex, selfPURLs, nodes)
+			maps.Copy(direct, additional)
+			maps.Copy(project, modules)
+		}
 		return direct, project
 	}
 
@@ -323,6 +329,45 @@ func resolveRelations(bom *BOMEnvelope, refMap map[string]string, belowInvalid b
 		}
 	}
 	return directPURLs, project
+}
+
+// mergedTrivyDeps returns the dependency edges of other Trivy scan roots.
+func mergedTrivyDeps(bom *BOMEnvelope, rootRef string, depIndex map[string][]string) []string {
+	const schema = "aquasecurity:trivy:SchemaVersion"
+	roots := make(map[string]struct{})
+	images := make(map[string]struct{})
+	trivyRoot := bom.Metadata.Component.property(schema) != ""
+	for _, c := range bom.Components {
+		if c.BOMRef == "" || c.BOMRef == rootRef || c.property(schema) == "" {
+			continue
+		}
+		// A hierarchical merge nests the scanned components under the image.
+		if c.Type == "container" && strings.HasPrefix(c.PURL, "pkg:oci/") && len(c.Components) > 0 {
+			images[c.BOMRef] = struct{}{}
+		}
+		if trivyRoot && (c.Type == "application" || c.Type == "container") {
+			roots[c.BOMRef] = struct{}{}
+		}
+	}
+	// A flat merge retains the first scan as metadata. Only independent
+	// scan roots can supply additional direct dependencies.
+	if len(roots) > 0 {
+		for _, d := range bom.Dependencies {
+			for _, ref := range d.DependsOn {
+				delete(roots, ref)
+			}
+		}
+	}
+	for _, ref := range depIndex[rootRef] {
+		if _, ok := images[ref]; ok {
+			roots[ref] = struct{}{}
+		}
+	}
+	var extra []string
+	for ref := range roots {
+		extra = append(extra, depIndex[ref]...)
+	}
+	return extra
 }
 
 // trivyTypeProperty holds the lockfile type on Trivy's node for a lockfile.

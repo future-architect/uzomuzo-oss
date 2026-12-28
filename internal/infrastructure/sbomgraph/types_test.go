@@ -249,3 +249,78 @@ func TestBuildRefMap_WarnsAboutSkippedPackages(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveDirectPURLs_FlatTrivyMerge(t *testing.T) {
+	marker := []Property{{Name: "aquasecurity:trivy:SchemaVersion", Value: "2"}}
+	first := Component{Type: "application", BOMRef: "first", Properties: marker}
+	bom := &BOMEnvelope{
+		Metadata: &BOMMetadata{Component: &first},
+		Components: []Component{
+			first,
+			{Type: "application", BOMRef: "second", Properties: marker},
+			{Type: "application", BOMRef: "other"},
+			{Type: "application", BOMRef: "nested", Properties: marker},
+			{Type: "application", BOMRef: "lock", Name: "go.mod"},
+			{BOMRef: "module", PURL: "pkg:golang/example.org/app"},
+			{BOMRef: "a", PURL: "pkg:npm/a"},
+			{BOMRef: "b", PURL: "pkg:golang/example.org/b"},
+			{BOMRef: "c", PURL: "pkg:npm/c"},
+		},
+		Dependencies: []Dependency{
+			{Ref: "first", DependsOn: []string{"a"}},
+			{Ref: "second", DependsOn: []string{"lock"}},
+			{Ref: "lock", DependsOn: []string{"module"}},
+			{Ref: "module", DependsOn: []string{"b"}},
+			{Ref: "a", DependsOn: []string{"nested"}},
+			{Ref: "nested", DependsOn: []string{"c"}},
+			{Ref: "other", DependsOn: []string{"c"}},
+		},
+	}
+	got, project := ResolveDirectAndProjectPURLs(bom, BuildRefMap(bom))
+	want := map[string]struct{}{"pkg:npm/a": {}, "pkg:golang/example.org/b": {}}
+	if !maps.Equal(got, want) {
+		t.Errorf("direct = %v, want %v", got, want)
+	}
+	if _, ok := project["pkg:golang/example.org/app"]; !ok {
+		t.Errorf("missing project module in %v", project)
+	}
+}
+
+func TestResolveDirectPURLs_HierarchicalTrivyMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		properties  []Property
+		wantPackage bool
+	}{
+		{"Trivy image", []Property{{Name: "aquasecurity:trivy:SchemaVersion", Value: "2"}}, true},
+		{"ordinary image dependency", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bom := &BOMEnvelope{
+				Metadata: &BOMMetadata{Component: &Component{BOMRef: "bundle"}},
+				Components: []Component{{
+					Type: "container", BOMRef: "image", PURL: "pkg:oci/image@1", Properties: tc.properties,
+					Components: []Component{
+						{BOMRef: "os", Type: "operating-system"},
+						{BOMRef: "a", PURL: "pkg:deb/a"},
+						{BOMRef: "b", PURL: "pkg:deb/b"},
+					},
+				}},
+				Dependencies: []Dependency{
+					{Ref: "bundle", DependsOn: []string{"image"}},
+					{Ref: "image", DependsOn: []string{"os"}},
+					{Ref: "os", DependsOn: []string{"a"}},
+					{Ref: "a", DependsOn: []string{"b"}},
+				},
+			}
+			got := ResolveDirectPURLs(bom, BuildRefMap(bom))
+			want := map[string]struct{}{"pkg:oci/image@1": {}}
+			if tc.wantPackage {
+				want["pkg:deb/a"] = struct{}{}
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("direct = %v, want %v", got, want)
+			}
+		})
+	}
+}
