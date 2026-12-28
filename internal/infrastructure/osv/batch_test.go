@@ -305,6 +305,10 @@ func TestStoreAnswer_AdvisoryAnswersWin(t *testing.T) {
 			[]answer{{send: 0, batch: true, needQuery: true}, {send: 1, advisory: true}}, true, "MAL-1"},
 		{"empty query never replaces advisory records", 2,
 			[]answer{{send: 0, advisory: true}, {send: 1}}, true, "MAL-0"},
+		{"late older batch mark does not weaken a newer one", 3,
+			[]answer{{send: 2, batch: true, needQuery: true}, {send: 0, batch: true, needQuery: true}, {send: 1}}, false, ""},
+		{"newer batch mark strengthens an older one", 3,
+			[]answer{{send: 0, batch: true, needQuery: true}, {send: 2, batch: true, needQuery: true}, {send: 1}}, false, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -414,6 +418,59 @@ func TestPrimeNoAdvisories_FailureIsNotRetried(t *testing.T) {
 			}
 			if got := strings.Join(b.queried, ","); got != "a,b" {
 				t.Errorf("queried %q, want a,b", got)
+			}
+		})
+	}
+}
+
+// A query whose empty answer arrives after an overlapping request saw an
+// advisory must not report the package as clean to its own caller either.
+func TestQueryPackage_EmptyAnswerLosesToOverlappingAdvisory(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		overlapping cachedAnswer
+		batch       bool
+		wantQueries int
+		wantRecords int
+	}{
+		{"records from another query", cachedAnswer{recs: []domain.AdvisoryRecord{{ID: "MAL-1"}}}, false, 1, 1},
+		{"batch mark sends a new query", cachedAnswer{needsQuery: true}, true, 2, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var c *Client
+			queries := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				queries++
+				var body queryRequest
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				if r.URL.Path != "/v1/query" || body.Package.Ecosystem != "crates.io" || body.Package.Name != "atty" {
+					t.Errorf("request %d went to %s for %+v, want /v1/query for crates.io/atty", queries, r.URL.Path, body.Package)
+				}
+				if queries > 1 {
+					_, _ = fmt.Fprint(w, attyPage)
+					return
+				}
+				// The overlapping request is sent later but answered first.
+				ans := tt.overlapping
+				var asked time.Time
+				ans.ticket, asked = c.nextTicket()
+				c.storeAnswer("crates.io/atty", ans, asked, tt.batch)
+				_, _ = fmt.Fprint(w, `{}`)
+			}))
+			t.Cleanup(srv.Close)
+			c = NewClient()
+			c.SetBaseURL(srv.URL)
+
+			if got := queryAll(t, c, "atty")["atty"]; got != tt.wantRecords {
+				t.Errorf("records = %d, want %d", got, tt.wantRecords)
+			}
+			if queries != tt.wantQueries {
+				t.Errorf("queries = %d, want %d", queries, tt.wantQueries)
 			}
 		})
 	}
