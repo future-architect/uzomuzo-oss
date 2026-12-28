@@ -493,3 +493,39 @@ func relationsOf(deps []depparser.ParsedDependency) map[string]depparser.Depende
 	}
 	return got
 }
+
+// An unusable PURL on a component must not hide the components nested in it.
+func TestParser_Parse_InvalidPURLKeepsNestedComponents(t *testing.T) {
+	data := []byte(`{
+		"bomFormat": "CycloneDX",
+		"metadata": {"component": {"bom-ref": "root", "name": "app"}},
+		"components": [
+			{"type": "library", "bom-ref": "chalk", "name": "chalk", "purl": "pkg:npm/chalk@5.3.0"},
+			{"type": "application", "bom-ref": "parent", "name": "parent", "purl": "bad", "components": [
+				{"type": "library", "bom-ref": "request", "name": "request", "purl": "pkg:npm/request@2.88.2", "components": [
+					{"type": "library", "bom-ref": "qs", "name": "qs", "purl": "pkg:npm/qs@6.5.3"}
+				]}
+			]}
+		],
+		"dependencies": [
+			{"ref": "root", "dependsOn": ["chalk", "request"]},
+			{"ref": "request", "dependsOn": ["qs"]}
+		]
+	}`)
+	deps, err := (&cyclonedx.Parser{}).Parse(context.Background(), data)
+	if err != nil {
+		t.Fatalf("Parse() error: %v", err)
+	}
+	got := map[string]depparser.DependencyRelation{}
+	for _, d := range deps {
+		got[d.PURL] = d.Relation
+	}
+	want := map[string]depparser.DependencyRelation{
+		"pkg:npm/chalk@5.3.0":    depparser.RelationDirect,
+		"pkg:npm/request@2.88.2": depparser.RelationDirect,
+		"pkg:npm/qs@6.5.3":       depparser.RelationTransitive,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("relations = %v, want %v", got, want)
+	}
+}

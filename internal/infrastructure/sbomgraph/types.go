@@ -3,6 +3,7 @@
 package sbomgraph
 
 import (
+	"fmt"
 	"log/slog"
 	"maps"
 	"sort"
@@ -30,6 +31,7 @@ type BOMMetadata struct {
 
 // Component represents a CycloneDX component with optional nested sub-components.
 type Component struct {
+	Type       string      `json:"type"`
 	BOMRef     string      `json:"bom-ref"`
 	Name       string      `json:"name"`
 	PURL       string      `json:"purl"`
@@ -63,14 +65,30 @@ type Dependency struct {
 // BuildRefMap walks all components recursively and builds a mapping from
 // bom-ref and raw PURL to normalized PURL. This allows resolving dependency
 // references regardless of whether the tool uses bom-ref or PURL as the ref key.
+//
+// It warns about the packages it leaves out, in one line per reason. The
+// warning is here because every reader of an SBOM calls BuildRefMap once.
 func BuildRefMap(components []Component) map[string]string {
 	m := make(map[string]string)
-	buildRefMapRecursive(components, m, 0)
+	var skipped skippedComponents
+	buildRefMapRecursive(components, m, &skipped, 0)
+	if len(skipped.invalidPURL) > 0 {
+		slog.Warn("SBOM: components with an invalid PURL are not evaluated", "count", len(skipped.invalidPURL), "components", skipped.invalidPURL)
+	}
+	if len(skipped.noPURL) > 0 {
+		slog.Warn("SBOM: library and framework components without a PURL are not evaluated", "count", len(skipped.noPURL), "components", skipped.noPURL)
+	}
 	return m
 }
 
+// skippedComponents lists the packages that cannot be looked up.
+type skippedComponents struct {
+	invalidPURL []string
+	noPURL      []string
+}
+
 // buildRefMapRecursive populates m with bom-ref/raw-PURL → normalized-PURL mappings.
-func buildRefMapRecursive(components []Component, m map[string]string, depth int) {
+func buildRefMapRecursive(components []Component, m map[string]string, skipped *skippedComponents, depth int) {
 	if depth > MaxNestingDepth {
 		slog.Warn(
 			"max CycloneDX SBOM component nesting depth exceeded; ref map construction truncated",
@@ -81,17 +99,24 @@ func buildRefMapRecursive(components []Component, m map[string]string, depth int
 	}
 	for _, c := range components {
 		if c.PURL != "" {
-			normalized := NormalizePURL(c.PURL)
-			if normalized == "" {
-				continue
+			if normalized := NormalizePURL(c.PURL); normalized != "" {
+				if c.BOMRef != "" {
+					m[c.BOMRef] = normalized
+				}
+				// A bom-ref spelled like this PURL names another component.
+				if _, taken := m[c.PURL]; !taken {
+					m[c.PURL] = normalized
+				}
+			} else {
+				skipped.invalidPURL = append(skipped.invalidPURL, fmt.Sprintf("%s (%s)", c.Name, c.PURL))
 			}
-			if c.BOMRef != "" {
-				m[c.BOMRef] = normalized
-			}
-			m[c.PURL] = normalized
+		} else if c.Type == "library" || c.Type == "framework" {
+			// Other types without a PURL are files, lockfiles or the project's
+			// own parts, which are not packages to look up.
+			skipped.noPURL = append(skipped.noPURL, c.Name)
 		}
 		if len(c.Components) > 0 {
-			buildRefMapRecursive(c.Components, m, depth+1)
+			buildRefMapRecursive(c.Components, m, skipped, depth+1)
 		}
 	}
 }
