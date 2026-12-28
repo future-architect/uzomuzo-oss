@@ -249,3 +249,148 @@ func TestBuildRefMap_WarnsAboutSkippedPackages(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveDirectPURLs_FlatTrivyMerge(t *testing.T) {
+	marker := []Property{{Name: "aquasecurity:trivy:SchemaVersion", Value: "2"}}
+	first := Component{Type: "application", BOMRef: "first", Properties: marker}
+	bom := &BOMEnvelope{
+		Metadata: &BOMMetadata{Component: &first},
+		Components: []Component{
+			first,
+			{Type: "application", BOMRef: "second", Properties: marker},
+			{Type: "application", BOMRef: "other"},
+			{Type: "application", BOMRef: "nested", Properties: marker},
+			{Type: "application", BOMRef: "lock", Name: "go.mod"},
+			{BOMRef: "module", PURL: "pkg:golang/example.org/app"},
+			{BOMRef: "a", PURL: "pkg:npm/a"},
+			{BOMRef: "b", PURL: "pkg:golang/example.org/b"},
+			{BOMRef: "c", PURL: "pkg:npm/c"},
+		},
+		Dependencies: []Dependency{
+			{Ref: "first", DependsOn: []string{"a"}},
+			{Ref: "second", DependsOn: []string{"lock"}},
+			{Ref: "lock", DependsOn: []string{"module"}},
+			{Ref: "module", DependsOn: []string{"b"}},
+			{Ref: "a", DependsOn: []string{"nested"}},
+			{Ref: "nested", DependsOn: []string{"c"}},
+			{Ref: "other", DependsOn: []string{"c"}},
+		},
+	}
+	got, project := ResolveDirectAndProjectPURLs(bom, BuildRefMap(bom))
+	want := map[string]struct{}{"pkg:npm/a": {}, "pkg:golang/example.org/b": {}}
+	if !maps.Equal(got, want) {
+		t.Errorf("direct = %v, want %v", got, want)
+	}
+	if _, ok := project["pkg:golang/example.org/app"]; !ok {
+		t.Errorf("missing project module in %v", project)
+	}
+}
+
+func TestResolveDirectPURLs_HierarchicalTrivyMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		properties  []Property
+		wantPackage bool
+	}{
+		{"Trivy image", []Property{{Name: "aquasecurity:trivy:SchemaVersion", Value: "2"}}, true},
+		{"ordinary image dependency", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bom := &BOMEnvelope{
+				Metadata: &BOMMetadata{Component: &Component{BOMRef: "bundle"}},
+				Components: []Component{{
+					Type: "container", BOMRef: "image", PURL: "pkg:oci/image@1", Properties: tc.properties,
+					Components: []Component{
+						{BOMRef: "os", Type: "operating-system"},
+						{BOMRef: "a", PURL: "pkg:deb/a"},
+						{BOMRef: "b", PURL: "pkg:deb/b"},
+					},
+				}},
+				Dependencies: []Dependency{
+					{Ref: "bundle", DependsOn: []string{"image"}},
+					{Ref: "image", DependsOn: []string{"os"}},
+					{Ref: "os", DependsOn: []string{"a"}},
+					{Ref: "a", DependsOn: []string{"b"}},
+				},
+			}
+			got := ResolveDirectPURLs(bom, BuildRefMap(bom))
+			want := map[string]struct{}{"pkg:oci/image@1": {}}
+			if tc.wantPackage {
+				want["pkg:deb/a"] = struct{}{}
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("direct = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestResolveDirectPURLs_MergedScanSelfPURLs(t *testing.T) {
+	t.Parallel()
+	marker := []Property{{Name: "aquasecurity:trivy:SchemaVersion", Value: "2"}}
+	first := Component{Type: "application", BOMRef: "first", PURL: "pkg:npm/first", Properties: marker}
+	second := Component{Type: "application", BOMRef: "second", PURL: "pkg:npm/second", Properties: marker}
+	bom := &BOMEnvelope{
+		Metadata: &BOMMetadata{Component: &first},
+		Components: []Component{
+			first, second,
+			{BOMRef: "self", PURL: second.PURL},
+			{BOMRef: "dep", PURL: first.PURL},
+			{BOMRef: "child", PURL: "pkg:npm/child"},
+		},
+		Dependencies: []Dependency{
+			{Ref: "first"},
+			{Ref: "second", DependsOn: []string{"dep", "self"}},
+			{Ref: "self", DependsOn: []string{"dep"}},
+			{Ref: "dep", DependsOn: []string{"child"}},
+		},
+	}
+	direct, project := ResolveDirectAndProjectPURLs(bom, BuildRefMap(bom))
+	if want := map[string]struct{}{first.PURL: {}}; !maps.Equal(direct, want) {
+		t.Errorf("direct = %v, want %v", direct, want)
+	}
+	if want := map[string]struct{}{first.PURL: {}, second.PURL: {}}; !maps.Equal(project, want) {
+		t.Errorf("project = %v, want %v", project, want)
+	}
+}
+
+func TestResolveDirectPURLs_NonTrivyMetadata(t *testing.T) {
+	t.Parallel()
+	marker := []Property{{Name: "aquasecurity:trivy:SchemaVersion", Value: "2"}}
+	for _, tc := range []struct {
+		name       string
+		properties []Property
+		referenced bool
+		wantDirect bool
+	}{
+		{"unmarked application", nil, false, false},
+		{"referenced Trivy application", marker, true, false},
+		{"independent Trivy scan", marker, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bom := &BOMEnvelope{
+				Metadata: &BOMMetadata{Component: &Component{BOMRef: "root"}},
+				Components: []Component{
+					{BOMRef: "a", PURL: "pkg:npm/a"},
+					{BOMRef: "app", Type: "application", Properties: tc.properties},
+					{BOMRef: "b", PURL: "pkg:npm/b"},
+				},
+				Dependencies: []Dependency{
+					{Ref: "root", DependsOn: []string{"a"}},
+					{Ref: "app", DependsOn: []string{"b"}},
+				},
+			}
+			if tc.referenced {
+				bom.Dependencies = append(bom.Dependencies, Dependency{Ref: "a", DependsOn: []string{"app"}})
+			}
+			got := ResolveDirectPURLs(bom, BuildRefMap(bom))
+			want := map[string]struct{}{"pkg:npm/a": {}}
+			if tc.wantDirect {
+				want["pkg:npm/b"] = struct{}{}
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("direct = %v, want %v", got, want)
+			}
+		})
+	}
+}
