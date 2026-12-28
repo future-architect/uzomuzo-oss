@@ -13,10 +13,11 @@
 
 **uzomuzo は、依存している OSS のパッケージがまだ保守されているかを調べるコマンドラインツールです。**
 
-調べたいものは次の 3 つの形で渡せます。
+調べたいものは次の 4 つの形で渡せます。
 - [Package URL](https://github.com/package-url/purl-spec) (PURL。例: `pkg:npm/request@2.88.2`) で書いたパッケージ
 - SBOM (プロジェクトの依存パッケージを機械で読める形で並べた一覧。Trivy や Syft で作れます)
 - `go.mod`
+- npm の `package-lock.json`
 
 結果は依存パッケージ 1 つにつき 1 行で出ます。1 行には、どうすればよいか (`ok`・`caution`・`replace`・`review`) と、その理由 (例: 「レジストリで非推奨になっている」「何年も誰もコミットしていない」) が並びます。対応しているのは npm、PyPI、Maven、Cargo、Go modules、NuGet、RubyGems、Packagist、Hex です。
 
@@ -106,17 +107,17 @@ CGO_ENABLED=1 go build -o uzomuzo-diet ./cmd/uzomuzo-diet  # requires a C compil
 
 ## よくある使い方
 
-**自分のプロジェクトの依存パッケージを調べる。** Go モジュールのディレクトリで、引数もパイプの入力も付けずに `uzomuzo scan` を実行すると、そこの `go.mod` を読みます。パイプの入力があるとそちらを先に読むので、スクリプトや CI では `uzomuzo scan --file go.mod` と書いてください。ほかの言語では、Trivy や Syft で CycloneDX 形式 (JSON) の SBOM を作り、パイプで渡します。
+**自分のプロジェクトの依存パッケージを調べる。** Go モジュールのディレクトリで、引数もパイプの入力も付けずに `uzomuzo scan` を実行すると、そこの `go.mod` を読みます。npm のプロジェクトでは `package-lock.json` (`lockfileVersion` が 2 か 3 のもの) を読みます。両方あるディレクトリでは `go.mod` を読み、そのことを画面に出します。パイプの入力があるとそちらを先に読むので、スクリプトや CI では `uzomuzo scan --file go.mod` や `--file package-lock.json` と書いてください。`package-lock.json` で、開発のためだけにインストールされる依存パッケージと、git や手元のファイルから入れたと記録された依存パッケージは調べません。それしか無いプロジェクトは、`--fail-on` を付けても終了コード 0 で終わり、何も評価しなかったことを画面に出します。ほかの言語やロックファイルでは、Trivy や Syft で CycloneDX 形式 (JSON) の SBOM を作り、パイプで渡します。
 
 ```bash
-uzomuzo scan                                          # reads go.mod in the current directory
-uzomuzo scan --file go.mod                            # the same, for scripts and CI
+uzomuzo scan                                          # reads go.mod or package-lock.json in the current directory
+uzomuzo scan --file package-lock.json                 # names the file, for scripts and CI
 trivy fs . --format cyclonedx | uzomuzo scan --sbom -  # reads the SBOM from standard input
 ```
 
-1 行目と 2 行目は今いるディレクトリの `go.mod` を読み、3 行目は標準入力から SBOM を読みます。
+1 行目は今いるディレクトリの `go.mod` か `package-lock.json` を読み、2 行目は指定したファイルを読みます。3 行目は標準入力から SBOM を読みます。
 
-SBOM や `go.mod` に直接依存かどうかが書かれていれば、既定では直接依存だけを調べます。間接依存の問題は、それを引き込んでいる直接依存を更新して直すからです。間接依存は調べないので、`--fail-on` の判定にも入りません。間接依存も調べるには `--show-transitive` を付けます。
+SBOM、`go.mod`、`package-lock.json` に直接依存かどうかが書かれていれば、既定では直接依存だけを調べます。間接依存の問題は、それを引き込んでいる直接依存を更新して直すからです。間接依存は調べないので、`--fail-on` の判定にも入りません。間接依存も調べるには `--show-transitive` を付けます。
 
 **CI のビルドを止める。** `--fail-on` に判定の名前を書くと、その判定になった依存パッケージが 1 つでもあれば、終了コード 1 で終わります。
 
