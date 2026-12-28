@@ -154,10 +154,7 @@ func buildRefMapRecursive(components []Component, m map[string]string, skipped *
 				if c.BOMRef != "" {
 					m[c.BOMRef] = normalized
 				}
-				// A bom-ref spelled like this PURL names another component.
-				if _, taken := m[c.PURL]; !taken {
-					m[c.PURL] = normalized
-				}
+				m[c.PURL] = normalized
 			} else {
 				skipped.invalidPURL = append(skipped.invalidPURL, fmt.Sprintf("%s (%s)", c.Name, c.PURL))
 			}

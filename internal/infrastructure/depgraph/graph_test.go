@@ -289,3 +289,26 @@ func TestAnalyzeGraph_MetadataPartsAreNotCounted(t *testing.T) {
 		t.Errorf("TotalTransitive = %d, want 1 (failureaccess)", result.TotalTransitive)
 	}
 }
+
+// A bom-ref can be spelled like the PURL of another component that has no
+// bom-ref. Both packages must stay in the diet counts.
+func TestAnalyzeGraph_BOMRefSpelledLikeAnotherPURL(t *testing.T) {
+	result, err := NewAnalyzer().AnalyzeGraph(context.Background(), []byte(`{
+		"bomFormat": "CycloneDX",
+		"metadata": {"component": {"bom-ref": "root", "type": "application", "name": "app"}},
+		"components": [
+			{"bom-ref": "pkg:npm/b@1", "type": "library", "name": "a", "purl": "pkg:npm/a@1"},
+			{"type": "library", "name": "b", "purl": "pkg:npm/b@1"}
+		],
+		"dependencies": [{"ref": "root", "dependsOn": ["pkg:npm/b@1"]}]
+	}`))
+	if err != nil {
+		t.Fatalf("AnalyzeGraph() error: %v", err)
+	}
+	if got, want := strings.Join(result.AllDeps, ","), "pkg:npm/a@1,pkg:npm/b@1"; got != want {
+		t.Errorf("AllDeps = %s, want %s", got, want)
+	}
+	if result.TotalTransitive != 1 {
+		t.Errorf("TotalTransitive = %d, want 1", result.TotalTransitive)
+	}
+}

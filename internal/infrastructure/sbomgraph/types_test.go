@@ -249,15 +249,3 @@ func TestBuildRefMap_WarnsAboutSkippedPackages(t *testing.T) {
 		})
 	}
 }
-
-// A bom-ref names one component, so another component's PURL that happens to be
-// spelled the same must not take over the reference, in either order.
-func TestBuildRefMap_BOMRefWinsOverPURLAlias(t *testing.T) {
-	a := Component{BOMRef: "pkg:npm/b@1", Name: "a", PURL: "pkg:npm/a@1"}
-	b := Component{BOMRef: "b", Name: "b", PURL: "pkg:npm/b@1"}
-	for _, components := range [][]Component{{a, b}, {b, a}} {
-		if got := BuildRefMap(&BOMEnvelope{Components: components})["pkg:npm/b@1"]; got != "pkg:npm/a@1" {
-			t.Errorf("order %s,%s: ref resolves to %q, want pkg:npm/a@1", components[0].Name, components[1].Name, got)
-		}
-	}
-}
