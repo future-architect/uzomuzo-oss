@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/future-architect/uzomuzo-oss/internal/domain/depparser"
@@ -527,5 +528,93 @@ func TestParser_Parse_InvalidPURLKeepsNestedComponents(t *testing.T) {
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("relations = %v, want %v", got, want)
+	}
+}
+
+// metadata.component.components holds the project's own modules. They are not
+// dependencies, and what they depend on stays direct. A module that is also
+// listed under components is reported once.
+func TestParser_Parse_ProjectModulesInMetadata(t *testing.T) {
+	const module = `{"type": "library", "bom-ref": "billing", "name": "billing", "purl": "pkg:maven/com.example/billing@1.0.0"}`
+	const guava = `{"type": "library", "bom-ref": "guava", "name": "guava", "purl": "pkg:maven/com.google.guava/guava@33.0.0-jre"}`
+	tests := []struct {
+		name       string
+		components string
+		want       []string
+	}{
+		{"only in metadata", guava, []string{"pkg:maven/com.google.guava/guava@33.0.0-jre direct"}},
+		{"also under components", module + "," + guava, []string{
+			"pkg:maven/com.example/billing@1.0.0 direct",
+			"pkg:maven/com.google.guava/guava@33.0.0-jre transitive",
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := []byte(`{
+				"bomFormat": "CycloneDX",
+				"metadata": {"component": {"bom-ref": "root", "name": "shop", "components": [` + module + `]}},
+				"components": [` + tt.components + `],
+				"dependencies": [
+					{"ref": "root", "dependsOn": ["billing"]},
+					{"ref": "billing", "dependsOn": ["guava"]}
+				]
+			}`)
+			deps, err := (&cyclonedx.Parser{}).Parse(context.Background(), data)
+			if err != nil {
+				t.Fatalf("Parse() error: %v", err)
+			}
+			var got []string
+			for _, d := range deps {
+				got = append(got, d.PURL+" "+d.Relation.String())
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("dependencies = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// The only dependency of a module we cannot evaluate is still a dependency of
+// the project, not the project's own module as under Trivy's go.mod node.
+func TestParser_Parse_OnlyDependencyOfUnreadModuleIsDirect(t *testing.T) {
+	const deps = `
+		{"type": "library", "bom-ref": "guava", "name": "guava", "purl": "pkg:maven/com.google.guava/guava@33.0.0-jre"},
+		{"type": "library", "bom-ref": "failureaccess", "name": "failureaccess", "purl": "pkg:maven/com.google.guava/failureaccess@1.0.2"}`
+	tests := []struct {
+		name       string
+		inMetadata string
+		components string
+	}{
+		{"module only in metadata", `{"type": "application", "bom-ref": "billing", "name": "billing", "purl": "pkg:maven/com.example/billing@1.0.0"}`, deps},
+		{"module with an invalid PURL", "", `{"type": "application", "bom-ref": "billing", "name": "billing", "purl": "bad"},` + deps},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := []byte(`{
+				"bomFormat": "CycloneDX",
+				"metadata": {"component": {"bom-ref": "root", "name": "shop", "components": [` + tt.inMetadata + `]}},
+				"components": [` + tt.components + `],
+				"dependencies": [
+					{"ref": "root", "dependsOn": ["billing"]},
+					{"ref": "billing", "dependsOn": ["guava"]},
+					{"ref": "guava", "dependsOn": ["failureaccess"]}
+				]
+			}`)
+			parsed, err := (&cyclonedx.Parser{}).Parse(context.Background(), data)
+			if err != nil {
+				t.Fatalf("Parse() error: %v", err)
+			}
+			got := map[string]depparser.DependencyRelation{}
+			for _, d := range parsed {
+				got[d.PURL] = d.Relation
+			}
+			want := map[string]depparser.DependencyRelation{
+				"pkg:maven/com.google.guava/guava@33.0.0-jre":    depparser.RelationDirect,
+				"pkg:maven/com.google.guava/failureaccess@1.0.2": depparser.RelationTransitive,
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("relations = %v, want %v", got, want)
+			}
+		})
 	}
 }

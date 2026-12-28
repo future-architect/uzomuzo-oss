@@ -68,18 +68,66 @@ type Dependency struct {
 //
 // It warns about the packages it leaves out, in one line per reason. The
 // warning is here because every reader of an SBOM calls BuildRefMap once.
-func BuildRefMap(components []Component) map[string]string {
+func BuildRefMap(bom *BOMEnvelope) map[string]string {
 	m := make(map[string]string)
 	var skipped skippedComponents
-	buildRefMapRecursive(components, m, &skipped, 0)
+	buildRefMapRecursive(bom.Components, m, &skipped, 0)
 	if len(skipped.invalidPURL) > 0 {
 		slog.Warn("SBOM: components with an invalid PURL are not evaluated", "count", len(skipped.invalidPURL), "components", skipped.invalidPURL)
 	}
 	if len(skipped.noPURL) > 0 {
 		slog.Warn("SBOM: library and framework components without a PURL are not evaluated", "count", len(skipped.noPURL), "components", skipped.noPURL)
 	}
+	if bom.Metadata != nil && bom.Metadata.Component != nil {
+		reportProjectParts(bom.Metadata.Component.Components, m)
+	}
 	return m
 }
+
+// maxListedParts bounds the names in the notice below: generators can list
+// every package of the project's own source tree.
+const maxListedParts = 10
+
+// reportProjectParts tells the user about components nested in
+// metadata.component. Generators put the project's own modules there (cdxgen)
+// or its own packages (cyclonedx-gomod), often with a PURL built from a folder
+// name, which can match an unrelated registry package. They are therefore not
+// evaluated, unless the SBOM also lists them under components.
+func reportProjectParts(parts []Component, refMap map[string]string) {
+	listed := make(map[string]struct{}, len(refMap))
+	for _, p := range refMap {
+		listed[p] = struct{}{}
+	}
+	var names []string
+	count := 0
+	var walk func(cs []Component, depth int)
+	walk = func(cs []Component, depth int) {
+		if depth > MaxNestingDepth {
+			slog.Warn("max CycloneDX SBOM component nesting depth exceeded; metadata.component truncated", "maxDepth", MaxNestingDepth)
+			return
+		}
+		for _, c := range cs {
+			_, evaluated := listed[NormalizePURL(c.PURL)]
+			if (c.PURL != "" || isPackageType(c.Type)) && !evaluated {
+				count++
+				if len(names) < maxListedParts {
+					names = append(names, c.Name)
+				}
+			}
+			if len(c.Components) > 0 {
+				walk(c.Components, depth+1)
+			}
+		}
+	}
+	walk(parts, 0)
+	if count > 0 {
+		slog.Info("SBOM: components inside metadata.component are taken as the project's own parts and are not evaluated", "count", count, "components", names)
+	}
+}
+
+// isPackageType reports whether a component without a PURL is still a package.
+// The other types are files, lockfiles or the project's own parts.
+func isPackageType(t string) bool { return t == "library" || t == "framework" }
 
 // skippedComponents lists the packages that cannot be looked up.
 type skippedComponents struct {
@@ -110,9 +158,7 @@ func buildRefMapRecursive(components []Component, m map[string]string, skipped *
 			} else {
 				skipped.invalidPURL = append(skipped.invalidPURL, fmt.Sprintf("%s (%s)", c.Name, c.PURL))
 			}
-		} else if c.Type == "library" || c.Type == "framework" {
-			// Other types without a PURL are files, lockfiles or the project's
-			// own parts, which are not packages to look up.
+		} else if isPackageType(c.Type) {
 			skipped.noPURL = append(skipped.noPURL, c.Name)
 		}
 		if len(c.Components) > 0 {

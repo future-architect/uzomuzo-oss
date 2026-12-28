@@ -80,7 +80,7 @@ func (p *Parser) Parse(_ context.Context, data []byte) ([]depparser.ParsedDepend
 	}
 
 	// Build ref-to-normalizedPURL map for dependency resolution.
-	refMap := sbomgraph.BuildRefMap(bom.Components)
+	refMap := sbomgraph.BuildRefMap(&bom)
 	// Determine which PURLs are direct dependencies of the root component.
 	directPURLs := sbomgraph.ResolveDirectPURLs(&bom, refMap)
 	// For transitive deps, determine which direct deps they are pulled in through.

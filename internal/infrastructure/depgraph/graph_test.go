@@ -260,3 +260,32 @@ func TestAnalyzeGraph_ProjectPackagesAreNotCounted(t *testing.T) {
 		})
 	}
 }
+
+// Modules listed only inside metadata.component are reported, not evaluated, so
+// they must not appear in the counts either.
+func TestAnalyzeGraph_MetadataPartsAreNotCounted(t *testing.T) {
+	result, err := NewAnalyzer().AnalyzeGraph(context.Background(), []byte(`{
+		"bomFormat": "CycloneDX",
+		"metadata": {"component": {"bom-ref": "root", "type": "application", "name": "shop", "components": [
+			{"bom-ref": "billing", "type": "library", "name": "billing", "purl": "pkg:maven/com.example/billing@1.0.0"}
+		]}},
+		"components": [
+			{"bom-ref": "guava", "type": "library", "name": "guava", "purl": "pkg:maven/com.google.guava/guava@33.0.0-jre"},
+			{"bom-ref": "failureaccess", "type": "library", "name": "failureaccess", "purl": "pkg:maven/com.google.guava/failureaccess@1.0.2"}
+		],
+		"dependencies": [
+			{"ref": "root", "dependsOn": ["billing"]},
+			{"ref": "billing", "dependsOn": ["guava"]},
+			{"ref": "guava", "dependsOn": ["failureaccess"]}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("AnalyzeGraph() error: %v", err)
+	}
+	if got, want := strings.Join(result.DirectDeps, ","), "pkg:maven/com.google.guava/guava@33.0.0-jre"; got != want {
+		t.Errorf("DirectDeps = %s, want %s", got, want)
+	}
+	if result.TotalTransitive != 1 {
+		t.Errorf("TotalTransitive = %d, want 1 (failureaccess)", result.TotalTransitive)
+	}
+}

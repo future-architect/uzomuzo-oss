@@ -28,7 +28,7 @@ func (a *Analyzer) AnalyzeGraph(_ context.Context, sbomData []byte) (*domaindiet
 		return nil, fmt.Errorf("failed to parse CycloneDX JSON: %w", err)
 	}
 
-	refMap := sbomgraph.BuildRefMap(bom.Components)
+	refMap := sbomgraph.BuildRefMap(&bom)
 	directPURLs, projectPURLs := sbomgraph.ResolveDirectAndProjectPURLs(&bom, refMap)
 	if directPURLs == nil {
 		if bom.Metadata == nil || bom.Metadata.Component == nil || len(bom.Dependencies) == 0 {

@@ -182,10 +182,10 @@ func TestResolveDirectPURLs_MixedNamespaces(t *testing.T) {
 }
 
 func TestBuildRefMap_InvalidPURLKeepsNestedComponents(t *testing.T) {
-	got := BuildRefMap([]Component{{
+	got := BuildRefMap(&BOMEnvelope{Components: []Component{{
 		BOMRef: "parent", Name: "parent", PURL: "bad",
 		Components: []Component{{BOMRef: "request", Name: "request", PURL: "pkg:npm/request@2.88.2"}},
-	}})
+	}}})
 	want := map[string]string{
 		"request":                "pkg:npm/request@2.88.2",
 		"pkg:npm/request@2.88.2": "pkg:npm/request@2.88.2",
@@ -199,7 +199,7 @@ func TestBuildRefMap_InvalidPURLKeepsNestedComponents(t *testing.T) {
 func TestBuildRefMap_WarnsAboutSkippedPackages(t *testing.T) {
 	var buf bytes.Buffer
 	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	t.Cleanup(func() {
 		slog.SetDefault(previous)
 		// SetDefault also redirects the log package and does not undo it.
@@ -208,22 +208,34 @@ func TestBuildRefMap_WarnsAboutSkippedPackages(t *testing.T) {
 	})
 
 	valid := Component{Type: "library", Name: "chalk", PURL: "pkg:npm/chalk@5.3.0"}
+	metadata := func(parts ...Component) *BOMMetadata {
+		return &BOMMetadata{Component: &Component{Name: "app", Components: parts}}
+	}
+	many := make([]Component, 12)
+	for i := range many {
+		many[i] = Component{Name: "p", PURL: "pkg:npm/p@1"}
+	}
 	tests := []struct {
 		name       string
 		components []Component
+		metadata   *BOMMetadata
 		want       []string // one substring per expected line
 	}{
-		{"nothing skipped", []Component{valid}, nil},
-		{"invalid PURLs share one line", []Component{{Name: "a", PURL: "bad-1", Components: []Component{{Name: "b", PURL: "bad-2"}}}, valid},
+		{"nothing skipped", []Component{valid}, nil, nil},
+		{"invalid PURLs share one line", []Component{{Name: "a", PURL: "bad-1", Components: []Component{{Name: "b", PURL: "bad-2"}}}, valid}, nil,
 			[]string{`count=2 components="[a (bad-1) b (bad-2)]"`}},
-		{"library and framework without PURL", []Component{valid, {Type: "library", Name: "private-lib"}, {Type: "framework", Name: "Spring"}},
+		{"library and framework without PURL", []Component{valid, {Type: "library", Name: "private-lib"}, {Type: "framework", Name: "Spring"}}, nil,
 			[]string{`count=2 components="[private-lib Spring]"`}},
-		{"file without PURL is not a package", []Component{valid, {Type: "file", Name: "go.mod"}}, nil},
+		{"file without PURL is not a package", []Component{valid, {Type: "file", Name: "go.mod"}}, nil, nil},
+		{"parts of the project", []Component{valid}, metadata(Component{Name: "a", PURL: "pkg:npm/a@1", Components: []Component{{Type: "library", Name: "b"}}}),
+			[]string{`count=2 components="[a b]"`}},
+		{"part also listed as a component", []Component{valid}, metadata(valid), nil},
+		{"long lists are cut", []Component{valid}, metadata(many...), []string{`count=12 components="[p p p p p p p p p p]"`}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			buf.Reset()
-			BuildRefMap(tt.components)
+			BuildRefMap(&BOMEnvelope{Components: tt.components, Metadata: tt.metadata})
 			lines := strings.FieldsFunc(buf.String(), func(r rune) bool { return r == '\n' })
 			if len(lines) != len(tt.want) {
 				t.Fatalf("got %d warnings %q, want %d", len(lines), lines, len(tt.want))
@@ -243,7 +255,7 @@ func TestBuildRefMap_BOMRefWinsOverPURLAlias(t *testing.T) {
 	a := Component{BOMRef: "pkg:npm/b@1", Name: "a", PURL: "pkg:npm/a@1"}
 	b := Component{BOMRef: "b", Name: "b", PURL: "pkg:npm/b@1"}
 	for _, components := range [][]Component{{a, b}, {b, a}} {
-		if got := BuildRefMap(components)["pkg:npm/b@1"]; got != "pkg:npm/a@1" {
+		if got := BuildRefMap(&BOMEnvelope{Components: components})["pkg:npm/b@1"]; got != "pkg:npm/a@1" {
 			t.Errorf("order %s,%s: ref resolves to %q, want pkg:npm/a@1", components[0].Name, components[1].Name, got)
 		}
 	}
