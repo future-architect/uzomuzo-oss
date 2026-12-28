@@ -164,6 +164,10 @@ func decode(data []byte) (*lockfile, error) {
 	if lock.Packages == nil {
 		return nil, errors.New("the lockfile has no \"packages\" section")
 	}
+	if _, ok := lock.Packages[""]; !ok && len(lock.Packages) > 0 {
+		return nil, errors.New("the lockfile has no entry for the root project (\"\" in \"packages\"), so direct dependencies are unknown; " +
+			"regenerate the file: npm install --package-lock-only")
+	}
 	return &lock, nil
 }
 
@@ -175,13 +179,15 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, ma
 	links := make(map[string]string)
 	folders := 0
 	var unreadable, broken, circular []string
-	linked := make(map[string]struct{}) // folders outside the project
+	linked := make(map[string]struct{}) // local folders whose path can look like an installed package
 	for _, path := range paths {
 		target, ok := path, true
-		for range paths { // a longer chain has a loop
-			if !ok || !lock.Packages[target].Link {
+		seen := make(map[string]struct{})
+		for ok && lock.Packages[target].Link {
+			if _, loop := seen[target]; loop {
 				break
 			}
+			seen[target] = struct{}{}
 			target = lock.Packages[target].Resolved
 			_, ok = lock.Packages[target]
 			ok = ok && target != ""
@@ -193,7 +199,8 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, ma
 			circular = append(circular, path)
 		case target != path:
 			links[path] = target
-			if strings.HasPrefix(target, "../") && lock.Packages[target].Resolved == "" {
+			// The project's own node_modules holds installed packages, not folders to link to.
+			if !strings.HasPrefix(target, nodeModules+"/") && lock.Packages[target].Resolved == "" {
 				linked[target] = struct{}{}
 			}
 		}

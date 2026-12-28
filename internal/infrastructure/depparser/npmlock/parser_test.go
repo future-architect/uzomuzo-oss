@@ -291,6 +291,14 @@ func TestParser_Parse_PackageSource(t *testing.T) {
 			"node_modules/b": {"resolved": "../other/node_modules/lib", "link": true}`,
 			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct}, "", "",
 		},
+		{
+			"linked folder inside the project whose path looks installed",
+			`"": {"dependencies": {"b": "file:vendor/node_modules/lib"}},
+			"vendor/node_modules/lib": {"version": "1.0.0", "dependencies": {"a": "1"}},
+			"vendor/node_modules/lib/node_modules/a": {"version": "1.0.0"},
+			"node_modules/b": {"resolved": "vendor/node_modules/lib", "link": true}`,
+			map[string]depparser.DependencyRelation{"pkg:npm/a@1.0.0": direct}, "", "",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -456,6 +464,7 @@ func TestParser_Parse_Unsupported(t *testing.T) {
 		{"no lockfileVersion", `{"packages": {}}`, "lockfileVersion 0 is not supported"},
 		{"future version", `{"lockfileVersion": 4, "packages": {}}`, "lockfileVersion 4 is not supported"},
 		{"no packages section", `{"lockfileVersion": 3}`, `no "packages" section`},
+		{"no root entry", `{"lockfileVersion": 3, "packages": {"node_modules/a": {"version": "1.0.0"}}}`, "no entry for the root project"},
 		{"truncated", `{"lockfileVersion": 3, "packages": {"node_modules/a": {"version": "1.0.0"}`, "invalid lockfile JSON"},
 		{"merge conflict", "{\n<<<<<<< HEAD\n  \"lockfileVersion\": 3\n}", "invalid lockfile JSON"},
 		{"empty", ``, "invalid lockfile JSON"},
