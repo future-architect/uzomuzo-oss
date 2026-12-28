@@ -1,0 +1,106 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "version": 1,
+  "metadata": {
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "manufacturer": {
+            "name": "Aqua Security Software Ltd."
+          },
+          "group": "aquasecurity",
+          "name": "trivy",
+          "version": "0.77.0"
+        }
+      ]
+    },
+    "component": {
+      "bom-ref": "9fc7a1d8-bf95-4066-ab13-3027da3209c0",
+      "type": "application",
+      "name": ".",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:SchemaVersion",
+          "value": "2"
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "881bbf12-2cef-45f7-b9ee-c71126ff017d",
+      "type": "application",
+      "name": "package-lock.json",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:Class",
+          "value": "lang-pkgs"
+        },
+        {
+          "name": "aquasecurity:trivy:Type",
+          "value": "npm"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:npm/aws4@1.13.2",
+      "type": "library",
+      "name": "aws4",
+      "version": "1.13.2",
+      "purl": "pkg:npm/aws4@1.13.2",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgID",
+          "value": "aws4@1.13.2"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "npm"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:npm/request@2.88.2",
+      "type": "library",
+      "name": "request",
+      "version": "2.88.2",
+      "purl": "pkg:npm/request@2.88.2",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:PkgID",
+          "value": "request@2.88.2"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "npm"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "881bbf12-2cef-45f7-b9ee-c71126ff017d",
+      "dependsOn": [
+        "pkg:npm/request@2.88.2"
+      ]
+    },
+    {
+      "ref": "9fc7a1d8-bf95-4066-ab13-3027da3209c0",
+      "dependsOn": [
+        "881bbf12-2cef-45f7-b9ee-c71126ff017d"
+      ]
+    },
+    {
+      "ref": "pkg:npm/aws4@1.13.2",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:npm/request@2.88.2",
+      "dependsOn": [
+        "pkg:npm/aws4@1.13.2"
+      ]
+    }
+  ]
+}

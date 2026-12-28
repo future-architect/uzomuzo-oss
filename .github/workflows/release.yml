@@ -15,6 +15,7 @@ jobs:
       contents: write
       id-token: write # Required for Sigstore OIDC keyless signing
     outputs:
+      checksums: ${{ steps.dist.outputs.checksums }}
       cask: ${{ steps.dist.outputs.cask }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -47,14 +48,47 @@ jobs:
           gh release upload "${{ github.ref_name }}" \
             dist/checksums.txt.bundle
 
-      - name: Export the cask for the homebrew job
+      - name: Export files for the publish jobs
         id: dist
         run: |
           {
+            echo "checksums<<END_OF_CHECKSUMS"
+            cat dist/checksums.txt
+            echo "END_OF_CHECKSUMS"
             echo "cask<<END_OF_CASK"
             cat dist/homebrew/Casks/uzomuzo.rb
             echo "END_OF_CASK"
           } >> "$GITHUB_OUTPUT"
+
+  # Setup and recovery: docs/publishing.md. See ADR-0049.
+  npm:
+    needs: goreleaser
+    runs-on: ubuntu-latest
+    environment: release
+    concurrency: publish-npm
+    permissions:
+      contents: read
+      id-token: write # Required for npm trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Pack the released binaries
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHECKSUMS: ${{ needs.goreleaser.outputs.checksums }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --dir release --pattern "uzomuzo-oss_*"
+          printf '%s\n' "$CHECKSUMS" > release/checksums.txt
+          node npm/pack.mjs "${GITHUB_REF_NAME#v}" release npm-dist
+
+      - name: Publish
+        run: node npm/publish.mjs npm-dist
 
   # Setup and recovery: docs/publishing.md. See ADR-0045.
   homebrew:

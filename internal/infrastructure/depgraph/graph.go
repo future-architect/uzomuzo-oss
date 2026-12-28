@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 
 	domaindiet "github.com/future-architect/uzomuzo-oss/internal/domain/diet"
@@ -28,7 +29,7 @@ func (a *Analyzer) AnalyzeGraph(_ context.Context, sbomData []byte) (*domaindiet
 	}
 
 	refMap := sbomgraph.BuildRefMap(bom.Components)
-	directPURLs := sbomgraph.ResolveDirectPURLs(&bom, refMap)
+	directPURLs, projectPURLs := sbomgraph.ResolveDirectAndProjectPURLs(&bom, refMap)
 	if directPURLs == nil {
 		if bom.Metadata == nil || bom.Metadata.Component == nil || len(bom.Dependencies) == 0 {
 			return nil, fmt.Errorf("SBOM has no dependency graph (missing metadata.component or dependencies section)")
@@ -38,6 +39,13 @@ func (a *Analyzer) AnalyzeGraph(_ context.Context, sbomData []byte) (*domaindiet
 
 	// Build adjacency list: normalizedPURL → []normalizedPURL
 	adj := sbomgraph.BuildAdjacencyList(bom.Dependencies, refMap)
+
+	// The project's own packages are not dependencies to count.
+	isOwn := func(p string) bool {
+		_, isProject := projectPURLs[p]
+		_, isDirect := directPURLs[p]
+		return isProject && !isDirect
+	}
 
 	// Collect all unique normalized PURLs
 	allPURLs := make(map[string]struct{})
@@ -51,6 +59,7 @@ func (a *Analyzer) AnalyzeGraph(_ context.Context, sbomData []byte) (*domaindiet
 	for dp := range directPURLs {
 		directList = append(directList, dp)
 		reachable[dp] = bfs(dp, adj)
+		maps.DeleteFunc(reachable[dp], func(p string, _ struct{}) bool { return isOwn(p) })
 	}
 	sort.Strings(directList)
 
@@ -100,14 +109,10 @@ func (a *Analyzer) AnalyzeGraph(_ context.Context, sbomData []byte) (*domaindiet
 	}
 	sort.Strings(allDepList)
 
-	// Total transitive = all deps minus direct deps minus root component
-	rootPURL := ""
-	if bom.Metadata != nil && bom.Metadata.Component != nil && bom.Metadata.Component.PURL != "" {
-		rootPURL = sbomgraph.NormalizePURL(bom.Metadata.Component.PURL)
-	}
+	// Total transitive = all deps minus direct deps minus the project's own packages
 	totalTransitive := 0
 	for p := range allPURLs {
-		if p == rootPURL {
+		if isOwn(p) {
 			continue
 		}
 		if _, isDirect := directPURLs[p]; !isDirect {
