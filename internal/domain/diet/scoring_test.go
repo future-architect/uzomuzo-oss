@@ -89,40 +89,6 @@ func TestClassifyDifficulty(t *testing.T) {
 	}
 }
 
-func TestGraphResult_MaxExclusiveTransitiveCount(t *testing.T) {
-	tests := []struct {
-		name    string
-		metrics map[string]*GraphMetrics
-		want    int
-	}{
-		{"nil metrics", nil, 0},
-		{"empty metrics", map[string]*GraphMetrics{}, 0},
-		{"single entry", map[string]*GraphMetrics{"a": {ExclusiveTransitiveCount: 5}}, 5},
-		{"multiple entries", map[string]*GraphMetrics{
-			"a": {ExclusiveTransitiveCount: 5},
-			"b": {ExclusiveTransitiveCount: 50},
-			"c": {ExclusiveTransitiveCount: 10},
-		}, 50},
-		{"all zero", map[string]*GraphMetrics{
-			"a": {ExclusiveTransitiveCount: 0},
-			"b": {ExclusiveTransitiveCount: 0},
-		}, 0},
-		{"nil value in map", map[string]*GraphMetrics{
-			"a": nil,
-			"b": {ExclusiveTransitiveCount: 7},
-		}, 7},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			gr := &GraphResult{Metrics: tt.metrics}
-			got := gr.MaxExclusiveTransitiveCount()
-			if got != tt.want {
-				t.Errorf("MaxExclusiveTransitiveCount() = %d, want %d", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestNormalizeGraphImpact(t *testing.T) {
 	tests := []struct {
 		name         string

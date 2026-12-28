@@ -222,7 +222,12 @@ func (s *Service) Run(ctx context.Context, input DietInput) (*domaindiet.DietPla
 
 	// Phase 4: Scoring and prioritization
 	slog.Info("Phase 4: Computing scores and ranking")
-	maxExclusive := graphResult.MaxExclusiveTransitiveCount()
+	maxExclusive := 0
+	for _, purl := range graphResult.DirectDeps {
+		if metrics := graphResult.Metrics[purl]; metrics != nil {
+			maxExclusive = max(maxExclusive, metrics.ExclusiveTransitiveCount)
+		}
+	}
 	entries := s.buildEntries(graphResult, couplingResults, healthResults, maxExclusive, input.ToolDeps)
 	domaindiet.RankEntries(entries)
 	summary := domaindiet.ComputeSummary(entries, graphResult.TotalTransitive)

@@ -1200,3 +1200,33 @@ func TestRun_TypesPackagesAreNotEasyWins(t *testing.T) {
 		})
 	}
 }
+
+func TestRun_WorkspaceDepDoesNotAffectScores(t *testing.T) {
+	const foo = "pkg:npm/foo@1.0.0"
+	const local = "pkg:npm/local@0.0.0-use.local"
+	scores := func(includeLocal bool) domaindiet.ImpactScore {
+		t.Helper()
+		graph := &domaindiet.GraphResult{
+			DirectDeps: []string{foo},
+			Metrics: map[string]*domaindiet.GraphMetrics{
+				foo: {ExclusiveTransitiveCount: 1},
+			},
+		}
+		if includeLocal {
+			graph.DirectDeps = append(graph.DirectDeps, local)
+			graph.Metrics[local] = &domaindiet.GraphMetrics{ExclusiveTransitiveCount: 10}
+		}
+		svc := NewService(&stubGraphAnalyzer{result: graph}, nil, nil, nil)
+		plan, err := svc.Run(t.Context(), DietInput{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(plan.Entries) != 1 || plan.Entries[0].PURL != foo {
+			t.Fatalf("expected only %s, got %+v", foo, plan.Entries)
+		}
+		return plan.Entries[0].Scores
+	}
+	if want, got := scores(false), scores(true); got != want {
+		t.Errorf("scores with workspace dependency = %+v, without = %+v", got, want)
+	}
+}
