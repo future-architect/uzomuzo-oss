@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -223,12 +225,12 @@ func ResolveDirectPURLs(bom *BOMEnvelope, refMap map[string]string) map[string]s
 // direct dependencies. A package that is direct without it stays direct, and one
 // that is not the project's own without it does not become so.
 func ResolveDirectAndProjectPURLs(bom *BOMEnvelope, refMap map[string]string) (direct, project map[string]struct{}) {
-	direct, project = resolveRelations(bom, refMap)
+	direct, project = resolveRelations(bom, refMap, true)
 	c := collectRefs(bom.Components)
-	if len(c.belowInvalid) == 0 {
+	if len(c.invalidPURL) == 0 {
 		return direct, project
 	}
-	reliableDirect, reliableProject := resolveRelations(bom, c.refs)
+	reliableDirect, reliableProject := resolveRelations(bom, c.refs, false)
 	maps.Copy(direct, reliableDirect)
 	for _, p := range c.refs {
 		if _, ok := reliableProject[p]; !ok {
@@ -238,7 +240,9 @@ func ResolveDirectAndProjectPURLs(bom *BOMEnvelope, refMap map[string]string) (d
 	return direct, project
 }
 
-func resolveRelations(bom *BOMEnvelope, refMap map[string]string) (direct, project map[string]struct{}) {
+// resolveRelations finds the direct dependencies and the project's own packages.
+// belowInvalid also looks for the project's nodes below an invalid PURL.
+func resolveRelations(bom *BOMEnvelope, refMap map[string]string, belowInvalid bool) (direct, project map[string]struct{}) {
 	if bom.Metadata == nil || bom.Metadata.Component == nil || len(bom.Dependencies) == 0 {
 		return nil, nil
 	}
@@ -266,11 +270,7 @@ func resolveRelations(bom *BOMEnvelope, refMap map[string]string) (direct, proje
 		}
 	}
 
-	for _, ref := range cargoWorkspaceMembers(bom.Components, depIndex) {
-		if p, ok := refMap[ref]; ok {
-			selfPURLs[p] = struct{}{}
-		}
-	}
+	nodes := findProjectNodes(bom.Components, refMap, depIndex, belowInvalid)
 
 	// Extract root namespace and type for aggregator detection.
 	rootNamespace := ""
@@ -284,8 +284,13 @@ func resolveRelations(bom *BOMEnvelope, refMap map[string]string) (direct, proje
 
 	// Try explicit root entry first.
 	if rootDeps, ok := depIndex[rootRef]; ok {
-		found, project := resolveDirectRefs(rootDeps, refMap, depIndex, selfPURLs, projectLockfiles(bom.Components))
+		found, project := resolveDirectRefs(rootDeps, refMap, depIndex, selfPURLs, nodes)
 		maps.Copy(project, selfPURLs)
+		for ref := range nodes.cargoMembers {
+			if p, ok := refMap[ref]; ok {
+				project[p] = struct{}{}
+			}
+		}
 		direct := flattenAggregatorModules(found, rootNamespace, rootType, refMap, depIndex, selfPURLs)
 		for p := range found {
 			if _, ok := direct[p]; !ok {
@@ -340,33 +345,105 @@ var trivyProjectTypes = map[string]struct{}{
 	"yarn":        {},
 }
 
-// trivyPkgTypeProperty holds the lockfile type on Trivy's node for a package.
-const trivyPkgTypeProperty = "aquasecurity:trivy:PkgType"
-
-// projectLockfiles returns the refs of Trivy's lockfile nodes that have the
-// project as their child when it is the only one. Trivy lists these nodes at
-// the top level only.
-func projectLockfiles(components []Component) map[string]struct{} {
-	refs := make(map[string]struct{})
-	for _, c := range components {
-		if _, ok := trivyProjectTypes[c.property(trivyTypeProperty)]; ok {
-			refs[c.BOMRef] = struct{}{}
-		}
+// trivyLockfileType returns the lockfile type of a Trivy node, or "" for any
+// other component. Converting an SBOM can drop the properties, so the file name
+// stands in for a missing one.
+func trivyLockfileType(c Component) string {
+	if c.PURL != "" {
+		return ""
 	}
-	return refs
+	if t := c.property(trivyTypeProperty); t != "" {
+		return t
+	}
+	if c.Type != "application" {
+		return ""
+	}
+	name := path.Base(c.Name)
+	switch name {
+	case "Cargo.lock":
+		return "cargo"
+	case "go.mod":
+		return "gomod"
+	case "pom.xml":
+		return "pom"
+	case "uv.lock":
+		return "uv"
+	case "yarn.lock":
+		return "yarn"
+	}
+	switch {
+	case strings.HasSuffix(name, ".deps.json"):
+		return "dotnet-core"
+	case strings.HasPrefix(name, "pylock.") && strings.HasSuffix(name, ".toml"):
+		return "pylock"
+	}
+	return ""
 }
 
-// cargoWorkspaceMembers returns the refs of the members of Cargo workspaces
-// whose root Cargo.toml has no [package] section. Trivy adds a package without
-// a PURL for such a root, and only the members are its children.
-func cargoWorkspaceMembers(components []Component, depIndex map[string][]string) []string {
-	var members []string
-	for _, c := range components {
-		if c.PURL == "" && c.property(trivyPkgTypeProperty) == "cargo" {
-			members = append(members, depIndex[c.BOMRef]...)
+// isGoBinaryNode recognizes Trivy's node for a Go binary when the properties are
+// gone. Its name is the path of the binary, but only a main module depends on
+// the package that Trivy adds for the Go standard library.
+func isGoBinaryNode(c Component, refMap map[string]string, depIndex map[string][]string) bool {
+	children := depIndex[c.BOMRef]
+	if c.PURL != "" || c.Type != "application" || len(children) != 1 || !strings.HasPrefix(refMap[children[0]], "pkg:golang/") {
+		return false
+	}
+	return slices.ContainsFunc(depIndex[children[0]], func(ref string) bool {
+		return strings.HasPrefix(refMap[ref], "pkg:golang/stdlib@")
+	})
+}
+
+// projectNodes holds the refs that lead to the project's own packages.
+type projectNodes struct {
+	// lockfiles have the project as their child when it is the only one.
+	lockfiles map[string]struct{}
+	// cargoMembers are the members of Cargo workspaces whose root Cargo.toml has
+	// no [package] section. Trivy puts a package without a name or a PURL under
+	// Cargo.lock for such a root, and only the members are its children.
+	cargoMembers map[string]struct{}
+}
+
+// findProjectNodes looks at every nesting level, because merging SBOMs can put
+// the components of each input below a new one.
+func findProjectNodes(components []Component, refMap map[string]string, depIndex map[string][]string, belowInvalid bool) projectNodes {
+	nodes := projectNodes{lockfiles: make(map[string]struct{}), cargoMembers: make(map[string]struct{})}
+	nameless := make(map[string]struct{})
+	var cargoLocks []string
+	var walk func(cs []Component, depth int)
+	walk = func(cs []Component, depth int) {
+		if depth > MaxNestingDepth {
+			return // BuildRefMap warns about this
+		}
+		for _, c := range cs {
+			if c.PURL == "" && c.Name == "" {
+				nameless[c.BOMRef] = struct{}{}
+			}
+			lockfileType := trivyLockfileType(c)
+			if lockfileType == "" && isGoBinaryNode(c, refMap, depIndex) {
+				lockfileType = "gobinary"
+			}
+			if _, ok := trivyProjectTypes[lockfileType]; ok {
+				nodes.lockfiles[c.BOMRef] = struct{}{}
+			}
+			if lockfileType == "cargo" {
+				cargoLocks = append(cargoLocks, c.BOMRef)
+			}
+			if belowInvalid || c.PURL == "" || NormalizePURL(c.PURL) != "" {
+				walk(c.Components, depth+1)
+			}
 		}
 	}
-	return members
+	walk(components, 0)
+	for _, lock := range cargoLocks {
+		for _, child := range depIndex[lock] {
+			if _, ok := nameless[child]; ok {
+				for _, member := range depIndex[child] {
+					nodes.cargoMembers[member] = struct{}{}
+				}
+			}
+		}
+	}
+	return nodes
 }
 
 // resolveDirectRefs resolves a list of dependency refs to normalized PURLs. It
@@ -374,14 +451,15 @@ func cargoWorkspaceMembers(components []Component, depIndex map[string][]string)
 // walking through "transparent" refs that represent intermediate nodes rather
 // than actual dependencies. A ref is transparent if:
 //   - It has no PURL (e.g., Trivy's go.mod file nodes with UUID bom-refs)
-//   - Its PURL matches one of the project's own modules (selfPURLs)
-//   - It is the sole child of one of lockfiles AND has its own children
+//   - Its PURL matches the project's own module (selfPURLs)
+//   - It is a member of a Cargo workspace (nodes.cargoMembers)
+//   - It is the sole child of one of nodes.lockfiles AND has its own children
 //     (Trivy's module-self pattern where root has no PURL)
 //
 // This handles Trivy's SBOM structure for Go and other trivyProjectTypes:
 //
 //	root (UUID) → go.mod (no PURL) → module-self (own PURL, has children) → actual deps
-func resolveDirectRefs(refs []string, refMap map[string]string, depIndex map[string][]string, selfPURLs, lockfiles map[string]struct{}) (direct, project map[string]struct{}) {
+func resolveDirectRefs(refs []string, refMap map[string]string, depIndex map[string][]string, selfPURLs map[string]struct{}, nodes projectNodes) (direct, project map[string]struct{}) {
 	direct = make(map[string]struct{})
 	project = make(map[string]struct{})
 	// Track refs walked as transparent to prevent infinite loops on cycles,
@@ -394,7 +472,9 @@ func resolveDirectRefs(refs []string, refMap map[string]string, depIndex map[str
 		children := depIndex[ref]
 
 		if hasPURL {
-			if _, isSelf := selfPURLs[purl]; isSelf {
+			_, isSelf := selfPURLs[purl]
+			_, isMember := nodes.cargoMembers[ref]
+			if isSelf || isMember {
 				if _, seen := walkedAsTransparent[ref]; seen {
 					return
 				}
@@ -427,7 +507,7 @@ func resolveDirectRefs(refs []string, refMap map[string]string, depIndex map[str
 			return
 		}
 		walkedAsTransparent[ref] = struct{}{}
-		_, isLockfile := lockfiles[ref]
+		_, isLockfile := nodes.lockfiles[ref]
 		isSole := isLockfile && len(children) == 1
 		for _, child := range children {
 			walk(child, isSole)
