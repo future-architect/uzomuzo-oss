@@ -49,8 +49,9 @@ Start a session and check that `command -v uv` prints the gate.
 - A script or a requirements file for `uv pip` must be a file on disk or standard input, not `<(...)`.
 - A top-level uv command that the gate does not know is refused. For `uv pip`, `uv tool` and `uv workspace` it checks
   the subcommands that can build and passes the others on.
-- A script or a `--config-file` that is a pipe, or a name such as `/dev/stdin`, is refused, because the gate and uv would both have to read it. The gate
-  does not look for a pipe named `uv.toml` or `pyproject.toml`; with one, the command waits.
+- A script or a `--config-file` that is a pipe, or a name such as `/dev/stdin`, is refused, because the gate and uv would
+  both have to read it. The gate does not look for a pipe named `uv.toml` or `pyproject.toml`; with one, the command
+  waits.
 - `uv run -` starts when its input ends, even when uv would reject the other options at once.
 
 ## What still builds
@@ -58,7 +59,8 @@ Start a session and check that `command -v uv` prints the gate.
 - your own project, its workspace members and editable installs of a local directory (`-e`), as uv does with
   `UV_NO_BUILD`
 - `uv build` for the current directory and any directory below it, including a separate project. With `--package` or
-  `--all-packages`, members of its workspace are built wherever they are. Packages needed for the build must have wheels
+  `--all-packages`, members of its workspace are built wherever they are. Packages needed for the build must have wheels, and
+  as for every other command, no setting may name a package to build from source
 - uv started by its full path, with a replaced `PATH`, or as `python -m uv`
 - `pip`, and any other tool that is not uv
 

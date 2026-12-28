@@ -97,6 +97,7 @@ class GateTest(unittest.TestCase):
         IN_PIP.format("--no-index --no-binary demo-sdist\\ndemo-sdist\\n"),
         IN_PIP.format("\\xef\\xbb\\xbf--no-binary demo-sdist\\ndemo-sdist\\n"),
         IN_PIP.format("--no-binary demo-sdist\\ndemo-sdist\\n").replace("uv pip", "echo '--no-index -r r.txt' > o.txt; uv pip").replace("-r r.txt", "-r o.txt", 2).replace("-r o.txt'", "-r r.txt'"),
+        IN_PIP.format("--no-binary demo-sdist\\ndemo-sdist\\n").replace("; uv pip", "; iconv -f utf8 -t utf16 r.txt > u.txt; uv pip").replace("-r r.txt", "-r u.txt"),
         f"printf '{SCRIPT}' > s.py; uv venv -q; uv pip install --only-binary :all: -r s.py".replace("\n", "\\n"),
         NEED + f"printf '{NAMED}no-index = true\nfind-links = [\"../pkgs\"]\n' > c.toml; ln -s /dev/stdin l; uv --config-file l sync < c.toml".replace("\n", "\\n"),
         f"printf '{SCRIPT}' > s.py; ln -s /dev/stdin l.py; uv run l.py < s.py".replace("\n", "\\n"),
@@ -174,6 +175,10 @@ class GateTest(unittest.TestCase):
             "echo '# x' > c.toml; uv --config-file /proc/self/cwd/c.toml run --no-project true",
             "echo 'demo-wheel  # not --no-binary x' > n.in; echo '--no-index -r n.in' > r.in; uv pip compile --only-binary :all: r.in",
             "printf -- '--no-binary=:none:  # x\\n--no-index\\n' > r.in; uv pip compile --only-binary :all: r.in",
+            "printf '[tool.pytest.ini_options]\\naddopts = \"-q -ra\"\\n' >> pyproject.toml; uv pip compile --only-binary :all: pyproject.toml",
+            "printf '# /// script\\n# dependencies = []\\n# [tool.uv]\\n# no-binary = false\\n# no-binary-package = []\\n# ///\\n# no-binary\\nx = -radius\\n' > s.py; "
+            "uv pip compile --only-binary :all: s.py",
+            "uv build --wheel ''",
             "echo '# x' > c.toml; ln -s c.toml l; uv --config-file l run --no-project true",
             "echo 'print(1)' > s.py; ln -s s.py l.py; uv run --no-project l.py < s.py",
             "echo '# x' > r.in; echo '-r ${DEPS}' > o.in; DEPS=r.in uv pip compile --only-binary :all: o.in",

@@ -181,7 +181,7 @@ def _build_objection(out: str, base: str, project: str) -> str:
     source = re.search(r'^    src: (?:None,|Some\(\s*("(?:[^"\\]|\\.)*"),\s*\),)$', out, re.M)
     if not source:
         return "the gate cannot read this uv's settings, so it cannot tell what it would build"
-    named = _names([source[1]])[0] if source[1] else project
+    named = "".join(_names([source[1]])) if source[1] else project
     here, path = os.path.realpath("."), os.path.realpath(os.path.join(base, named))
     if os.path.isdir(path) and os.path.commonpath([here, path]) == here:
         return ""
@@ -204,14 +204,23 @@ def _requirements_objection(out: str, stdin: Stdin, base: str) -> str:
             continue
         seen.add(path)
         if path == "-":
-            text = stdin.open().read().decode("utf-8-sig", "replace")
+            data = stdin.open().read()
         elif not os.path.isfile(path):  # a URL, a pipe, or a file that is not there
             return f"the gate cannot read the requirements file {path}; save it to disk first"
         else:
-            with open(path, encoding="utf-8-sig", errors="replace") as fh:
-                text = fh.read()
-        if "no-binary" in text and re.search(r"^# /// script", text, re.M):
-            return f"the script {path} makes uv build packages from source (no-binary)"
+            with open(path, "rb") as fh:
+                data = fh.read()
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:  # uv also reads UTF-16
+            return f"the gate cannot read the requirements file {path}, because it is not UTF-8"
+        text = text.replace("\r\n", "\n")
+        script = re.search(r"^# /// script(.*?)(?:^# ///$|\Z)", text, re.M | re.S)
+        for line in script[1].splitlines() if script else ():
+            if "no-binary" in line and not re.fullmatch(r"#\s*no-binary(?:-package)?\s*=\s*(?:false|\[\s*\])\s*", line):
+                return f"the script {path} makes uv build packages from source (no-binary)"
+        if path.endswith((".py", ".pyw")) or re.fullmatch(r"pyproject\.toml|setup\.cfg|pylock.*\.toml", os.path.basename(path)):
+            continue  # not in the format of a requirements file
         for line in text.replace("\\\n", " ").splitlines():
             line = re.sub(r"(^|\s)#.*", "", line)
             # uv reads several options on one line, so the place and form of this one do not matter.
