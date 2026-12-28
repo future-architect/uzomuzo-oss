@@ -92,7 +92,7 @@ trivy image my-app:latest --format cyclonedx | ./uzomuzo scan --sbom -
 syft . -o cyclonedx-json | ./uzomuzo scan --sbom -
 ```
 
-Only entries under `components`, at any nesting level, are evaluated. Components inside `metadata.component` are taken as the project's own modules: SBOM generators such as cdxgen put them there, sometimes with a PURL that matches an unrelated public package. A notice on stderr names the first ten that have a PURL or are a library or framework, unless they are also listed under `components`. Another warning names components with an invalid PURL, and libraries and frameworks without one; these cannot be looked up.
+Only entries under `components`, nested ones included (up to 100 levels), are evaluated. Components inside `metadata.component` are taken as the project's own modules: SBOM generators such as cdxgen put them there, sometimes with a PURL that matches an unrelated public package. A notice on stderr names the first ten that have a PURL or are a library or framework, unless they are also listed under `components`. Another warning names components with an invalid PURL, and libraries and frameworks without one; these cannot be looked up.
 
 When the SBOM includes a CycloneDX `dependencies` section (produced by most modern SBOM generators), uzomuzo classifies dependencies as **direct** or **transitive** based on the dependency graph. By default, only direct dependencies are shown. In OSS health assessment (unlike vulnerability scanning), transitive dependency issues are not directly actionable by the user — if a transitive dependency has a problem, the resolution path is to update or replace the direct dependency that pulls it in. Filtering also reduces API calls for faster results.
 

@@ -69,18 +69,21 @@ type Dependency struct {
 // It warns about the packages it leaves out, in one line per reason. The
 // warning is here because every reader of an SBOM calls BuildRefMap once.
 func BuildRefMap(bom *BOMEnvelope) map[string]string {
-	m := make(map[string]string)
-	var skipped skippedComponents
-	buildRefMapRecursive(bom.Components, m, &skipped, 0)
-	if len(skipped.invalidPURL) > 0 {
-		slog.Warn("SBOM: components with an invalid PURL are not evaluated", "count", len(skipped.invalidPURL), "components", skipped.invalidPURL)
+	c := collectRefs(bom.Components)
+	if c.truncated {
+		slog.Warn("max CycloneDX SBOM component nesting depth exceeded; ref map construction truncated", "maxDepth", MaxNestingDepth)
 	}
-	if len(skipped.noPURL) > 0 {
-		slog.Warn("SBOM: library and framework components without a PURL are not evaluated", "count", len(skipped.noPURL), "components", skipped.noPURL)
+	if len(c.invalidPURL) > 0 {
+		slog.Warn("SBOM: components with an invalid PURL are not evaluated", "count", len(c.invalidPURL), "components", c.invalidPURL)
+	}
+	if len(c.noPURL) > 0 {
+		slog.Warn("SBOM: library and framework components without a PURL are not evaluated", "count", len(c.noPURL), "components", c.noPURL)
 	}
 	if bom.Metadata != nil && bom.Metadata.Component != nil {
-		reportProjectParts(bom.Metadata.Component.Components, m)
+		reportProjectParts(bom.Metadata.Component.Components, ComponentPURLs(bom.Components))
 	}
+	m := c.belowInvalid
+	maps.Copy(m, c.refs)
 	return m
 }
 
@@ -93,11 +96,7 @@ const maxListedParts = 10
 // or its own packages (cyclonedx-gomod), often with a PURL built from a folder
 // name, which can match an unrelated registry package. They are therefore not
 // evaluated, unless the SBOM also lists them under components.
-func reportProjectParts(parts []Component, refMap map[string]string) {
-	listed := make(map[string]struct{}, len(refMap))
-	for _, p := range refMap {
-		listed[p] = struct{}{}
-	}
+func reportProjectParts(parts []Component, listed map[string]struct{}) {
 	var names []string
 	count := 0
 	var walk func(cs []Component, depth int)
@@ -132,39 +131,71 @@ func isNamedPackage(c Component) bool {
 	return c.Name != "" && (c.Type == "library" || c.Type == "framework")
 }
 
-// skippedComponents lists the packages that cannot be looked up.
-type skippedComponents struct {
+// refCollector gathers the keys of the ref map while it walks the components.
+type refCollector struct {
+	refs map[string]string
+	// belowInvalid has the keys of components below one with an invalid PURL.
+	belowInvalid map[string]string
+	truncated    bool
+
+	// The names of the packages that cannot be looked up.
 	invalidPURL []string
 	noPURL      []string
 }
 
-// buildRefMapRecursive populates m with bom-ref/raw-PURL → normalized-PURL mappings.
-func buildRefMapRecursive(components []Component, m map[string]string, skipped *skippedComponents, depth int) {
+func collectRefs(components []Component) *refCollector {
+	r := &refCollector{refs: make(map[string]string), belowInvalid: make(map[string]string)}
+	r.walk(components, r.refs, 0)
+	return r
+}
+
+func (r *refCollector) walk(components []Component, into map[string]string, depth int) {
 	if depth > MaxNestingDepth {
-		slog.Warn(
-			"max CycloneDX SBOM component nesting depth exceeded; ref map construction truncated",
-			"maxDepth", MaxNestingDepth,
-			"depth", depth,
-		)
+		r.truncated = true
 		return
 	}
 	for _, c := range components {
-		if c.PURL != "" {
+		children := into
+		switch {
+		case c.PURL != "":
 			if normalized := NormalizePURL(c.PURL); normalized != "" {
 				if c.BOMRef != "" {
-					m[c.BOMRef] = normalized
+					into[c.BOMRef] = normalized
 				}
-				m[c.PURL] = normalized
+				into[c.PURL] = normalized
 			} else {
-				skipped.invalidPURL = append(skipped.invalidPURL, fmt.Sprintf("%s (%s)", c.Name, c.PURL))
+				r.invalidPURL = append(r.invalidPURL, fmt.Sprintf("%s (%s)", c.Name, c.PURL))
+				children = r.belowInvalid
 			}
-		} else if isNamedPackage(c) {
-			skipped.noPURL = append(skipped.noPURL, c.Name)
+		case isNamedPackage(c):
+			r.noPURL = append(r.noPURL, c.Name)
 		}
 		if len(c.Components) > 0 {
-			buildRefMapRecursive(c.Components, m, skipped, depth+1)
+			r.walk(c.Components, children, depth+1)
 		}
 	}
+}
+
+// ComponentPURLs returns the normalized PURL of every component, nested ones
+// included. The ref map can lack one whose PURL is another component's bom-ref.
+func ComponentPURLs(components []Component) map[string]struct{} {
+	purls := make(map[string]struct{})
+	var walk func(cs []Component, depth int)
+	walk = func(cs []Component, depth int) {
+		if depth > MaxNestingDepth {
+			return // BuildRefMap warns about this
+		}
+		for _, c := range cs {
+			if c.PURL != "" {
+				if p := NormalizePURL(c.PURL); p != "" {
+					purls[p] = struct{}{}
+				}
+			}
+			walk(c.Components, depth+1)
+		}
+	}
+	walk(components, 0)
+	return purls
 }
 
 // ResolveDirectPURLs identifies which normalized PURLs are direct dependencies
@@ -187,7 +218,27 @@ func ResolveDirectPURLs(bom *BOMEnvelope, refMap map[string]string) map[string]s
 // ResolveDirectAndProjectPURLs also returns the project's own packages, such as
 // the root component, a module under a lockfile or a workspace member. A PURL
 // can be in both sets when one lockfile's project is a dependency in another.
+//
+// What lies below a component with an invalid PURL is unreliable, so it only adds
+// direct dependencies. A package that is direct without it stays direct, and one
+// that is not the project's own without it does not become so.
 func ResolveDirectAndProjectPURLs(bom *BOMEnvelope, refMap map[string]string) (direct, project map[string]struct{}) {
+	direct, project = resolveRelations(bom, refMap)
+	c := collectRefs(bom.Components)
+	if len(c.belowInvalid) == 0 {
+		return direct, project
+	}
+	reliableDirect, reliableProject := resolveRelations(bom, c.refs)
+	maps.Copy(direct, reliableDirect)
+	for _, p := range c.refs {
+		if _, ok := reliableProject[p]; !ok {
+			delete(project, p)
+		}
+	}
+	return direct, project
+}
+
+func resolveRelations(bom *BOMEnvelope, refMap map[string]string) (direct, project map[string]struct{}) {
 	if bom.Metadata == nil || bom.Metadata.Component == nil || len(bom.Dependencies) == 0 {
 		return nil, nil
 	}

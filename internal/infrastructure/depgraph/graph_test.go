@@ -234,6 +234,11 @@ func TestAnalyzeGraph_ProjectPackagesAreNotCounted(t *testing.T) {
 			{"ref": "lockfile", "dependsOn": ["workspace"]},
 			{"ref": "workspace", "dependsOn": ["app", "leaf"]},
 			{"ref": "app", "dependsOn": ["rand"]}`},
+		{"project below an invalid PURL", lockfile + "," + external + `,
+			{"bom-ref": "leaf", "type": "library", "name": "leaf"},
+			{"type": "application", "name": "p", "purl": "bad", "components": [` + app + `]}`, `
+			{"ref": "lockfile", "dependsOn": ["app"]},
+			{"ref": "app", "dependsOn": ["rand"]}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -290,25 +295,45 @@ func TestAnalyzeGraph_MetadataPartsAreNotCounted(t *testing.T) {
 	}
 }
 
-// A bom-ref can be spelled like the PURL of another component that has no
-// bom-ref. Both packages must stay in the diet counts.
+// A bom-ref can be spelled like the PURL of another component. No package may
+// leave the counts, and a component below one with an invalid PURL must not
+// make a direct dependency transitive.
 func TestAnalyzeGraph_BOMRefSpelledLikeAnotherPURL(t *testing.T) {
-	result, err := NewAnalyzer().AnalyzeGraph(context.Background(), []byte(`{
-		"bomFormat": "CycloneDX",
-		"metadata": {"component": {"bom-ref": "root", "type": "application", "name": "app"}},
-		"components": [
-			{"bom-ref": "pkg:npm/b@1", "type": "library", "name": "a", "purl": "pkg:npm/a@1"},
-			{"type": "library", "name": "b", "purl": "pkg:npm/b@1"}
-		],
-		"dependencies": [{"ref": "root", "dependsOn": ["pkg:npm/b@1"]}]
-	}`))
-	if err != nil {
-		t.Fatalf("AnalyzeGraph() error: %v", err)
+	const (
+		a       = `{"bom-ref": "pkg:npm/b@1", "type": "library", "name": "a", "purl": "pkg:npm/a@1"}`
+		b       = `{"type": "library", "name": "b", "purl": "pkg:npm/b@1"}`
+		nestedB = `{"type": "application", "name": "p", "purl": "bad", "components": [` + b + `]}`
+	)
+	tests := []struct {
+		name       string
+		components string
+		wantDirect string
+	}{
+		{"other package after", a + "," + b, "pkg:npm/b@1"},
+		{"other package before", b + "," + a, "pkg:npm/a@1"},
+		{"other package below an invalid PURL", a + "," + nestedB, "pkg:npm/a@1"},
+		{"other package below an invalid PURL, before", nestedB + "," + a, "pkg:npm/a@1"},
 	}
-	if got, want := strings.Join(result.AllDeps, ","), "pkg:npm/a@1,pkg:npm/b@1"; got != want {
-		t.Errorf("AllDeps = %s, want %s", got, want)
-	}
-	if result.TotalTransitive != 1 {
-		t.Errorf("TotalTransitive = %d, want 1", result.TotalTransitive)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := NewAnalyzer().AnalyzeGraph(context.Background(), []byte(`{
+				"bomFormat": "CycloneDX",
+				"metadata": {"component": {"bom-ref": "root", "type": "application", "name": "app"}},
+				"components": [`+tt.components+`],
+				"dependencies": [{"ref": "root", "dependsOn": ["pkg:npm/b@1"]}]
+			}`))
+			if err != nil {
+				t.Fatalf("AnalyzeGraph() error: %v", err)
+			}
+			if got := strings.Join(result.DirectDeps, ","); got != tt.wantDirect {
+				t.Errorf("DirectDeps = %s, want %s", got, tt.wantDirect)
+			}
+			if got, want := strings.Join(result.AllDeps, ","), "pkg:npm/a@1,pkg:npm/b@1"; got != want {
+				t.Errorf("AllDeps = %s, want %s", got, want)
+			}
+			if result.TotalTransitive != 1 {
+				t.Errorf("TotalTransitive = %d, want 1", result.TotalTransitive)
+			}
+		})
 	}
 }

@@ -48,10 +48,7 @@ func (a *Analyzer) AnalyzeGraph(_ context.Context, sbomData []byte) (*domaindiet
 	}
 
 	// Collect all unique normalized PURLs
-	allPURLs := make(map[string]struct{})
-	for _, normalized := range refMap {
-		allPURLs[normalized] = struct{}{}
-	}
+	allPURLs := sbomgraph.ComponentPURLs(bom.Components)
 
 	// Compute reachable sets per direct dependency
 	directList := make([]string, 0, len(directPURLs))

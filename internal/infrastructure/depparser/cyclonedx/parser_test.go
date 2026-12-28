@@ -502,6 +502,7 @@ func TestParser_Parse_InvalidPURLKeepsNestedComponents(t *testing.T) {
 		"metadata": {"component": {"bom-ref": "root", "name": "app"}},
 		"components": [
 			{"type": "library", "bom-ref": "chalk", "name": "chalk", "purl": "pkg:npm/chalk@5.3.0"},
+			{"type": "library", "bom-ref": "tough-cookie", "name": "tough-cookie", "purl": "pkg:npm/tough-cookie@2.5.0"},
 			{"type": "application", "bom-ref": "parent", "name": "parent", "purl": "bad", "components": [
 				{"type": "library", "bom-ref": "request", "name": "request", "purl": "pkg:npm/request@2.88.2", "components": [
 					{"type": "library", "bom-ref": "qs", "name": "qs", "purl": "pkg:npm/qs@6.5.3"}
@@ -510,7 +511,7 @@ func TestParser_Parse_InvalidPURLKeepsNestedComponents(t *testing.T) {
 		],
 		"dependencies": [
 			{"ref": "root", "dependsOn": ["chalk", "request"]},
-			{"ref": "request", "dependsOn": ["qs"]}
+			{"ref": "request", "dependsOn": ["qs", "tough-cookie"]}
 		]
 	}`)
 	deps, err := (&cyclonedx.Parser{}).Parse(context.Background(), data)
@@ -525,6 +526,9 @@ func TestParser_Parse_InvalidPURLKeepsNestedComponents(t *testing.T) {
 		"pkg:npm/chalk@5.3.0":    depparser.RelationDirect,
 		"pkg:npm/request@2.88.2": depparser.RelationDirect,
 		"pkg:npm/qs@6.5.3":       depparser.RelationTransitive,
+		// Direct because it is when request cannot be read: reading more of the
+		// SBOM must not take a package out of the default scan.
+		"pkg:npm/tough-cookie@2.5.0": depparser.RelationDirect,
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("relations = %v, want %v", got, want)
