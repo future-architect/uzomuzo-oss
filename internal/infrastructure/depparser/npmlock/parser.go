@@ -37,6 +37,7 @@ type entry struct {
 	Name                 string            `json:"name"` // set when it differs from the install path
 	Version              string            `json:"version"`
 	Resolved             string            `json:"resolved"`
+	Integrity            string            `json:"integrity"`
 	Link                 bool              `json:"link"`
 	Dev                  bool              `json:"dev"`
 	Optional             bool              `json:"optional"`
@@ -199,8 +200,8 @@ func collectInstalled(lock *lockfile, paths []string) (map[string]*installed, ma
 			circular = append(circular, path)
 		case target != path:
 			links[path] = target
-			// The project's own node_modules holds installed packages, not folders to link to.
-			if !strings.HasPrefix(target, nodeModules+"/") && lock.Packages[target].Resolved == "" {
+			// npm records where a package came from or its hash, but neither for a local folder.
+			if e := lock.Packages[target]; e.Resolved == "" && e.Integrity == "" {
 				linked[target] = struct{}{}
 			}
 		}
