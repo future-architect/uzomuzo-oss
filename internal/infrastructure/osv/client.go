@@ -186,8 +186,10 @@ func replaces(ans, old cachedAnswer) bool {
 		// Only newer query records refresh query records.
 		return !ans.needsQuery && len(ans.recs) > 0 && ans.ticket > old.ticket
 	case ans.needsQuery:
-		// A batch named an advisory: the package must get its own query.
-		return true
+		// A batch named an advisory: the package must get its own query. An older
+		// mark must not lower a newer mark's ticket: an empty query sent between
+		// the two could then clear it.
+		return !old.needsQuery || ans.ticket > old.ticket
 	case ans.fromBatch:
 		// A batch "no advisory" only refreshes another empty answer, and never
 		// clears a needs-query mark.
@@ -244,7 +246,17 @@ func (c *Client) QueryPackage(ctx context.Context, ecosystem, name string) ([]do
 		}
 		next := strings.TrimSpace(resp.NextPageToken)
 		if next == "" {
-			c.storeAnswer(key, cachedAnswer{recs: out, ticket: ticket}, started, false)
+			stored := c.storeAnswer(key, cachedAnswer{recs: out, ticket: ticket}, started, false)
+			if !stored && len(out) == 0 {
+				// An overlapping request may have seen an advisory: use its
+				// records, or ask again when only a batch named one.
+				if ans, ok := c.cache.Get(key); ok {
+					if ans.needsQuery {
+						return c.QueryPackage(ctx, eco, n)
+					}
+					return ans.recs, nil
+				}
+			}
 			return out, nil
 		}
 		// A repeated token means the server is not advancing. Continuing would
