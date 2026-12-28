@@ -386,20 +386,22 @@ async function withRegistry(use, { otp = false } = {}) {
   // Settings that would send packages elsewhere, hide the 2FA address, publish
   // nothing, or put a log into the package.
   const other = "http://127.0.0.1:1";
-  const settings = ["scope=@other", `@other:registry=${other}`, `@uzomuzo:registry=${other}`, "json=true", "dry-run=true", "logs-dir=."];
+  const settings = ["scope=@other", `@other:registry=${other}`, `@uzomuzo:registry=${other}`, "json=true", "dry-run=true", "tag=next", "logs-dir=."];
   const npmrc = join(home, ".npmrc");
   const login = `//${url.slice(7)}/:_authToken=fake\n`;
   writeFileSync(npmrc, login + settings.join("\n") + "\n");
   // A project of another account around the temporary directory.
   const project = join(home, "project");
   mkdirSync(project);
-  writeFileSync(join(project, "package.json"), "{}");
+  writeFileSync(join(project, "package.json"), `{"workspaces":["*"]}`);
   writeFileSync(join(project, ".npmrc"), `//${url.slice(7)}/:_authToken=wrong\n`);
   const inherited = Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key));
   const env = {
     ...Object.fromEntries(inherited),
     HOME: home,
     TMPDIR: project,
+    TEMP: project,
+    TMP: project,
     npm_config_userconfig: npmrc,
     npm_config_cache: join(root, "npm-cache"),
     npm_config_update_notifier: "false",

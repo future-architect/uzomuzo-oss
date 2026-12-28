@@ -13,7 +13,7 @@ const REGISTRY = (process.env.UZOMUZO_NPM_REGISTRY ?? "https://registry.npmjs.or
 // so even for the unscoped package), hide the 2FA URL, or publish nothing.
 // `npm trust` refuses the scope flags and does not need them.
 const TRUST_FLAGS = `--registry ${REGISTRY} --json=false`;
-const FLAGS = `${TRUST_FLAGS} --@uzomuzo:registry=${REGISTRY} --scope=@uzomuzo --dry-run=false`;
+const FLAGS = `${TRUST_FLAGS} --@uzomuzo:registry=${REGISTRY} --scope=@uzomuzo --dry-run=false --workspaces=false`;
 // Anyone can take the unscoped name, so it goes first.
 const NAMES = ["uzomuzo"].concat(
   ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"].map((t) => `@uzomuzo/${t}`),
@@ -24,8 +24,8 @@ device, such as a phone; npm goes on by itself when you are done there. If the
 page offers to skip it for 5 minutes, accept: otherwise npm asks for every package.
 `;
 
-// npm runs in here. The package.json keeps it from reading the .npmrc of a
-// project around the temporary directory.
+// npm runs in here. The package.json, with --workspaces=false, keeps it from
+// reading the .npmrc of a project around the temporary directory.
 const work = mkdtempSync(join(tmpdir(), "uzomuzo-npm-"));
 writeFileSync(join(work, "package.json"), "{}");
 
@@ -103,7 +103,7 @@ npm shows the email address of your npm account to everyone.
   todo.forEach((name, i) => {
     console.log(`\n[${i + 1}/${todo.length}] ${name}`);
     try {
-      npm(`publish --access public ${FLAGS}`, { cwd: stage(name) });
+      npm(`publish --access public --tag latest ${FLAGS}`, { cwd: stage(name) });
     } catch {
       throw new Error(`stopped at ${name}. Fix the cause, then run the same command again to continue.`);
     }
