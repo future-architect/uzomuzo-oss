@@ -3,6 +3,7 @@ package depgraph
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/sbomgraph"
@@ -208,5 +209,54 @@ func TestAnalyzeGraph_NoDependencies(t *testing.T) {
 	_, err = analyzer.AnalyzeGraph(context.Background(), data)
 	if err == nil {
 		t.Error("expected error for SBOM without dependency graph")
+	}
+}
+
+// The project's own packages are not dependencies, so they are in neither the
+// direct nor the transitive count.
+func TestAnalyzeGraph_ProjectPackagesAreNotCounted(t *testing.T) {
+	const lockfile = `{"bom-ref": "lockfile", "type": "application", "name": "lockfile", "properties": [{"name": "aquasecurity:trivy:Type", "value": "cargo"}]}`
+	const external = `
+		{"bom-ref": "rand", "type": "library", "name": "rand", "purl": "pkg:cargo/rand@0.8.5"},
+		{"bom-ref": "libc", "type": "library", "name": "libc", "purl": "pkg:cargo/libc@0.2.150"}`
+	const app = `{"bom-ref": "app", "type": "library", "name": "app", "purl": "pkg:cargo/app@0.1.0"}`
+	tests := []struct {
+		name       string
+		components string
+		edges      string
+	}{
+		{"project under the lockfile", lockfile + "," + app + "," + external, `
+			{"ref": "lockfile", "dependsOn": ["app"]},
+			{"ref": "app", "dependsOn": ["rand"]}`},
+		{"workspace members", lockfile + "," + app + `,
+			{"bom-ref": "workspace", "type": "library", "name": "", "properties": [{"name": "aquasecurity:trivy:PkgType", "value": "cargo"}]},
+			{"bom-ref": "leaf", "type": "library", "name": "leaf", "purl": "pkg:cargo/leaf@0.1.0"},` + external, `
+			{"ref": "lockfile", "dependsOn": ["workspace"]},
+			{"ref": "workspace", "dependsOn": ["app", "leaf"]},
+			{"ref": "app", "dependsOn": ["rand"]}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := NewAnalyzer().AnalyzeGraph(context.Background(), []byte(`{
+				"bomFormat": "CycloneDX",
+				"metadata": {"component": {"bom-ref": "root", "type": "application", "name": "."}},
+				"components": [`+tt.components+`],
+				"dependencies": [
+					{"ref": "root", "dependsOn": ["lockfile"]},
+					{"ref": "rand", "dependsOn": ["libc", "leaf"]},`+tt.edges+`]
+			}`))
+			if err != nil {
+				t.Fatalf("AnalyzeGraph() error: %v", err)
+			}
+			if got, want := strings.Join(result.DirectDeps, ","), "pkg:cargo/rand@0.8.5"; got != want {
+				t.Errorf("DirectDeps = %s, want %s", got, want)
+			}
+			if got := result.Metrics["pkg:cargo/rand@0.8.5"].TotalTransitiveCount; got != 1 {
+				t.Errorf("transitive count of rand = %d, want 1 (libc)", got)
+			}
+			if result.TotalTransitive != 1 {
+				t.Errorf("TotalTransitive = %d, want 1 (libc)", result.TotalTransitive)
+			}
+		})
 	}
 }

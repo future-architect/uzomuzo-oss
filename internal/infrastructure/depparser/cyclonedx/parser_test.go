@@ -2,6 +2,7 @@ package cyclonedx_test
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -380,4 +381,115 @@ func TestParser_FormatName(t *testing.T) {
 	if p.FormatName() != "CycloneDX SBOM" {
 		t.Errorf("FormatName() = %q, want %q", p.FormatName(), "CycloneDX SBOM")
 	}
+}
+
+// Output of Trivy 0.77.0 for a package-lock.json with one direct dependency.
+func TestParser_Parse_TrivySingleDirectDependency(t *testing.T) {
+	deps, err := (&cyclonedx.Parser{}).Parse(context.Background(), readTestData(t, "trivy_npm_single_direct.json"))
+	if err != nil {
+		t.Fatalf("Parse() error: %v", err)
+	}
+	want := map[string]depparser.DependencyRelation{
+		"pkg:npm/request@2.88.2": depparser.RelationDirect,
+		"pkg:npm/aws4@1.13.2":    depparser.RelationTransitive,
+	}
+	if got := relationsOf(deps); !maps.Equal(got, want) {
+		t.Errorf("relations = %v, want %v", got, want)
+	}
+}
+
+// Under each lockfile, "top" is the only component and depends on "child".
+// Trivy puts the project itself there for some lockfile types and a dependency
+// for the others.
+func TestParser_Parse_TrivyOnlyComponentUnderLockfile(t *testing.T) {
+	const top, child = "pkg:generic/top@1", "pkg:generic/child@1"
+	topIsProject := map[string]bool{
+		"gomod": true, "gobinary": true, "pom": true, "uv": true, "cargo": true, "rustbinary": true, "yarn": true, "dotnet-core": true, "pylock": true,
+		"npm": false, "pnpm": false, "bun": false, "poetry": false, "composer": false, "bundler": false, "nuget": false, "gradle": false,
+		"": false, // another tool, no Trivy property
+	}
+	for typ, isProject := range topIsProject {
+		t.Run("type "+typ, func(t *testing.T) {
+			properties := ""
+			if typ != "" {
+				properties = `, "properties": [{"name": "aquasecurity:trivy:Class", "value": "lang-pkgs"}, {"name": "aquasecurity:trivy:Type", "value": "` + typ + `"}]`
+			}
+			data := []byte(`{
+				"bomFormat": "CycloneDX",
+				"metadata": {"component": {"bom-ref": "root", "type": "application", "name": "."}},
+				"components": [
+					{"bom-ref": "lockfile", "type": "application", "name": "lockfile"` + properties + `},
+					{"bom-ref": "top", "type": "library", "name": "top", "purl": "` + top + `"},
+					{"bom-ref": "child", "type": "library", "name": "child", "purl": "` + child + `"}
+				],
+				"dependencies": [
+					{"ref": "root", "dependsOn": ["lockfile"]},
+					{"ref": "lockfile", "dependsOn": ["top"]},
+					{"ref": "top", "dependsOn": ["child"]}
+				]
+			}`)
+			deps, err := (&cyclonedx.Parser{}).Parse(context.Background(), data)
+			if err != nil {
+				t.Fatalf("Parse() error: %v", err)
+			}
+			want := map[string]depparser.DependencyRelation{top: depparser.RelationDirect, child: depparser.RelationTransitive}
+			if isProject {
+				want = map[string]depparser.DependencyRelation{top: depparser.RelationTransitive, child: depparser.RelationDirect}
+			}
+			if got := relationsOf(deps); !maps.Equal(got, want) {
+				t.Errorf("relations = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Without a [package] section in the root Cargo.toml, Trivy adds a nameless
+// root whose children are the workspace members. None of them is a dependency,
+// whether it depends on another member or on nothing.
+func TestParser_Parse_TrivyCargoVirtualWorkspace(t *testing.T) {
+	data := []byte(`{
+		"bomFormat": "CycloneDX",
+		"metadata": {"component": {"bom-ref": "root", "type": "application", "name": "."}},
+		"components": [
+			{"bom-ref": "lockfile", "type": "application", "name": "Cargo.lock", "properties": [{"name": "aquasecurity:trivy:Type", "value": "cargo"}]},
+			{"bom-ref": "workspace", "type": "library", "name": "", "properties": [{"name": "aquasecurity:trivy:PkgType", "value": "cargo"}]},
+			{"bom-ref": "app", "type": "library", "name": "app", "purl": "pkg:cargo/app@0.1.0"},
+			{"bom-ref": "core", "type": "library", "name": "core", "purl": "pkg:cargo/core@0.1.0"},
+			{"bom-ref": "leaf", "type": "library", "name": "leaf", "purl": "pkg:cargo/leaf@0.1.0"},
+			{"bom-ref": "log", "type": "library", "name": "log", "purl": "pkg:cargo/log@0.4.20"},
+			{"bom-ref": "rand", "type": "library", "name": "rand", "purl": "pkg:cargo/rand@0.8.5"},
+			{"bom-ref": "libc", "type": "library", "name": "libc", "purl": "pkg:cargo/libc@0.2.150"}
+		],
+		"dependencies": [
+			{"ref": "root", "dependsOn": ["lockfile"]},
+			{"ref": "lockfile", "dependsOn": ["workspace"]},
+			{"ref": "workspace", "dependsOn": ["app", "core", "leaf"]},
+			{"ref": "app", "dependsOn": ["core", "log"]},
+			{"ref": "core", "dependsOn": ["rand"]},
+			{"ref": "rand", "dependsOn": ["libc"]}
+		]
+	}`)
+	deps, err := (&cyclonedx.Parser{}).Parse(context.Background(), data)
+	if err != nil {
+		t.Fatalf("Parse() error: %v", err)
+	}
+	want := map[string]depparser.DependencyRelation{
+		"pkg:cargo/app@0.1.0":    depparser.RelationTransitive,
+		"pkg:cargo/core@0.1.0":   depparser.RelationTransitive,
+		"pkg:cargo/leaf@0.1.0":   depparser.RelationTransitive,
+		"pkg:cargo/log@0.4.20":   depparser.RelationDirect,
+		"pkg:cargo/rand@0.8.5":   depparser.RelationDirect,
+		"pkg:cargo/libc@0.2.150": depparser.RelationTransitive,
+	}
+	if got := relationsOf(deps); !maps.Equal(got, want) {
+		t.Errorf("relations = %v, want %v", got, want)
+	}
+}
+
+func relationsOf(deps []depparser.ParsedDependency) map[string]depparser.DependencyRelation {
+	got := make(map[string]depparser.DependencyRelation, len(deps))
+	for _, d := range deps {
+		got[d.PURL] = d.Relation
+	}
+	return got
 }
