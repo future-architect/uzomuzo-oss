@@ -1,6 +1,6 @@
 // Builds the npm tarballs from the archives of one GitHub release.
 // Usage: node npm/pack.mjs <version> <release-dir> <out-dir>
-// See ADR-0045.
+// See ADR-0049.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

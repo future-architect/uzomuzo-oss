@@ -171,22 +171,14 @@ const registry = (overrides = {}) => (name) =>
 
 // Runs publish.mjs against a fake registry, with a fake npm that logs publishes.
 // `packages` returns a document, null for 404, or a number for an HTTP error.
-async function publish(packages, { flags = [], env = {}, tarballs = dist } = {}) {
+async function publish(packages, { tarballs = dist } = {}) {
   const bin = join(root, "fake-npm");
   const log = join(root, "npm.log");
   mkdirSync(bin, { recursive: true });
   writeFileSync(log, "");
-  writeFileSync(
-    join(bin, "npm"),
-    `#!/bin/sh
-case "$1 $2" in
-  "config get") echo "\${FAKE_SCOPE_REGISTRY:-undefined}" ;;
-  "whoami "*) echo me ;;
-  "owner ls") echo "\${FAKE_OWNER:-me} <owner@example.com>" ;;
-  *) echo "$@" >> "${log}" ;;
-esac
-`,
-  );
+  writeFileSync(join(bin, "npm"), `#!/bin/sh
+echo "$@" >> "${log}"
+`);
   chmodSync(join(bin, "npm"), 0o755);
   const server = createServer((req, res) => {
     const path = decodeURIComponent(req.url.slice(1));
@@ -197,8 +189,8 @@ esac
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
   const url = `http://127.0.0.1:${server.address().port}`;
-  const child = spawn(process.execPath, [join(HERE, "publish.mjs"), ...flags, tarballs], {
-    env: { ...process.env, ...env, PATH: bin + delimiter + process.env.PATH, UZOMUZO_NPM_REGISTRY: url },
+  const child = spawn(process.execPath, [join(HERE, "publish.mjs"), tarballs], {
+    env: { ...process.env, PATH: bin + delimiter + process.env.PATH, UZOMUZO_NPM_REGISTRY: url },
   });
   let out = "";
   child.stdout.on("data", (d) => (out += d));
@@ -233,36 +225,11 @@ test("publish stops when a published version has other content", async () => {
   assert.deepEqual(calls, []);
 });
 
-test("publish --first stops when somebody else owns a name", async () => {
-  const taken = registry(Object.fromEntries(SCOPED.map((n) => [n, null])));
-  const { status, out, calls } = await publish(taken, { flags: ["--first"], env: { FAKE_OWNER: "stranger" } });
-  assert.notEqual(status, 0);
-  assert.match(out, /me is not an owner of uzomuzo/);
-  assert.deepEqual(calls, []);
-});
-
-test("publish stops when the scope points at another registry", async () => {
-  const env = { FAKE_SCOPE_REGISTRY: "https://npm.example.com/" };
-  const { status, out, calls } = await publish(registry(), { env });
-  assert.notEqual(status, 0);
-  assert.match(out, /@uzomuzo:registry is https:\/\/npm\.example\.com\//);
-  assert.deepEqual(calls, []);
-});
-
 test("publish sends nothing until every package exists", async () => {
   const { status, out, calls } = await publish(registry({ "@uzomuzo/linux-x64": null }));
   assert.equal(status, 0);
   assert.match(out, /::warning::npm publish skipped: not on the registry yet: @uzomuzo\/linux-x64\./);
   assert.deepEqual(calls, []);
-});
-
-test("publish --first creates the missing packages and can be repeated", async () => {
-  const done = "@uzomuzo/darwin-arm64";
-  const packages = (name) => (name === done ? doc(name, { versions: [VERSION], tags: { latest: VERSION } }) : null);
-  const { status, calls } = await publish(packages, { flags: ["--first"] });
-  assert.equal(status, 0);
-  assert.equal(calls.length, 6);
-  assert.ok(calls.at(-1).includes(tarballOf("uzomuzo")));
 });
 
 test("publish sends nothing when one package already has a newer release", async () => {
@@ -382,4 +349,160 @@ test("pack writes the same bytes under another umask, so reruns match", () => {
     const file = tarballOf(name);
     assert.ok(readFileSync(join(out, basename(file))).equals(readFileSync(file)), name);
   }
+});
+
+// Runs a script with the real npm against a registry that keeps what it gets.
+// The npm settings of this machine, and so its login, are never read.
+async function withRegistry(use, { otp = false } = {}) {
+  const store = new Map();
+  const trusted = new Map();
+  const seen = [];
+  const reply = (res, status, body, headers = {}) => res.writeHead(status, headers).end(JSON.stringify(body));
+  const server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const path = decodeURIComponent(req.url.split("?")[0].slice(1));
+    if (path === "-/whoami") return reply(res, 200, { username: "me" });
+    if (path === "auth/done") return reply(res, 200, { token: "123456" });
+    const name = path.replace(/^-\/package\/(.+)\/trust$/, "$1");
+    if (req.method === "GET") return name === path ? reply(res, store.has(name) ? 200 : 404, store.get(name) ?? {}) : reply(res, 200, []);
+    if (otp && !req.headers["npm-otp"]) {
+      const body = { authUrl: `${url}/auth/${name}`, doneUrl: `${url}/auth/done` };
+      return reply(res, 401, body, { "www-authenticate": "OTP" });
+    }
+    seen.push(name);
+    // Like npm, which allows one trusted publisher per package.
+    if (name !== path) return trusted.has(name) ? reply(res, 409, {}) : trusted.set(name, JSON.parse(raw)) && reply(res, 200, JSON.parse(raw));
+    const sent = JSON.parse(raw);
+    const had = store.get(name) ?? { maintainers: [{ name: "me" }], versions: {}, "dist-tags": {} };
+    Object.assign(had.versions, sent.versions);
+    Object.assign(had["dist-tags"], sent["dist-tags"]);
+    store.set(name, had);
+    return reply(res, 201, { ok: true });
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const home = mkdtempSync(join(root, "home with space-"));
+  // The scope setting must not send anything to the other registry.
+  const npmrc = [`//${url.slice(7)}/:_authToken=fake`, "scope=@other", "@other:registry=http://127.0.0.1:1", "@uzomuzo:registry=http://127.0.0.1:1"];
+  writeFileSync(join(home, ".npmrc"), npmrc.join("\n") + "\n");
+  const inherited = Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key));
+  const env = {
+    ...Object.fromEntries(inherited),
+    HOME: home,
+    TMPDIR: home,
+    npm_config_userconfig: join(home, ".npmrc"),
+    npm_config_cache: join(root, "npm-cache"),
+    npm_config_update_notifier: "false",
+    UZOMUZO_NPM_REGISTRY: url,
+  };
+  // Alone in a directory, as when a maintainer copies it to another machine.
+  const setup = join(home, "setup.mjs");
+  copyFileSync(join(HERE, "setup.mjs"), setup);
+  const exec = async (command, args, input = "") => {
+    const child = spawn(command, args, { env, cwd: home });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    child.stdin.end(input);
+    const [status] = await once(child, "close");
+    return { status, out, seen: seen.splice(0) };
+  };
+  try {
+    await use({ store, trusted, url, exec, setup, node: (script, args, input) => exec(process.execPath, [script, ...args], input) });
+  } finally {
+    server.close();
+  }
+}
+
+const SETUP_ORDER = ["uzomuzo", ...SCOPED];
+
+test("setup publishes seven empty packages, and the next release replaces them as latest", async () => {
+  await withRegistry(async ({ store, setup, node }) => {
+    const first = await node(setup, ["placeholders"], "yes\n");
+    assert.equal(first.status, 0, first.out);
+    assert.deepEqual(first.seen, SETUP_ORDER);
+    assert.match(first.out, /npm user: me\n.*email address/);
+    for (const name of SETUP_ORDER) {
+      const { versions, "dist-tags": tags } = store.get(name);
+      assert.deepEqual(tags, { latest: "0.0.0" });
+      for (const key of ["bin", "scripts", "dependencies", "optionalDependencies"]) assert.equal(versions["0.0.0"][key], undefined, key);
+      assert.match(versions["0.0.0"].readme, /Not usable yet/);
+    }
+    const again = await node(setup, ["placeholders"]);
+    assert.equal(again.status, 0, again.out);
+    assert.deepEqual(again.seen, []);
+
+    const held = store.get("@uzomuzo/linux-x64");
+    store.delete("@uzomuzo/linux-x64");
+    const early = await node(join(HERE, "publish.mjs"), [dist]);
+    assert.equal(early.status, 0, early.out);
+    assert.match(early.out, /::warning::npm publish skipped: not on the registry yet: @uzomuzo\/linux-x64\./);
+    assert.deepEqual(early.seen, []);
+    store.set("@uzomuzo/linux-x64", held);
+
+    const real = await node(join(HERE, "publish.mjs"), [dist]);
+    assert.equal(real.status, 0, real.out);
+    assert.deepEqual(real.seen, ALL);
+    for (const name of ALL) assert.deepEqual(store.get(name)["dist-tags"], { latest: VERSION });
+  });
+});
+
+test("setup continues after an interruption and publishes nothing without a yes", async () => {
+  await withRegistry(async ({ store, setup, node }) => {
+    store.set("uzomuzo", { maintainers: [{ name: "me" }], versions: {}, "dist-tags": {} });
+    for (const input of ["", "\n", "y\n"]) {
+      const { status, out, seen } = await node(setup, ["placeholders"], input);
+      assert.equal(status, 1, out);
+      assert.match(out, /Nothing was published/);
+      assert.deepEqual(seen, []);
+    }
+    const { status, out, seen } = await node(setup, ["placeholders"], "yes\n");
+    assert.equal(status, 0, out);
+    assert.deepEqual(seen, SCOPED);
+  });
+});
+
+test("setup publishes nothing when somebody else owns one of the names", async () => {
+  await withRegistry(async ({ store, setup, node }) => {
+    store.set("@uzomuzo/win32-x64", { maintainers: [{ name: "stranger" }], versions: {}, "dist-tags": {} });
+    const { status, out, seen } = await node(setup, ["placeholders"], "yes\n");
+    assert.equal(status, 1);
+    assert.match(out, /@uzomuzo\/win32-x64 is not owned by me\. Nothing was published/);
+    assert.deepEqual(seen, []);
+  });
+});
+
+test("setup shows npm's 2FA address and a count for every package", { skip: process.platform !== "linux" }, async () => {
+  await withRegistry(async ({ url, setup, exec }) => {
+    // `script` gives npm a terminal; without one it never asks for 2FA.
+    const command = `"${process.execPath}" "${setup}" placeholders`;
+    const { status, out } = await exec("script", ["-qec", command, "/dev/null"], "yes\n");
+    assert.equal(status, 0, out);
+    SETUP_ORDER.forEach((name, i) => {
+      assert.ok(out.includes(`[${i + 1}/7] ${name}`), out);
+      assert.ok(out.includes(`${url}/auth/${name}`), out);
+    });
+  }, { otp: true });
+});
+
+test("setup trusts the release workflow and says how to continue after a failure", async () => {
+  await withRegistry(async ({ trusted, setup, node }) => {
+    const names = ["uzomuzo", "@uzomuzo/linux-x64"];
+    const done = await node(setup, ["trust", ...names]);
+    assert.equal(done.status, 0, done.out);
+    assert.deepEqual([...trusted.keys()], names);
+    const [config] = [trusted.get("uzomuzo")].flat();
+    assert.match(JSON.stringify(config), /"future-architect\/uzomuzo-oss"/);
+    assert.match(JSON.stringify(config), /release\.yml.*"release"/);
+    assert.match(JSON.stringify(config), /"createPackage"/);
+
+    const failed = await node(setup, ["trust", ...names]);
+    assert.equal(failed.status, 1);
+    assert.match(failed.out, /stopped at uzomuzo\..*trust uzomuzo @uzomuzo\/linux-x64\n/);
+
+    const other = await node(setup, ["trust", "lodash"]);
+    assert.equal(other.status, 1);
+    assert.deepEqual(other.seen, []);
+  });
 });
