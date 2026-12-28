@@ -144,13 +144,11 @@ class Stdin:
             os.dup2(self.open().fileno(), 0)
 
 
-def objection(out: str, stdin: Stdin, base: str) -> str:
+def objection(out: str, stdin: Stdin, base: str, project: str) -> str:
     """Why the command must not run, from uv's answer to `--show-settings`; empty when it may."""
     if "GlobalSettings {" not in out:
         return "this uv does not show its settings, so the gate cannot tell whether it would build from source"
     kind = next((k for k in re.findall(r"^(\w+)Settings \{", out, re.M) if k not in ("Global", "Cache")), "")
-    if kind == "Build":
-        return _build_objection(out, base)
     if kind == "ToolUpgrade":  # keeps the raw options instead of the combined ones
         allowed = not re.search(r"^\s+no_build: Some\(\s*true,", out, re.M)
         named = _names(re.findall(r"^\s+no_binary_package: Some\((.*?)^\s+\),$", out, re.M | re.S))
@@ -166,6 +164,8 @@ def objection(out: str, stdin: Stdin, base: str) -> str:
         return "its settings allow source builds (UV_NO_BUILD is off for it)"
     if named:
         return f"its settings make uv build {', '.join(named)} from source (no-binary-package)"
+    if kind == "Build":
+        return _build_objection(out, base, project)
     if kind.startswith("Pip"):
         return _requirements_objection(out, stdin, base)
     return ""
@@ -176,12 +176,13 @@ def _names(blocks: list[str]) -> list[str]:
     return [re.sub(r"\\(.)", r"\1", n) for n in found]
 
 
-def _build_objection(out: str, base: str) -> str:
+def _build_objection(out: str, base: str, project: str) -> str:
     """`uv build` always runs the project's build code: accept the current project, not another source."""
-    source = re.search(r'^    src: Some\(\s*"([^"]*)"', out, re.M)
+    source = re.search(r'^    src: (?:None,|Some\(\s*("(?:[^"\\]|\\.)*"),\s*\),)$', out, re.M)
     if not source:
-        return ""
-    here, path = os.path.realpath(base), os.path.realpath(os.path.join(base, source[1]))
+        return "the gate cannot read this uv's settings, so it cannot tell what it would build"
+    named = _names([source[1]])[0] if source[1] else project
+    here, path = os.path.realpath("."), os.path.realpath(os.path.join(base, named))
     if os.path.isdir(path) and os.path.commonpath([here, path]) == here:
         return ""
     return "it builds a source outside the current directory"
@@ -203,17 +204,20 @@ def _requirements_objection(out: str, stdin: Stdin, base: str) -> str:
             continue
         seen.add(path)
         if path == "-":
-            text = stdin.open().read().decode("utf-8", "replace")
+            text = stdin.open().read().decode("utf-8-sig", "replace")
         elif not os.path.isfile(path):  # a URL, a pipe, or a file that is not there
             return f"the gate cannot read the requirements file {path}; save it to disk first"
         else:
-            with open(path, encoding="utf-8", errors="replace") as fh:
+            with open(path, encoding="utf-8-sig", errors="replace") as fh:
                 text = fh.read()
+        if "no-binary" in text and re.search(r"^# /// script", text, re.M):
+            return f"the script {path} makes uv build packages from source (no-binary)"
         for line in text.replace("\\\n", " ").splitlines():
-            exempt = re.match(r"\s*--no-binary(?:[ =]+(.*))?$", line)
-            if exempt and (exempt[1] or "").split("#")[0].strip() != ":none:":
+            line = re.sub(r"(^|\s)#.*", "", line)
+            # uv reads several options on one line, so the place and form of this one do not matter.
+            if "--no-binary" in line and not re.fullmatch(r"\s*--no-binary[\s=]+:none:\s*", line):
                 return f"the requirements file {path} makes uv build packages from source (--no-binary)"
-            nested = re.match(r"\s*(?:-[rc]|--requirements?|--constraints?)[ =]*(\S.*?)\s*(?:\s#.*)?$", line)
+            nested = re.search(r"(?:^|\s)(?:-[rc]|--requirements?|--constraints?)[\s=]*(\S.*?)\s*$", line)
             if nested:
                 name = _nested_path(nested[1], base)
                 here = base if path == "-" else os.path.dirname(path)
@@ -233,10 +237,17 @@ def _nested_path(text: str, base: str) -> str:
 
 
 def _read_once(path: str) -> bool:
-    """True for a pipe, or a file descriptor of this process that the check does not get."""
-    if path.startswith(("/dev/stdin", "/dev/fd/", "/proc/self/fd/")):
-        return True
+    """True for a pipe, or a name of a file descriptor, which can be another file for the check than for uv."""
     try:
+        name = path
+        for _ in range(40):  # as many links as Linux follows
+            directory = os.path.realpath(os.path.dirname(name) or ".")
+            name = os.path.join(directory, os.path.basename(name))
+            if re.fullmatch(r"/dev/fd|/proc/.+/fd", directory):
+                return True
+            if not os.path.islink(name):
+                break
+            name = os.path.join(directory, os.readlink(name))
         mode = os.stat(path).st_mode
         return path != os.devnull and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
     except OSError:
@@ -289,7 +300,8 @@ def main() -> int:
             if check.returncode != 0 and "show-settings" not in check.stderr:
                 sys.stderr.write(check.stderr)  # uv does not accept the command
                 return check.returncode
-            reason = objection(check.stdout, stdin, base)
+            project = _option(command.own, "--project") or os.environ.get("UV_PROJECT", "")
+            reason = objection(check.stdout, stdin, base, project)
         except Exception as exc:  # an unread command must not run
             reason = f"the check failed ({type(exc).__name__})"
         if reason:

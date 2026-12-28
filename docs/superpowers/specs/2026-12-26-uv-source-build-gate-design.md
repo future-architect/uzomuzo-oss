@@ -43,7 +43,11 @@ The hook stays as it is and covers the visible part of what the gate misses.
 Read separately, because the settings do not show them:
 
 - a requirements file with `--no-binary`, for `uv pip`; which files to read comes from uv's answer
-- `uv build`, which always builds: accepted for the current directory and any directory below it, refused for another source
+- `uv build`, which always builds: accepted for the current directory and any directory below it, refused for another source,
+  also when `--project` or `--directory` names it
+
+A form the gate cannot read for certain is refused. In a requirements file that means any `--no-binary`, wherever it stands
+on the line, except `--no-binary :none:` on its own line.
 
 **`--show-settings` runs some commands.** uv prints the settings and stops only for commands that have settings of
 their own. `uv --show-settings self update` updates uv. So the gate asks only about a fixed list of commands, and a

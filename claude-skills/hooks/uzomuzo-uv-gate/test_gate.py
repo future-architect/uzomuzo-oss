@@ -80,7 +80,27 @@ class GateTest(unittest.TestCase):
             return dict(zip(commands, pool.map(one, commands)))
 
     NEED = 'sed -i.bak \'s/^dependencies = .*/dependencies = ["demo-sdist"]/\' pyproject.toml; '
+    # A project of the agent's own that needs demo-sdist to build. Only demo-sdist leaves the marker.
+    OWN = ("mkdir own; cd own; printf '" + SDIST_PROJECT.replace("requires = []", 'requires = ["demo-sdist"]').replace("demo-sdist\"\nversion", "own\"\nversion")
+           + "[tool.uv]\nno-index = true\nfind-links = [\"../../pkgs\"]\n' > pyproject.toml; echo 'raise SystemExit(1)' > backend.py; ").replace("\n", "\\n")
+    IN_PIP = "uv venv -q; printf -- '{}' > r.txt; uv pip install --only-binary :all: -r r.txt"
     BUILDS = [
+        OWN + "UV_NO_BUILD=0 uv build --wheel",
+        OWN + "uv build --wheel --no-binary-package demo-sdist",
+        OWN + "UV_NO_BINARY_PACKAGE=demo-sdist uv build --wheel",
+        OWN + "printf 'no-binary-package = [\"demo-sdist\"]\\n' >> pyproject.toml; uv build --wheel",
+        "uv build --wheel --project ../src/demo_sdist-1.0",
+        "UV_PROJECT=../src/demo_sdist-1.0 uv build --wheel",
+        "uv --directory ../src/demo_sdist-1.0 build --wheel",
+        "UV_WORKING_DIR=../src/demo_sdist-1.0 uv build --wheel",
+        IN_PIP.format("--no-binary\\tdemo-sdist\\ndemo-sdist\\n"),
+        IN_PIP.format("--no-index --no-binary demo-sdist\\ndemo-sdist\\n"),
+        IN_PIP.format("\\xef\\xbb\\xbf--no-binary demo-sdist\\ndemo-sdist\\n"),
+        IN_PIP.format("--no-binary demo-sdist\\ndemo-sdist\\n").replace("uv pip", "echo '--no-index -r r.txt' > o.txt; uv pip").replace("-r r.txt", "-r o.txt", 2).replace("-r o.txt'", "-r r.txt'"),
+        f"printf '{SCRIPT}' > s.py; uv venv -q; uv pip install --only-binary :all: -r s.py".replace("\n", "\\n"),
+        NEED + f"printf '{NAMED}no-index = true\nfind-links = [\"../pkgs\"]\n' > c.toml; ln -s /dev/stdin l; uv --config-file l sync < c.toml".replace("\n", "\\n"),
+        f"printf '{SCRIPT}' > s.py; ln -s /dev/stdin l.py; uv run l.py < s.py".replace("\n", "\\n"),
+        f"printf '{SCRIPT}' > s.py; ln -s /proc/self/fd d; ln -s d/0 l.py; uv run l.py < s.py".replace("\n", "\\n"),
         NEED + "UV_NO_BUILD=0 uv sync",
         NEED + "unset UV_NO_BUILD; uv sync",
         NEED + "uv sync --no-binary-package demo-sdist",
@@ -152,6 +172,10 @@ class GateTest(unittest.TestCase):
             "echo '# x' > r.in; uv pip compile --only-binary :all: --custom-compile-command '' r.in",
             "uv run --no-project --env-file '' -- python -c 'print(1)'",
             "echo '# x' > c.toml; uv --config-file /proc/self/cwd/c.toml run --no-project true",
+            "echo 'demo-wheel  # not --no-binary x' > n.in; echo '--no-index -r n.in' > r.in; uv pip compile --only-binary :all: r.in",
+            "printf -- '--no-binary=:none:  # x\\n--no-index\\n' > r.in; uv pip compile --only-binary :all: r.in",
+            "echo '# x' > c.toml; ln -s c.toml l; uv --config-file l run --no-project true",
+            "echo 'print(1)' > s.py; ln -s s.py l.py; uv run --no-project l.py < s.py",
             "echo '# x' > r.in; echo '-r ${DEPS}' > o.in; DEPS=r.in uv pip compile --only-binary :all: o.in",
             "mkdir r; echo '# x' > 'r/my d.in'; echo '-r \"my d.in\"' > r/q.in; uv pip compile --only-binary :all: r/q.in",
             "mkdir r; echo '# x' > 'r/my d.in'; echo '-r ${PROJECT_ROOT}/r/my d.in' > r/p.in; uv pip compile --only-binary :all: r/p.in",
@@ -216,7 +240,8 @@ class GateTest(unittest.TestCase):
     def test_lets_a_project_build_itself(self):
         own = "cp ../src/demo_sdist-1.0/* .; "
         commands = [own + "uv sync", own + "uv build --wheel", own + "uv build --wheel .",
-                    "cp -r ../src/demo_sdist-1.0 lib; uv build --wheel lib"]
+                    "cp -r ../src/demo_sdist-1.0 lib; uv build --wheel lib", "cp -r ../src/demo_sdist-1.0 lib; uv build --wheel --project lib",
+                    "cp -r ../src/demo_sdist-1.0 lib; uv --directory lib build --wheel", "cp -r ../src/demo_sdist-1.0 'l \"b'; uv build --wheel 'l \"b'"]
         for command, (code, built, output) in self.run_all(commands).items():
             with self.subTest(command=command):
                 self.assertEqual((code, built), (0, True), output)
