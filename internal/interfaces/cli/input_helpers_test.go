@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -145,6 +147,47 @@ func TestCategorizeFileLines_UnrecognizedThreshold(t *testing.T) {
 			}
 			if !tt.wantErr && err != nil {
 				t.Errorf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestCategorizeFileLines_Warnings(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantWarns int
+		wantErr   []string // substrings; nil means no error
+	}{
+		{"unsupported file gives one error and no warnings", "# yarn lockfile v1\n\nexpress@^4.18.2:\n  version \"4.18.2\"\n", 0,
+			[]string{"2 of 2 lines", `line 3, "express@^4.18.2:"`, "package-lock.json", "--sbom -"}},
+		{"minified JSON has one very long line", `{"a":"` + strings.Repeat("x", 100_000) + `"}`, 0,
+			[]string{"line 1 is too long", "package-lock.json", "--sbom -"}},
+		{"exactly half of the lines are bad", "# comment\npkg:npm/a@1\nbad\n", 1, nil},
+		{"a few bad lines in a PURL list still warn one by one", "pkg:npm/a@1\nbad\npkg:npm/b@1\nworse\npkg:npm/c@1\n", 2, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "input")
+			if err := os.WriteFile(file, []byte(tt.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			_, _, _, err := categorizeFileLines(file, ProcessingOptions{})
+			if (err != nil) != (tt.wantErr != nil) {
+				t.Fatalf("err = %v, want error = %v", err, tt.wantErr != nil)
+			}
+			for _, want := range tt.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error misses %q: %v", want, err)
+				}
+			}
+			if got := strings.Count(logs.String(), "Unsupported line format"); got != tt.wantWarns {
+				t.Errorf("warnings = %d, want %d:\n%s", got, tt.wantWarns, logs.String())
 			}
 		})
 	}

@@ -4,7 +4,7 @@
 
 ## The `scan` Subcommand
 
-`scan` is the unified entry point for all dependency lifecycle analysis. It accepts PURLs, GitHub URLs, CycloneDX SBOMs, go.mod files, and stdin pipes.
+`scan` is the unified entry point for all dependency lifecycle analysis. It accepts PURLs, GitHub URLs, CycloneDX SBOMs, go.mod files, npm package-lock.json files, and stdin pipes.
 
 ### Direct Package Analysis
 
@@ -104,7 +104,7 @@ trivy fs . --format cyclonedx | ./uzomuzo scan --sbom -
 trivy fs . --format cyclonedx | ./uzomuzo scan --sbom - --show-transitive
 ```
 
-When transitive dependencies are skipped (the default), the summary line ends with a hint such as `| 35 transitive not evaluated (via express 7, fastapi-cli 5, uvicorn 4, +2 more; use --show-transitive)` (the three parents that pull in the most skipped packages), `--format json` adds `"transitive_skipped": {"count": 35, "via": {"express": 7, ...}}`, and one `scan: 35 transitive dependencies not evaluated ...` line goes to stderr so CI logs show it. A package reached through several parents counts once in `count` and once under each parent in `via`, so the `via` numbers can add up to more or less than `count` (a skipped package whose parent the SBOM does not record is counted but listed under no parent). Only SBOM and go.mod input is reported; PURL lists, GitHub URLs and workflows are not. With `--include-actions`, transitive composite Actions that are left out without `--show-transitive` are not counted. Nothing is reported when no transitive dependency was skipped or when `--show-transitive` is set (the JSON key is omitted).
+When transitive dependencies are skipped (the default), the summary line ends with a hint such as `| 35 transitive not evaluated (via express 7, fastapi-cli 5, uvicorn 4, +2 more; use --show-transitive)` (the three parents that pull in the most skipped packages), `--format json` adds `"transitive_skipped": {"count": 35, "via": {"express": 7, ...}}`, and one `scan: 35 transitive dependencies not evaluated ...` line goes to stderr so CI logs show it. A package reached through several parents counts once in `count` and once under each parent in `via`, so the `via` numbers can add up to more or less than `count` (a skipped package whose parent the SBOM does not record is counted but listed under no parent). Only SBOM, go.mod and package-lock.json input is reported; PURL lists, GitHub URLs and workflows are not. With `--include-actions`, transitive composite Actions that are left out without `--show-transitive` are not counted. Nothing is reported when no transitive dependency was skipped or when `--show-transitive` is set (the JSON key is omitted).
 
 When transitive dependencies are included, output shows a `RELATION` column indicating `direct` or `transitive (via-parent)`. SBOMs without a `dependencies` section still list every component, but without relation information: the table has no `RELATION` column and JSON omits the field. For go.mod input, `// indirect` requirements appear as `transitive` without a parent.
 
@@ -136,6 +136,29 @@ STATUS      PURL                                                        RELATION
 go.mod input adds a `RELATION` column. Requirements marked `// indirect` are scanned only with `--show-transitive` and appear as `transitive`, with no parent shown, because go.mod does not record which direct dependency pulls them in.
 
 </details>
+
+### package-lock.json Input (npm)
+
+```bash
+./uzomuzo scan                               # auto-detect package-lock.json when cwd has no go.mod
+./uzomuzo scan --file package-lock.json      # explicit path
+```
+
+The file must be named `package-lock.json` and have `lockfileVersion` 2 or 3 (npm 7 or later). For version 1, run `npm install --package-lock-only` with a current npm first. When the current directory has both `go.mod` and `package-lock.json`, uzomuzo reads `go.mod` and says on stderr that the other file was not read.
+
+Packages that the root `package.json`, a workspace or a linked folder lists are direct; all others are transitive and need `--show-transitive`. An npm alias is reported under the real package name.
+
+These packages are not evaluated, and a log line on stderr says so:
+
+- packages installed only for development (`dev` in the lockfile)
+- workspaces and linked folders themselves (their dependencies are evaluated)
+- packages whose `resolved` value is git or a local file, because the registry may have a different package with the same name
+
+A package requested from a URL is looked up in the registry by its name and version, like any other, and a warning says that the installed code may differ.
+
+When nothing is left to evaluate, for example because the project has only development dependencies, the scan exits with code 0, also with `--fail-on`, and prints `scan: 0 dependencies evaluated from package-lock.json, ...` on stderr whatever the log level is.
+
+To evaluate them as well, generate an SBOM (`trivy fs . --format cyclonedx --include-dev-deps`) and use `--sbom` with `--show-transitive`. A warning also lists packages that the lockfile requires but does not contain, and entries without a name or version. For yarn, pnpm and other lockfiles, an SBOM is the only way.
 
 ### GitHub Actions Workflow Input
 
@@ -224,7 +247,7 @@ Actions only; `--fail-on stalled` also fails on Actions that have merely gone qu
 
 Output includes a `SOURCE` column to distinguish direct results from discovered Actions. JSON and CSV formats include a `source` field (`"actions"` for discovered entries).
 
-> **Note:** `--include-actions` is opt-in because it makes additional GitHub API calls to fetch workflow files. It requires `GITHUB_TOKEN` to be set (the Contents API is used to fetch workflow YAML). It is only supported for GitHub URL inputs (not `--sbom` or `--file go.mod`).
+> **Note:** `--include-actions` is opt-in because it makes additional GitHub API calls to fetch workflow files. It requires `GITHUB_TOKEN` to be set (the Contents API is used to fetch workflow YAML). It is only supported for GitHub URL inputs (not `--sbom`, `--file go.mod` or `--file package-lock.json`).
 
 #### Transitive Composite Action Scanning
 
@@ -259,6 +282,8 @@ Run:
 
 File mode is designed for large inputs (thousands of lines). `--sample N` (N > 0) enables random sampling. If `--sample` is omitted, the configured default sample size (`APP_SAMPLE_SIZE`) is applied when set; otherwise all entries are processed.
 
+A line that is neither a PURL nor a GitHub URL is skipped with a warning. When more than half of the lines, not counting blank lines and comments, are like that, uzomuzo treats the file as an unsupported format and stops with one error that lists the supported inputs.
+
 ### Pipe / stdin Input
 
 uzomuzo reads from stdin when piped:
@@ -292,10 +317,10 @@ Rules:
 ## Input Resolution Order
 
 1. `--sbom` flag (CycloneDX JSON, or `-` for stdin)
-2. `--file` flag (go.mod, CycloneDX JSON, or PURL/URL list — auto-detected)
+2. `--file` flag (go.mod, package-lock.json, CycloneDX JSON, workflow YAML, or PURL/URL list — auto-detected)
 3. Positional args (PURLs or GitHub URLs)
 4. Stdin pipe
-5. Auto-detect `go.mod` in current working directory
+5. Auto-detect `go.mod`, then `package-lock.json`, in current working directory
 
 ## Output Formats
 
@@ -320,8 +345,8 @@ and `caution` or `review` findings have level `note`. A license denied by
 before the policy exit code is returned.
 
 Locations point to dependency declarations in go.mod, workflow YAML, and PURL
-list files. Repeated references have multiple locations. SBOM files have
-file-level locations; stdin, direct arguments, and remotely discovered Actions
+list files. Repeated references have multiple locations. SBOM files and
+package-lock.json have file-level locations; stdin, direct arguments, and remotely discovered Actions
 have none. The artifact URI is the input path with forward slashes, a leading
 `./` removed, and special characters percent-encoded. On Windows, an absolute
 drive path becomes a `file:///C:/...` URI. For GitHub code scanning, run from the repository
@@ -797,7 +822,7 @@ Use `uzomuzo --help` for the full list, or `uzomuzo scan --help` for scan-specif
 
 | Subcommand | Description |
 |------------|-------------|
-| `scan` | Scan dependencies for lifecycle health (PURL, GitHub URL, SBOM, go.mod, file, pipe) |
+| `scan` | Scan dependencies for lifecycle health (PURL, GitHub URL, SBOM, go.mod, package-lock.json, file, pipe) |
 | `update-spdx` | Update and regenerate the embedded SPDX license list from upstream |
 
 ## Analysis Precision and `GITHUB_TOKEN`

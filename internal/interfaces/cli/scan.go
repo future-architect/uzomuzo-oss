@@ -66,10 +66,10 @@ type ActionsDiscovererFactory func(svc *scanapp.Service) (scanapp.ActionsDiscove
 //
 // Input resolution order:
 //  1. --sbom: CycloneDX SBOM JSON (or "-" for stdin)
-//  2. --file: go.mod, GitHub Actions workflow YAML, or PURL/URL list file
+//  2. --file: go.mod, package-lock.json, SBOM, GitHub Actions workflow YAML, or PURL/URL list file
 //  3. Positional args: PURLs or GitHub URLs (direct mode)
 //  4. Stdin pipe
-//  5. Auto-detect: go.mod in current directory
+//  5. Auto-detect: go.mod, then package-lock.json, in current directory
 //
 // DDD Layer: Interfaces (CLI handler, delegates to Application)
 func RunScan(ctx context.Context, cfg *domaincfg.Config, args []string, opts ScanOptions, parsers map[string]depparser.DependencyParser, detectFile FileDetector, detectWorkflow WorkflowDetector, parseWorkflow WorkflowParser, actionsFactory ActionsDiscovererFactory) error {
@@ -136,7 +136,6 @@ func RunScan(ctx context.Context, cfg *domaincfg.Config, args []string, opts Sca
 		return runScanStdin(ctx, scanService, opts, policy, actionsCfg)
 
 	default:
-		// Auto-detect go.mod in cwd
 		return runScanAutoDetect(ctx, scanService, opts, parsers, policy)
 	}
 }
@@ -165,20 +164,20 @@ func runScanSBOM(ctx context.Context, svc *scanapp.Service, opts ScanOptions, pa
 	return finalizeScanOutput(svc, result, opts, len(result.Entries))
 }
 
-// runScanFile handles --file input (go.mod, SBOM, GitHub Actions workflow YAML, or PURL/URL list).
+// runScanFile handles --file input (go.mod, package-lock.json, SBOM, GitHub Actions workflow YAML, or PURL/URL list).
 func runScanFile(ctx context.Context, svc *scanapp.Service, opts ScanOptions, parsers map[string]depparser.DependencyParser, policy domainscan.FailPolicy, detectFile FileDetector, detectWorkflow WorkflowDetector, parseWorkflow WorkflowParser, actionsCfg scanapp.ActionsConfig) error {
 	filePath := opts.Filename
 	opts.renderOptions.ArtifactURI = filePath
 
-	// Try structured format (go.mod / CycloneDX SBOM) first
+	// Try structured format (go.mod / package-lock.json / CycloneDX SBOM) first
 	parser, data, err := detectFile(filePath, parsers)
 	if err != nil {
 		return fmt.Errorf("failed to detect file format for '%s': %w", filePath, err)
 	}
 	if parser != nil {
-		opts.renderOptions.SBOM = parser == parsers["sbom"]
+		opts.renderOptions.SBOM = parser == parsers["sbom"] || parser == parsers["npmlock"]
 		// --sample, --line-range, and --include-actions are only meaningful for
-		// PURL/URL list files; reject them for structured formats (go.mod / CycloneDX).
+		// PURL/URL list files; reject them for structured formats.
 		if opts.SampleSize > 0 {
 			return fmt.Errorf("--sample is not supported for %s files", parser.FormatName())
 		}
@@ -191,6 +190,9 @@ func runScanFile(ctx context.Context, svc *scanapp.Service, opts ScanOptions, pa
 		result, err := svc.RunFromParser(ctx, parser, data, policy, scanapp.ParserConfig{ShowTransitive: opts.ShowTransitive})
 		if err != nil {
 			return fmt.Errorf("scan failed: %w", err)
+		}
+		if parser == parsers["npmlock"] {
+			writeNoLockfileEntriesNotice(os.Stderr, result)
 		}
 		return finalizeScanOutput(svc, result, opts, len(result.Entries))
 	}
@@ -228,7 +230,7 @@ func runScanPURLList(ctx context.Context, svc *scanapp.Service, opts ScanOptions
 	}
 	purls, githubURLs, locations, err := categorizeFileLines(filePath, opts.ProcessingOptions)
 	if err != nil {
-		return fmt.Errorf("failed to read file '%s': %w", filePath, err)
+		return fmt.Errorf("read PURL/URL list: %w", err)
 	}
 
 	// Apply config default sample size only for plain PURL/URL list files
@@ -301,21 +303,33 @@ func runScanStdin(ctx context.Context, svc *scanapp.Service, opts ScanOptions, p
 	return finalizeScanOutput(svc, result, opts, len(purls)+len(githubURLs))
 }
 
-// runScanAutoDetect auto-detects go.mod in the current directory.
-func runScanAutoDetect(ctx context.Context, svc *scanapp.Service, opts ScanOptions, parsers map[string]depparser.DependencyParser, policy domainscan.FailPolicy) error {
-	opts.renderOptions.ArtifactURI = "go.mod"
-	data, err := os.ReadFile("go.mod")
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("no input provided and no go.mod found in current directory; run 'uzomuzo scan --help' for usage")
-		}
-		return fmt.Errorf("failed to read go.mod: %w", err)
-	}
-	slog.Info("auto-detected go.mod in current directory")
+// autoDetectFile is a dependency file that a scan without arguments looks for.
+type autoDetectFile struct {
+	name      string
+	parserKey string
+}
 
-	parser, ok := parsers["gomod"]
+// autoDetectFiles lists the files in the order they are tried.
+var autoDetectFiles = []autoDetectFile{
+	{name: "go.mod", parserKey: "gomod"},
+	{name: "package-lock.json", parserKey: "npmlock"},
+}
+
+// runScanAutoDetect scans the first of autoDetectFiles in the current directory
+// and tells the user about the ones it did not read.
+func runScanAutoDetect(ctx context.Context, svc *scanapp.Service, opts ScanOptions, parsers map[string]depparser.DependencyParser, policy domainscan.FailPolicy) error {
+	file, data, err := readAutoDetectFile()
+	if err != nil {
+		return err
+	}
+	slog.Info("auto-detected " + file.name + " in current directory")
+	writeUnreadFilesNotice(os.Stderr, file.name)
+	opts.renderOptions.ArtifactURI = file.name
+	opts.renderOptions.SBOM = file.parserKey == "npmlock"
+
+	parser, ok := parsers[file.parserKey]
 	if !ok {
-		return fmt.Errorf("go.mod parser not available")
+		return fmt.Errorf("%s parser not available", file.name)
 	}
 
 	result, err := svc.RunFromParser(ctx, parser, data, policy, scanapp.ParserConfig{ShowTransitive: opts.ShowTransitive})
@@ -323,7 +337,42 @@ func runScanAutoDetect(ctx context.Context, svc *scanapp.Service, opts ScanOptio
 		return fmt.Errorf("scan failed: %w", err)
 	}
 
+	if file.parserKey == "npmlock" {
+		writeNoLockfileEntriesNotice(os.Stderr, result)
+	}
 	return finalizeScanOutput(svc, result, opts, len(result.Entries))
+}
+
+// readAutoDetectFile returns the first of autoDetectFiles that exists in the
+// current directory, with its content.
+func readAutoDetectFile() (autoDetectFile, []byte, error) {
+	for _, f := range autoDetectFiles {
+		data, err := os.ReadFile(f.name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return autoDetectFile{}, nil, fmt.Errorf("failed to read %s: %w", f.name, err)
+		}
+		return f, data, nil
+	}
+	return autoDetectFile{}, nil, fmt.Errorf("no input provided and no go.mod or package-lock.json found in current directory; "+
+		"%s; run 'uzomuzo scan --help' for usage", sbomHint)
+}
+
+// writeUnreadFilesNotice names the other autoDetectFiles in the current
+// directory, so that choosing one is not silent. Writes are best-effort: a
+// failed notice must not stop the scan.
+func writeUnreadFilesNotice(w io.Writer, read string) {
+	for _, f := range autoDetectFiles {
+		if f.name == read {
+			continue
+		}
+		if _, err := os.Stat(f.name); err != nil {
+			continue
+		}
+		_, _ = fmt.Fprintf(w, "scan: reading %s only; %s is also in this directory (use --file %s to scan it)\n", read, f.name, f.name)
+	}
 }
 
 // finalizeScanOutput resolves format, renders output, prints rate limit, and returns exit error if needed.

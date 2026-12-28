@@ -37,7 +37,7 @@ const (
 type scanRenderOptions struct {
 	Policy      scan.FailPolicy
 	ArtifactURI string
-	SBOM        bool
+	SBOM        bool // the input has no declaration lines (an SBOM or a package-lock.json)
 	ToolVersion string
 	// TransitiveSkipped is set by finalizeScanOutput for the table, detailed and JSON renderers.
 	TransitiveSkipped *scanapp.TransitiveSkipped

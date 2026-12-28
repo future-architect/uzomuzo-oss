@@ -39,13 +39,14 @@ trivy fs . --format cyclonedx | ./uzomuzo scan --sbom - --fail-on eol-confirmed,
 # Exit code 1 = at least one dependency matched --fail-on policy
 ```
 
-### go.mod Shortcut
+### go.mod and package-lock.json Shortcut
 
-For Go-only projects, `scan` can read `go.mod` directly without an SBOM tool:
+For Go modules and npm projects, `scan` can read `go.mod` or `package-lock.json` directly without an SBOM tool:
 
 ```bash
-./uzomuzo scan                    # auto-detect go.mod in cwd
-./uzomuzo scan --file go.mod      # explicit path
+./uzomuzo scan                               # auto-detect go.mod, then package-lock.json, in cwd
+./uzomuzo scan --file go.mod                 # explicit path
+./uzomuzo scan --file package-lock.json      # explicit path (npm, lockfileVersion 2 or 3)
 ```
 
 ---
