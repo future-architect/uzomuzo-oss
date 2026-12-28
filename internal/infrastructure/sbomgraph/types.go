@@ -108,7 +108,7 @@ func reportProjectParts(parts []Component, refMap map[string]string) {
 		}
 		for _, c := range cs {
 			_, evaluated := listed[NormalizePURL(c.PURL)]
-			if (c.PURL != "" || isPackageType(c.Type)) && !evaluated {
+			if (c.PURL != "" || isNamedPackage(c)) && !evaluated {
 				count++
 				if len(names) < maxListedParts {
 					names = append(names, c.Name)
@@ -125,9 +125,12 @@ func reportProjectParts(parts []Component, refMap map[string]string) {
 	}
 }
 
-// isPackageType reports whether a component without a PURL is still a package.
-// The other types are files, lockfiles or the project's own parts.
-func isPackageType(t string) bool { return t == "library" || t == "framework" }
+// isNamedPackage reports whether a component without a PURL is still a package.
+// The other types are files, lockfiles or the project's own parts. Trivy gives
+// the project a library node without a name when its manifest has none.
+func isNamedPackage(c Component) bool {
+	return c.Name != "" && (c.Type == "library" || c.Type == "framework")
+}
 
 // skippedComponents lists the packages that cannot be looked up.
 type skippedComponents struct {
@@ -158,7 +161,7 @@ func buildRefMapRecursive(components []Component, m map[string]string, skipped *
 			} else {
 				skipped.invalidPURL = append(skipped.invalidPURL, fmt.Sprintf("%s (%s)", c.Name, c.PURL))
 			}
-		} else if isPackageType(c.Type) {
+		} else if isNamedPackage(c) {
 			skipped.noPURL = append(skipped.noPURL, c.Name)
 		}
 		if len(c.Components) > 0 {

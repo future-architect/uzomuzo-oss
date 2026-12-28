@@ -227,6 +227,7 @@ func TestBuildRefMap_WarnsAboutSkippedPackages(t *testing.T) {
 		{"library and framework without PURL", []Component{valid, {Type: "library", Name: "private-lib"}, {Type: "framework", Name: "Spring"}}, nil,
 			[]string{`count=2 components="[private-lib Spring]"`}},
 		{"file without PURL is not a package", []Component{valid, {Type: "file", Name: "go.mod"}}, nil, nil},
+		{"nameless project root from Trivy is not a package", []Component{valid, {Type: "library"}}, nil, nil},
 		{"parts of the project", []Component{valid}, metadata(Component{Name: "a", PURL: "pkg:npm/a@1", Components: []Component{{Type: "library", Name: "b"}}}),
 			[]string{`count=2 components="[a b]"`}},
 		{"part also listed as a component", []Component{valid}, metadata(valid), nil},
