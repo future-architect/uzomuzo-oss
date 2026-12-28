@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
@@ -387,38 +388,54 @@ func TestPrimeNoAdvisories_OutlivesQueryTimeout(t *testing.T) {
 // A slow or failing batch is sent once, not retried, and the packages are
 // then queried one by one as before.
 func TestPrimeNoAdvisories_FailureIsNotRetried(t *testing.T) {
-	saved := batchTimeout
-	t.Cleanup(func() { batchTimeout = saved })
 	tests := []struct {
-		name    string
-		timeout time.Duration
-		body    func(int) (int, string)
+		name         string
+		wantDuration time.Duration
+		status       int
 	}{
-		{"server error", saved, func(int) (int, string) { return http.StatusInternalServerError, `{}` }},
-		{"slower than the timeout", 50 * time.Millisecond, func(int) (int, string) {
-			time.Sleep(200 * time.Millisecond)
-			return http.StatusOK, `{"results":[{},{}]}`
-		}},
+		{"server error", 0, http.StatusInternalServerError},
+		{"slower than the timeout", batchTimeout, http.StatusOK},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			batchTimeout = tt.timeout
-			b := &batchServer{batchBody: tt.body}
-			c := newBatchClient(t, b)
-			start := time.Now()
-			c.PrimeNoAdvisories(context.Background(), refs("a", "b"))
-			if d := time.Since(start); d > time.Second {
-				t.Errorf("prime took %v, want the batch abandoned after one attempt", d)
-			}
-			queryAll(t, c, "a", "b")
-			b.mu.Lock()
-			defer b.mu.Unlock()
-			if len(b.batches) != 1 {
-				t.Errorf("batch requests = %d, want 1 (no retry)", len(b.batches))
-			}
-			if got := strings.Join(b.queried, ","); got != "a,b" {
-				t.Errorf("queried %q, want a,b", got)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				b := &batchServer{batchBody: func(int) (int, string) {
+					return tt.status, `{"results":[{},{}]}`
+				}}
+				handler := b.handler(t)
+				c := NewClient()
+				c.SetCacheTTL(time.Minute)
+				// Keep the default client's retry policy under test.
+				saved := http.DefaultTransport
+				t.Cleanup(func() { http.DefaultTransport = saved })
+				http.DefaultTransport = byIDRoundTripper(func(r *http.Request) (*http.Response, error) {
+					defer r.Body.Close()
+					w := httptest.NewRecorder()
+					handler.ServeHTTP(w, r)
+					// Hold the successful batch response until the request deadline.
+					if r.URL.Path == "/v1/querybatch" && tt.status == http.StatusOK {
+						select {
+						case <-r.Context().Done():
+							return nil, r.Context().Err()
+						case <-time.After(2 * batchTimeout):
+							t.Error("batch request outlived its timeout")
+						}
+					}
+					return w.Result(), nil
+				})
+				start := time.Now()
+				c.PrimeNoAdvisories(context.Background(), refs("a", "b"))
+				if d := time.Since(start); d != tt.wantDuration {
+					t.Errorf("prime took %v, want %v for one attempt", d, tt.wantDuration)
+				}
+				queryAll(t, c, "a", "b")
+				if len(b.batches) != 1 {
+					t.Errorf("batch requests = %d, want 1 (no retry)", len(b.batches))
+				}
+				if got := strings.Join(b.queried, ","); got != "a,b" {
+					t.Errorf("queried %q, want a,b", got)
+				}
+			})
 		})
 	}
 }

@@ -360,42 +360,19 @@ func TestFetchLatestRelease_ContextCancelled_PropagatesError(t *testing.T) {
 	}
 }
 
-// TestFetchLatestRelease_CancelledDuringPyPICall_PreservesEndpointAndRequestedVersion
-// covers the production change in fetchLatestRelease's registryStableVersion
-// error branch: on cancellation, the function must return the ReleaseInfo the
-// deps.dev loop had already built (Endpoint and RequestedVersion), with Error
-// set on it, rather than a stripped ReleaseInfo{Endpoint, Error} literal.
-//
-// Unlike TestFetchLatestRelease_ContextCancelled_PropagatesError above (which
-// cancels before either call and so never reaches the deps.dev loop that
-// populates RequestedVersion), this test needs the deps.dev call to SUCCEED
-// and the cancellation to land specifically during the later PyPI call. That
-// requires the same ctx to behave differently at two points in one
-// synchronous function call, which is only achievable with real timing: a
-// goroutine cancels the context after a short delay, while the PyPI server
-// deliberately sleeps well past that delay before responding, so the
-// cancellation reliably lands mid-PyPI-request. The deps.dev server responds
-// immediately (no delay), so it reliably completes before the 20ms mark. The
-// margin (20ms cancel vs 200ms PyPI delay, both against a local loopback
-// deps.dev round trip) mirrors the timing margin already used by
-// TestDo_RateLimitContextCancellationDuringWait in
-// internal/infrastructure/httpclient/client_test.go.
+// Cancellation during the PyPI lookup must preserve the release data from deps.dev.
 func TestFetchLatestRelease_CancelledDuringPyPICall_PreservesEndpointAndRequestedVersion(t *testing.T) {
 	depsDevSrv := newDepsDevTestServer(t, "/v3alpha/systems/pypi/packages/pydantic-extra-types", pydanticExtraTypesVersionsJSON)
 
-	var pypiHits int32
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	pypiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != pydanticExtraTypesPyPIPath {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		atomic.AddInt32(&pypiHits, 1)
-		time.Sleep(200 * time.Millisecond) // outlasts the 20ms cancellation below
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		// Write error intentionally ignored: the request is cancelled before
-		// this handler returns, so the client never reads this body anyway.
-		_, _ = fmt.Fprint(w, pydanticExtraTypesPyPIBody)
+		cancel()
+		<-r.Context().Done()
 	}))
 	t.Cleanup(pypiSrv.Close)
 
@@ -403,16 +380,6 @@ func TestFetchLatestRelease_CancelledDuringPyPICall_PreservesEndpointAndRequeste
 
 	client := newDepsDevClient(depsDevSrv).WithPyPI(pypiClient)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		cancel()
-	}()
-	defer cancel()
-
-	// The requested version (2.11.0) must be present in the deps.dev fixture
-	// so the loop in fetchLatestRelease populates RequestedVersion before the
-	// PyPI call runs.
 	const purlStr = "pkg:pypi/pydantic-extra-types@2.11.0"
 
 	info, err := client.fetchLatestRelease(ctx, purlStr)
