@@ -3,6 +3,7 @@
 package sbomgraph
 
 import (
+	"fmt"
 	"log/slog"
 	"maps"
 	"sort"
@@ -30,6 +31,7 @@ type BOMMetadata struct {
 
 // Component represents a CycloneDX component with optional nested sub-components.
 type Component struct {
+	Type       string      `json:"type"`
 	BOMRef     string      `json:"bom-ref"`
 	Name       string      `json:"name"`
 	PURL       string      `json:"purl"`
@@ -63,37 +65,137 @@ type Dependency struct {
 // BuildRefMap walks all components recursively and builds a mapping from
 // bom-ref and raw PURL to normalized PURL. This allows resolving dependency
 // references regardless of whether the tool uses bom-ref or PURL as the ref key.
-func BuildRefMap(components []Component) map[string]string {
-	m := make(map[string]string)
-	buildRefMapRecursive(components, m, 0)
+//
+// It warns about the packages it leaves out, in one line per reason. The
+// warning is here because every reader of an SBOM calls BuildRefMap once.
+func BuildRefMap(bom *BOMEnvelope) map[string]string {
+	c := collectRefs(bom.Components)
+	if c.truncated {
+		slog.Warn("max CycloneDX SBOM component nesting depth exceeded; ref map construction truncated", "maxDepth", MaxNestingDepth)
+	}
+	if len(c.invalidPURL) > 0 {
+		slog.Warn("SBOM: components with an invalid PURL are not evaluated", "count", len(c.invalidPURL), "components", c.invalidPURL)
+	}
+	if len(c.noPURL) > 0 {
+		slog.Warn("SBOM: library and framework components without a PURL are not evaluated", "count", len(c.noPURL), "components", c.noPURL)
+	}
+	if bom.Metadata != nil && bom.Metadata.Component != nil {
+		reportProjectParts(bom.Metadata.Component.Components, ComponentPURLs(bom.Components))
+	}
+	m := c.belowInvalid
+	maps.Copy(m, c.refs)
 	return m
 }
 
-// buildRefMapRecursive populates m with bom-ref/raw-PURL → normalized-PURL mappings.
-func buildRefMapRecursive(components []Component, m map[string]string, depth int) {
+// maxListedParts bounds the names in the notice below: generators can list
+// every package of the project's own source tree.
+const maxListedParts = 10
+
+// reportProjectParts tells the user about components nested in
+// metadata.component. Generators put the project's own modules there (cdxgen)
+// or its own packages (cyclonedx-gomod), often with a PURL built from a folder
+// name, which can match an unrelated registry package. They are therefore not
+// evaluated, unless the SBOM also lists them under components.
+func reportProjectParts(parts []Component, listed map[string]struct{}) {
+	var names []string
+	count := 0
+	var walk func(cs []Component, depth int)
+	walk = func(cs []Component, depth int) {
+		if depth > MaxNestingDepth {
+			slog.Warn("max CycloneDX SBOM component nesting depth exceeded; metadata.component truncated", "maxDepth", MaxNestingDepth)
+			return
+		}
+		for _, c := range cs {
+			_, evaluated := listed[NormalizePURL(c.PURL)]
+			if (c.PURL != "" || isNamedPackage(c)) && !evaluated {
+				count++
+				if len(names) < maxListedParts {
+					names = append(names, c.Name)
+				}
+			}
+			if len(c.Components) > 0 {
+				walk(c.Components, depth+1)
+			}
+		}
+	}
+	walk(parts, 0)
+	if count > 0 {
+		slog.Info("SBOM: components inside metadata.component are taken as the project's own parts and are not evaluated", "count", count, "components", names)
+	}
+}
+
+// isNamedPackage reports whether a component without a PURL is still a package.
+// The other types are files, lockfiles or the project's own parts. Trivy gives
+// the project a library node without a name when its manifest has none.
+func isNamedPackage(c Component) bool {
+	return c.Name != "" && (c.Type == "library" || c.Type == "framework")
+}
+
+// refCollector gathers the keys of the ref map while it walks the components.
+type refCollector struct {
+	refs map[string]string
+	// belowInvalid has the keys of components below one with an invalid PURL.
+	belowInvalid map[string]string
+	truncated    bool
+
+	// The names of the packages that cannot be looked up.
+	invalidPURL []string
+	noPURL      []string
+}
+
+func collectRefs(components []Component) *refCollector {
+	r := &refCollector{refs: make(map[string]string), belowInvalid: make(map[string]string)}
+	r.walk(components, r.refs, 0)
+	return r
+}
+
+func (r *refCollector) walk(components []Component, into map[string]string, depth int) {
 	if depth > MaxNestingDepth {
-		slog.Warn(
-			"max CycloneDX SBOM component nesting depth exceeded; ref map construction truncated",
-			"maxDepth", MaxNestingDepth,
-			"depth", depth,
-		)
+		r.truncated = true
 		return
 	}
 	for _, c := range components {
-		if c.PURL != "" {
-			normalized := NormalizePURL(c.PURL)
-			if normalized == "" {
-				continue
+		children := into
+		switch {
+		case c.PURL != "":
+			if normalized := NormalizePURL(c.PURL); normalized != "" {
+				if c.BOMRef != "" {
+					into[c.BOMRef] = normalized
+				}
+				into[c.PURL] = normalized
+			} else {
+				r.invalidPURL = append(r.invalidPURL, fmt.Sprintf("%s (%s)", c.Name, c.PURL))
+				children = r.belowInvalid
 			}
-			if c.BOMRef != "" {
-				m[c.BOMRef] = normalized
-			}
-			m[c.PURL] = normalized
+		case isNamedPackage(c):
+			r.noPURL = append(r.noPURL, c.Name)
 		}
 		if len(c.Components) > 0 {
-			buildRefMapRecursive(c.Components, m, depth+1)
+			r.walk(c.Components, children, depth+1)
 		}
 	}
+}
+
+// ComponentPURLs returns the normalized PURL of every component, nested ones
+// included. The ref map can lack one whose PURL is another component's bom-ref.
+func ComponentPURLs(components []Component) map[string]struct{} {
+	purls := make(map[string]struct{})
+	var walk func(cs []Component, depth int)
+	walk = func(cs []Component, depth int) {
+		if depth > MaxNestingDepth {
+			return // BuildRefMap warns about this
+		}
+		for _, c := range cs {
+			if c.PURL != "" {
+				if p := NormalizePURL(c.PURL); p != "" {
+					purls[p] = struct{}{}
+				}
+			}
+			walk(c.Components, depth+1)
+		}
+	}
+	walk(components, 0)
+	return purls
 }
 
 // ResolveDirectPURLs identifies which normalized PURLs are direct dependencies
@@ -116,7 +218,27 @@ func ResolveDirectPURLs(bom *BOMEnvelope, refMap map[string]string) map[string]s
 // ResolveDirectAndProjectPURLs also returns the project's own packages, such as
 // the root component, a module under a lockfile or a workspace member. A PURL
 // can be in both sets when one lockfile's project is a dependency in another.
+//
+// What lies below a component with an invalid PURL is unreliable, so it only adds
+// direct dependencies. A package that is direct without it stays direct, and one
+// that is not the project's own without it does not become so.
 func ResolveDirectAndProjectPURLs(bom *BOMEnvelope, refMap map[string]string) (direct, project map[string]struct{}) {
+	direct, project = resolveRelations(bom, refMap)
+	c := collectRefs(bom.Components)
+	if len(c.belowInvalid) == 0 {
+		return direct, project
+	}
+	reliableDirect, reliableProject := resolveRelations(bom, c.refs)
+	maps.Copy(direct, reliableDirect)
+	for _, p := range c.refs {
+		if _, ok := reliableProject[p]; !ok {
+			delete(project, p)
+		}
+	}
+	return direct, project
+}
+
+func resolveRelations(bom *BOMEnvelope, refMap map[string]string) (direct, project map[string]struct{}) {
 	if bom.Metadata == nil || bom.Metadata.Component == nil || len(bom.Dependencies) == 0 {
 		return nil, nil
 	}

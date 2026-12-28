@@ -65,7 +65,8 @@ func (p *Parser) FormatName() string { return "CycloneDX SBOM" }
 
 // Parse extracts PURLs from a CycloneDX JSON SBOM.
 // It recursively walks nested components and deduplicates by PURL string.
-// Components without a purl field are silently skipped.
+// Components without a usable purl are skipped, but the components nested in
+// them are still read; sbomgraph.BuildRefMap warns about the skipped ones.
 // Qualifiers (e.g., syft's ?package-id=) are stripped for clean PURLs.
 //
 // When the SBOM contains a dependencies section and a metadata.component,
@@ -79,7 +80,7 @@ func (p *Parser) Parse(_ context.Context, data []byte) ([]depparser.ParsedDepend
 	}
 
 	// Build ref-to-normalizedPURL map for dependency resolution.
-	refMap := sbomgraph.BuildRefMap(bom.Components)
+	refMap := sbomgraph.BuildRefMap(&bom)
 	// Determine which PURLs are direct dependencies of the root component.
 	directPURLs := sbomgraph.ResolveDirectPURLs(&bom, refMap)
 	// For transitive deps, determine which direct deps they are pulled in through.
@@ -106,12 +107,7 @@ func extractPURLs(components []sbomgraph.Component, seen map[string]struct{}, de
 		return
 	}
 	for _, c := range components {
-		if c.PURL != "" {
-			dep, err := normalizePURL(c.PURL)
-			if err != nil {
-				slog.Debug("skipping invalid PURL in SBOM component", "purl", c.PURL, "error", err)
-				continue
-			}
+		if dep, ok := componentDependency(c); ok {
 			if _, exists := seen[dep.PURL]; !exists {
 				seen[dep.PURL] = struct{}{}
 				dep.Relation = classifyRelation(dep.PURL, directPURLs)
@@ -125,6 +121,20 @@ func extractPURLs(components []sbomgraph.Component, seen map[string]struct{}, de
 			extractPURLs(c.Components, seen, deps, depth+1, directPURLs, viaParents)
 		}
 	}
+}
+
+// componentDependency returns the dependency c itself names. ok is false when c
+// has no usable PURL, which says nothing about the components nested in it.
+func componentDependency(c sbomgraph.Component) (dep depparser.ParsedDependency, ok bool) {
+	if c.PURL == "" {
+		return depparser.ParsedDependency{}, false
+	}
+	dep, err := normalizePURL(c.PURL)
+	if err != nil {
+		slog.Debug("skipping invalid PURL in SBOM component", "purl", c.PURL, "error", err)
+		return depparser.ParsedDependency{}, false
+	}
+	return dep, true
 }
 
 // classifyRelation determines the dependency relation for a given normalized PURL.

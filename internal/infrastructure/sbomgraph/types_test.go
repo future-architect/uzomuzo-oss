@@ -1,6 +1,11 @@
 package sbomgraph
 
 import (
+	"bytes"
+	"log"
+	"log/slog"
+	"maps"
+	"strings"
 	"testing"
 )
 
@@ -173,5 +178,74 @@ func TestResolveDirectPURLs_MixedNamespaces(t *testing.T) {
 	}
 	if _, ok := direct["pkg:maven/org.external/lib@1.0.0"]; !ok {
 		t.Error("expected external/lib in direct deps")
+	}
+}
+
+func TestBuildRefMap_InvalidPURLKeepsNestedComponents(t *testing.T) {
+	got := BuildRefMap(&BOMEnvelope{Components: []Component{{
+		BOMRef: "parent", Name: "parent", PURL: "bad",
+		Components: []Component{{BOMRef: "request", Name: "request", PURL: "pkg:npm/request@2.88.2"}},
+	}}})
+	want := map[string]string{
+		"request":                "pkg:npm/request@2.88.2",
+		"pkg:npm/request@2.88.2": "pkg:npm/request@2.88.2",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("BuildRefMap() = %v, want %v", got, want)
+	}
+}
+
+// Not parallel: it swaps the default logger.
+func TestBuildRefMap_WarnsAboutSkippedPackages(t *testing.T) {
+	var buf bytes.Buffer
+	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		// SetDefault also redirects the log package and does not undo it.
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+
+	valid := Component{Type: "library", Name: "chalk", PURL: "pkg:npm/chalk@5.3.0"}
+	metadata := func(parts ...Component) *BOMMetadata {
+		return &BOMMetadata{Component: &Component{Name: "app", Components: parts}}
+	}
+	many := make([]Component, 12)
+	for i := range many {
+		many[i] = Component{Name: "p", PURL: "pkg:npm/p@1"}
+	}
+	tests := []struct {
+		name       string
+		components []Component
+		metadata   *BOMMetadata
+		want       []string // one substring per expected line
+	}{
+		{"nothing skipped", []Component{valid}, nil, nil},
+		{"invalid PURLs share one line", []Component{{Name: "a", PURL: "bad-1", Components: []Component{{Name: "b", PURL: "bad-2"}}}, valid}, nil,
+			[]string{`count=2 components="[a (bad-1) b (bad-2)]"`}},
+		{"library and framework without PURL", []Component{valid, {Type: "library", Name: "private-lib"}, {Type: "framework", Name: "Spring"}}, nil,
+			[]string{`count=2 components="[private-lib Spring]"`}},
+		{"file without PURL is not a package", []Component{valid, {Type: "file", Name: "go.mod"}}, nil, nil},
+		{"nameless project root from Trivy is not a package", []Component{valid, {Type: "library"}}, nil, nil},
+		{"parts of the project", []Component{valid}, metadata(Component{Name: "a", PURL: "pkg:npm/a@1", Components: []Component{{Type: "library", Name: "b"}}}),
+			[]string{`count=2 components="[a b]"`}},
+		{"part also listed as a component", []Component{valid}, metadata(valid), nil},
+		{"long lists are cut", []Component{valid}, metadata(many...), []string{`count=12 components="[p p p p p p p p p p]"`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			buf.Reset()
+			BuildRefMap(&BOMEnvelope{Components: tt.components, Metadata: tt.metadata})
+			lines := strings.FieldsFunc(buf.String(), func(r rune) bool { return r == '\n' })
+			if len(lines) != len(tt.want) {
+				t.Fatalf("got %d warnings %q, want %d", len(lines), lines, len(tt.want))
+			}
+			for i, want := range tt.want {
+				if !strings.Contains(lines[i], want) {
+					t.Errorf("warning %q does not contain %q", lines[i], want)
+				}
+			}
+		})
 	}
 }
