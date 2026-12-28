@@ -192,3 +192,20 @@ func TestCategorizeFileLines_Warnings(t *testing.T) {
 		})
 	}
 }
+
+func TestCategorizeFileLines_IgnoresLongLineAfterRange(t *testing.T) {
+	const purl = "pkg:npm/chalk@5.6.1"
+	file := filepath.Join(t.TempDir(), "input")
+	content := purl + "\n#" + strings.Repeat("x", 70*1024) + "\n"
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	purls, _, _, err := categorizeFileLines(file, ProcessingOptions{LineStart: 1, LineEnd: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(purls) != 1 || purls[0] != purl {
+		t.Fatalf("expected only %q, got %v", purl, purls)
+	}
+}

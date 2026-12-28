@@ -181,7 +181,7 @@ func scanAction(ctx context.Context, cfg *domaincfg.Config, cmd *urfcli.Command)
 		if opts.SBOMPath != "" {
 			return fmt.Errorf("--include-actions is not supported with --sbom")
 		}
-		if len(args) == 0 && opts.Filename == "" && opts.SBOMPath == "" {
+		if len(args) == 0 && opts.Filename == "" && cli.IsStdinTerminal() {
 			return fmt.Errorf("--include-actions requires explicit GitHub URL inputs (positional args, --file, or stdin)")
 		}
 		if cfg.GitHub.Token == "" {

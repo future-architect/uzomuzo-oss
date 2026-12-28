@@ -132,7 +132,7 @@ func RunScan(ctx context.Context, cfg *domaincfg.Config, args []string, opts Sca
 	case len(args) > 0:
 		return runScanDirect(ctx, scanService, args, opts, policy, actionsCfg)
 
-	case !isStdinTerminal():
+	case !IsStdinTerminal():
 		return runScanStdin(ctx, scanService, opts, policy, actionsCfg)
 
 	default:
@@ -441,8 +441,8 @@ func runScanWorkflow(ctx context.Context, svc *scanapp.Service, data []byte, opt
 	return finalizeScanOutput(svc, result, opts, len(githubURLs))
 }
 
-// isStdinTerminal reports whether stdin is connected to a terminal.
-func isStdinTerminal() bool {
+// IsStdinTerminal reports whether stdin is connected to a terminal.
+func IsStdinTerminal() bool {
 	fi, err := os.Stdin.Stat()
 	if err != nil {
 		return true
