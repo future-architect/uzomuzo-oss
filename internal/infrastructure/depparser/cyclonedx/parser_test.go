@@ -428,6 +428,7 @@ func TestParser_Parse_ConvertedTrivySBOM(t *testing.T) {
 		{"package-lock.json", `"type": "application", "name": "package-lock.json"`, false, false},
 		{"similar name", `"type": "application", "name": "my-go.mod"`, false, false},
 		{"a file listed by another tool", `"type": "file", "name": "go.mod"`, false, false},
+		{"property on a node with an invalid PURL", `"type": "application", "name": "bin/app", "purl": "bad", ` + gomod, false, true},
 		{"property wins over the name", `"type": "application", "name": "go.mod", ` + npm, false, false},
 	}
 	for _, tt := range tests {
@@ -509,7 +510,7 @@ func TestParser_Parse_TrivyOnlyComponentUnderLockfile(t *testing.T) {
 	}
 }
 
-// Two more merged inputs in which the project of one must not hide a dependency.
+// The project of one input must not hide a dependency of another.
 func TestParser_Parse_MergedTrivySBOMKeepsOtherDependencies(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -528,6 +529,40 @@ func TestParser_Parse_MergedTrivySBOMKeepsOtherDependencies(t *testing.T) {
 			{"ref": "workspace", "dependsOn": ["1:app"]},
 			{"ref": "1:app", "dependsOn": ["rand"]}`,
 			"pkg:cargo/app@0.1.0,pkg:cargo/rand@0.8.5"},
+		{"both inputs use the same bom-ref for it", `
+			{"bom-ref": "lockfile", "type": "application", "name": "Cargo.lock"},
+			{"bom-ref": "workspace", "type": "library", "name": ""},
+			{"bom-ref": "app", "type": "library", "name": "app", "purl": "pkg:cargo/app@0.1.0"},
+			{"bom-ref": "rand", "type": "library", "name": "rand", "purl": "pkg:cargo/rand@0.8.5"}`, `
+			{"ref": "root", "dependsOn": ["lockfile", "app"]},
+			{"ref": "lockfile", "dependsOn": ["workspace"]},
+			{"ref": "workspace", "dependsOn": ["app"]},
+			{"ref": "app", "dependsOn": ["rand"]}`,
+			"pkg:cargo/app@0.1.0,pkg:cargo/rand@0.8.5"},
+		{"member of one workspace is a dependency in another", `
+			{"bom-ref": "lockfile1", "type": "application", "name": "a/Cargo.lock"},
+			{"bom-ref": "workspace1", "type": "library", "name": ""},
+			{"bom-ref": "lockfile2", "type": "application", "name": "b/Cargo.lock"},
+			{"bom-ref": "workspace2", "type": "library", "name": ""},
+			{"bom-ref": "app", "type": "library", "name": "app", "purl": "pkg:cargo/app@0.1.0"},
+			{"bom-ref": "core", "type": "library", "name": "core", "purl": "pkg:cargo/core@0.1.0"},
+			{"bom-ref": "rand", "type": "library", "name": "rand", "purl": "pkg:cargo/rand@0.8.5"}`, `
+			{"ref": "root", "dependsOn": ["lockfile1", "lockfile2"]},
+			{"ref": "lockfile1", "dependsOn": ["workspace1"]},
+			{"ref": "workspace1", "dependsOn": ["app"]},
+			{"ref": "app", "dependsOn": ["core"]},
+			{"ref": "lockfile2", "dependsOn": ["workspace2"]},
+			{"ref": "workspace2", "dependsOn": ["core"]},
+			{"ref": "core", "dependsOn": ["rand"]}`,
+			"pkg:cargo/core@0.1.0,pkg:cargo/rand@0.8.5"},
+		{"workspace node without its lockfile", `
+			{"bom-ref": "workspace", "type": "library", "name": "", "properties": [{"name": "aquasecurity:trivy:PkgType", "value": "cargo"}]},
+			{"bom-ref": "app", "type": "library", "name": "app", "purl": "pkg:cargo/app@0.1.0"},
+			{"bom-ref": "rand", "type": "library", "name": "rand", "purl": "pkg:cargo/rand@0.8.5"}`, `
+			{"ref": "root", "dependsOn": ["workspace"]},
+			{"ref": "workspace", "dependsOn": ["app"]},
+			{"ref": "app", "dependsOn": ["rand"]}`,
+			"pkg:cargo/rand@0.8.5"},
 		{"lockfile below a component with an invalid PURL", `
 			{"bom-ref": "bad", "type": "application", "name": "input", "purl": "bad", "components": [
 				{"bom-ref": "lockfile", "type": "application", "name": "Cargo.lock"}]},

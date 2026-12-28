@@ -337,3 +337,29 @@ func TestAnalyzeGraph_BOMRefSpelledLikeAnotherPURL(t *testing.T) {
 		})
 	}
 }
+
+// Without an entry for the root the direct dependencies are inferred, but the
+// members of a workspace are still the project's own packages.
+func TestAnalyzeGraph_WorkspaceMembersWithoutRootEntry(t *testing.T) {
+	result, err := NewAnalyzer().AnalyzeGraph(context.Background(), []byte(`{
+		"bomFormat": "CycloneDX",
+		"metadata": {"component": {"bom-ref": "root", "type": "application", "name": "."}},
+		"components": [
+			{"bom-ref": "lockfile", "type": "application", "name": "Cargo.lock"},
+			{"bom-ref": "workspace", "type": "library", "name": ""},
+			{"bom-ref": "app", "type": "library", "name": "app", "purl": "pkg:cargo/app@0.1.0"},
+			{"bom-ref": "rand", "type": "library", "name": "rand", "purl": "pkg:cargo/rand@0.8.5"}
+		],
+		"dependencies": [
+			{"ref": "lockfile", "dependsOn": ["workspace"]},
+			{"ref": "workspace", "dependsOn": ["app"]},
+			{"ref": "app", "dependsOn": ["rand"]}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("AnalyzeGraph() error: %v", err)
+	}
+	if result.TotalTransitive != 1 {
+		t.Errorf("TotalTransitive = %d, want 1 (rand)", result.TotalTransitive)
+	}
+}
