@@ -23,12 +23,13 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 CHECKED = {"add", "audit", "build", "check", "export", "lock", "pip", "remove", "run", "sync", "tool", "tree", "version"}
 CHECKED_ONLY_WITH = {
     "pip": {"compile", "sync", "install"},
-    "tool": {"run", "uvx", "install", "upgrade"},
+    "tool": {"run", "uvx", "install", "upgrade", "update"},
 }
 # These build nothing, apart from `uv workspace metadata`, which locks the project.
 UNCHECKED = {"auth", "cache", "format", "generate-shell-completion", "help", "init", "publish", "python", "self", "venv",
              "workspace"}
-# Options of `uv`, `uv run` and `uvx` that take a value, to find where the arguments of the started program begin.
+# Options that take a value. For `uv`, `uv run` and `uvx` they show where the arguments of the started program begin;
+# -e, -o and -r belong to other commands and are here so that `-rreq.txt` is not read as several flags.
 VALUE_OPTIONS = set("""
     --allow-insecure-host --cache-dir --color --config-file --config-setting --config-settings --config-settings-package
     --constraints --build-constraints --overrides --excludes --default-index --directory --env-file --exclude-newer
@@ -37,7 +38,7 @@ VALUE_OPTIONS = set("""
     --no-editable-package --no-extra --no-group --no-sources-package --only-group --package --prerelease
     --prerelease-package --preview-features --project --python --python-fetch --python-platform --python-preference
     --refresh-package --reinstall-package --resolution --tls-ca-store --torch-backend --upgrade-group --upgrade-package
-    --with --with-editable --with-requirements -b -c -C -P -f -i -p -w
+    --with --with-editable --with-requirements -b -c -C -e -f -i -o -p -P -r -w
 """.split())
 CHECK_TIMEOUT_SECONDS = 60
 
@@ -214,15 +215,16 @@ def _requirements_objection(out: str, stdin: Stdin, base: str) -> str:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError:  # uv also reads UTF-16
             return f"the gate cannot read the requirements file {path}, because it is not UTF-8"
-        text = text.replace("\r\n", "\n")
+        text = "\n".join(text.splitlines())
         script = re.search(r"^# /// script(.*?)(?:^# ///$|\Z)", text, re.M | re.S)
         for line in script[1].splitlines() if script else ():
             if "no-binary" in line and not re.fullmatch(r"#\s*no-binary(?:-package)?\s*=\s*(?:false|\[\s*\])\s*", line):
                 return f"the script {path} makes uv build packages from source (no-binary)"
         if path.endswith((".py", ".pyw")) or re.fullmatch(r"pyproject\.toml|setup\.cfg|pylock.*\.toml", os.path.basename(path)):
             continue  # not in the format of a requirements file
+        # A comment ends with its line, even after a backslash.
+        text = re.sub(r"(^|\s)#.*", r"\1", text, flags=re.M)
         for line in text.replace("\\\n", " ").splitlines():
-            line = re.sub(r"(^|\s)#.*", "", line)
             # uv reads several options on one line, so the place and form of this one do not matter.
             if "--no-binary" in line and not re.fullmatch(r"\s*--no-binary[\s=]+:none:\s*", line):
                 return f"the requirements file {path} makes uv build packages from source (--no-binary)"
@@ -295,7 +297,7 @@ def main() -> int:
     if ask is not None and "--show-settings" in command.own and command.words[:1] != ["workspace"]:
         ask = None  # it shows the settings and runs nothing
     if ask is not None:
-        base = _option(command.own, "--directory") or os.environ.get("UV_WORKING_DIR") or "."
+        base = _option(command.own, "--directory") or os.environ.get("UV_WORKING_DIR") or os.environ.get("UV_WORKING_DIRECTORY") or "."
         config = _option(command.own, "--config-file") or os.environ.get("UV_CONFIG_FILE", "")
         # The files that uv reads to show its settings.
         for path in filter(None, (command.script, _option(command.own, "--script"), config)):

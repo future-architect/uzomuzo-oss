@@ -93,8 +93,10 @@ class GateTest(unittest.TestCase):
         "UV_PROJECT=../src/demo_sdist-1.0 uv build --wheel",
         "uv --directory ../src/demo_sdist-1.0 build --wheel",
         "UV_WORKING_DIR=../src/demo_sdist-1.0 uv build --wheel",
+        "UV_WORKING_DIRECTORY=../src/demo_sdist-1.0 uv build --wheel",
         IN_PIP.format("--no-binary\\tdemo-sdist\\ndemo-sdist\\n"),
         IN_PIP.format("--no-index --no-binary demo-sdist\\ndemo-sdist\\n"),
+        IN_PIP.format("# demo-wheel \\\\\\n--no-binary demo-sdist\\ndemo-sdist\\n"),
         IN_PIP.format("\\xef\\xbb\\xbf--no-binary demo-sdist\\ndemo-sdist\\n"),
         IN_PIP.format("--no-binary demo-sdist\\ndemo-sdist\\n").replace("uv pip", "echo '--no-index -r r.txt' > o.txt; uv pip").replace("-r r.txt", "-r o.txt", 2).replace("-r o.txt'", "-r r.txt'"),
         IN_PIP.format("--no-binary demo-sdist\\ndemo-sdist\\n").replace("; uv pip", "; iconv -f utf8 -t utf16 r.txt > u.txt; uv pip").replace("-r r.txt", "-r u.txt"),
@@ -145,6 +147,13 @@ class GateTest(unittest.TestCase):
                 self.assertFalse(built)
                 self.assertIn("uzomuzo uv gate: refused", output)
 
+    def test_checks_tool_update_like_tool_upgrade(self):
+        commands = [f"{setting} uv tool {word} x" for word in ("upgrade", "update")
+                    for setting in ("UV_NO_BUILD=0", "UV_NO_BINARY_PACKAGE=demo-sdist")]
+        for command, (_, _, output) in self.run_all(commands).items():
+            with self.subTest(command=command):
+                self.assertIn("uzomuzo uv gate: refused", output)
+
     def test_uv_pip_never_builds(self):
         """uv 0.12 ignores UV_NO_BUILD here and uv 0.14 reads it: either the gate or uv refuses."""
         commands = ["uv venv -q; uv pip install demo-sdist", "uv venv -q; echo demo-sdist==1.0 > r.txt; uv pip sync r.txt"]
@@ -166,6 +175,7 @@ class GateTest(unittest.TestCase):
             "echo demo-wheel | uv pip compile --only-binary :all: -", "uv -nq sync", "uv --show-settings version",
             "printf -- '--no-binary :none:\\ndemo-wheel\\n' > r.in; uv pip compile --only-binary :all: r.in",
             "echo demo-wheel > r.in; uv pip compile --only-binary :all: r.in --custom-compile-command https://example.invalid/r.txt",
+            "echo '# x' > req.in; uv venv -q; uv pip install --only-binary :all: -rreq.in",
             "uv workspace metadata --dry-run --no-build", "uv workspace metadata --dry-run --cache-dir build/cache",
             "uv workspace metadata", "uv workspace metadata --sync --active --exact", "uv workspace metadata --output-version 1",
             "echo demo-wheel > 'my deps.in'; echo '-r my deps.in  # why' > r.in; uv pip compile --only-binary :all: r.in",
@@ -200,7 +210,7 @@ class GateTest(unittest.TestCase):
         """The gate relies on it: uv must print the settings and stop. Offline, in a throwaway home."""
         plain = {"run": "touch ../RAN", "add": "x", "remove": "x"}
         listed = {"pip": {"compile": "r.txt", "sync": "r.txt", "install": "x"},
-                  "tool": {"run": "x", "uvx": "x", "install": "x", "upgrade": "x"}}
+                  "tool": {"run": "x", "uvx": "x", "install": "x", "upgrade": "x", "update": "x"}}
         gate = {"__file__": os.path.join(GATE, "uv"), "__name__": "gate"}
         with open(gate["__file__"], encoding="utf-8") as fh:
             exec(compile(fh.read(), gate["__file__"], "exec"), gate)

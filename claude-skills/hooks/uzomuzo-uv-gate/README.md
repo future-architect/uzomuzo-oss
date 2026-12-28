@@ -61,6 +61,8 @@ Start a session and check that `command -v uv` prints the gate.
 - `uv build` for the current directory and any directory below it, including a separate project. With `--package` or
   `--all-packages`, members of its workspace are built wherever they are. Packages needed for the build must have wheels, and
   as for every other command, no setting may name a package to build from source
+- `uv tool upgrade` for a tool that you installed with such a setting: uv keeps the setting with the tool, and its answer to
+  the gate does not show it. The same goes for `uv tool upgrade --build` when a `uv.toml` has `no-build = true`
 - uv started by its full path, with a replaced `PATH`, or as `python -m uv`
 - `pip`, and any other tool that is not uv
 
