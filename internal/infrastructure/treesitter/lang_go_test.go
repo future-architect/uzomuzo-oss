@@ -895,3 +895,27 @@ func TestGoPackageFromHyphenated(t *testing.T) {
 		})
 	}
 }
+
+func TestAnalyzer_GoMixedImportLiterals(t *testing.T) {
+	dir := t.TempDir()
+	const src = "package main\nimport (\n\t`github.com/foo/bar`\n\t\"github.com/foo/qux\"\n)\n" +
+		"func main() { bar.Do(); qux.Do() }\n"
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string][]string{
+		purlBar:                                {"github.com/foo/bar"},
+		"pkg:golang/github.com/foo/qux@v1.0.0": {"github.com/foo/qux"},
+	}
+	analyzer := NewAnalyzer()
+	t.Cleanup(analyzer.Close)
+	result, err := analyzer.AnalyzeCoupling(t.Context(), dir, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for purl := range paths {
+		if c := result[purl]; c == nil || c.IsUnused || c.ImportFileCount != 1 || c.CallSiteCount != 1 {
+			t.Errorf("%s: got %+v, want one importing file, one call and used", purl, c)
+		}
+	}
+}

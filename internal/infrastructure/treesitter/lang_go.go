@@ -13,7 +13,7 @@ import (
 func registerGoConfig(a *Analyzer) {
 	a.configs[langGo] = &langConfig{
 		language:    loadLanguage(tree_sitter_go.Language()),
-		importQuery: `(import_spec path: (interpreted_string_literal) @import)`,
+		importQuery: `(import_spec path: [(interpreted_string_literal) (raw_string_literal)] @import)`,
 		callQuery: strings.Join([]string{
 			`(selector_expression operand: (identifier) @pkg field: (field_identifier) @field)`,
 			`(qualified_type package: (package_identifier) @pkg name: (type_identifier) @field)`,
