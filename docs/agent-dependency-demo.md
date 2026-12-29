@@ -1,6 +1,6 @@
 # Demo: an AI agent adds a dependency
 
-An 81-second walkthrough of uzomuzo with a coding agent. No sound. No malware was downloaded or executed.
+An 85-second walkthrough of uzomuzo with a coding agent. No sound. No malware was downloaded or executed.
 
 ![An agent chooses a library and records why, adds a version listed as malicious, is refused by the install hook, and fails the CI scan](assets/agent-dependency-demo.gif)
 
