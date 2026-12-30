@@ -118,8 +118,8 @@ func (s *IntegrationService) fetchAndValidateGitHubAnalysis(ctx context.Context,
 		strings.Contains(depsdevErr.Message, "package not found in deps.dev") {
 		slog.Info("deps_dev_package_not_found_falling_back_to_github_only",
 			"purl", analyzePURL, "github_url", githubURL)
-		// Reuse the existing analysis if GitHub enrichment already populated RepoState
-		// for the same repository, avoiding a redundant GitHub API call.
+		// Scorecard can supply repository state even when GitHub failed.
+		// Discard only the package error for the matching repository.
 		if analysis.RepoState != nil && analysis.RepoURL != "" && s.validateRepoURLMatch(analysis.RepoURL, githubURL) {
 			analysis.Error = nil
 			detachPackageIdentity(analysis, githubURL)

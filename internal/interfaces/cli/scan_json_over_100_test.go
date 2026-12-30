@@ -26,12 +26,17 @@ import (
 
 type jsonBatchInputSource struct {
 	client *github.Client
+	inputs map[string]*analysis.Analysis
 }
 
 func (s *jsonBatchInputSource) AnalyzeFromPURLs(ctx context.Context, keys []string) (map[string]*analysis.Analysis, error) {
 	analyses := make(map[string]*analysis.Analysis, len(keys))
 	for _, key := range keys {
-		analyses[key] = &analysis.Analysis{OriginalPURL: key, RepoURL: key}
+		if a := s.inputs[key]; a != nil {
+			analyses[key] = a
+		} else {
+			analyses[key] = &analysis.Analysis{OriginalPURL: key, RepoURL: key}
+		}
 	}
 	if err := s.client.FetchRepositoryStates(ctx, analyses); err != nil {
 		return nil, err

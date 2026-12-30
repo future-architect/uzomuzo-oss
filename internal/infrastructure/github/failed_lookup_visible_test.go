@@ -1,6 +1,7 @@
 package github
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -9,21 +10,23 @@ import (
 	domain "github.com/future-architect/uzomuzo-oss/internal/domain/analysis"
 )
 
-// Regression test for #695: when deps.dev does not know the package and the
-// GitHub lookup fails, the GitHub error must stay on the analysis.
 func TestFetchRepositoryStatesKeepsFailedLookupVisible(t *testing.T) {
-	c := newStubClient("invalid", stubGitHub{
-		"future-architect/uzomuzo-oss-none": {status: http.StatusUnauthorized, body: `{"message":"Bad credentials"}`},
-	})
-	a := &domain.Analysis{
-		RepoURL: "https://github.com/future-architect/uzomuzo-oss-none",
-		Error:   common.NewResourceNotFoundError("package not found in deps.dev: pkg:golang/github.com/future-architect/uzomuzo-oss-none"),
-	}
-	fetchOne(t, c, a)
-	if a.Error == nil || !strings.Contains(a.Error.Error(), "GitHub") {
-		t.Fatalf("GitHub lookup failure not recorded, error = %v", a.Error)
-	}
-	if !common.IsResourceNotFoundError(a.Error) {
-		t.Fatalf("deps.dev not-found error lost, error = %v", a.Error)
+	for _, prior := range []error{
+		common.NewResourceNotFoundError("package not found in deps.dev"),
+		errors.New("package lookup failed"),
+	} {
+		t.Run(prior.Error(), func(t *testing.T) {
+			c := newStubClient("invalid", stubGitHub{
+				"example/repo": {status: http.StatusUnauthorized, body: `{"message":"Bad credentials"}`},
+			})
+			a := fetchOne(t, c, &domain.Analysis{RepoURL: "https://github.com/example/repo", Error: prior})
+			if !errors.Is(a.Error, prior) || a.Error.Error() != prior.Error() {
+				t.Errorf("assessment error = %v, want original %v", a.Error, prior)
+			}
+			msg := a.GetErrorMessage()
+			if !strings.Contains(msg, prior.Error()) || !strings.Contains(msg, "GitHub authentication failed") {
+				t.Errorf("expected both failures, got %q", msg)
+			}
+		})
 	}
 }
