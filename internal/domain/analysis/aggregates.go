@@ -2,6 +2,7 @@
 package analysis
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -216,6 +217,9 @@ type Analysis struct {
 	AnalyzedAt time.Time
 	Duration   time.Duration
 	Error      error
+	// GitHubLookupError preserves a failed repository lookup when another
+	// error already controls assessment and may be cleared by a fallback.
+	GitHubLookupError error `json:"-"`
 }
 
 // HasRecentStableRelease determines if there was a recent stable release within the given days
@@ -422,13 +426,13 @@ func (a *Analysis) GetScore(name string) float64 {
 
 // HasError returns whether the analysis encountered an error
 func (a *Analysis) HasError() bool {
-	return a.Error != nil
+	return a.Error != nil || a.GitHubLookupError != nil
 }
 
-// GetErrorMessage returns the error message if any
+// GetErrorMessage reports failures that remain after assessment fallbacks.
 func (a *Analysis) GetErrorMessage() string {
-	if a.Error != nil {
-		return a.Error.Error()
+	if err := errors.Join(a.Error, a.GitHubLookupError); err != nil {
+		return err.Error()
 	}
 	return ""
 }

@@ -9,10 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/future-architect/uzomuzo-oss/internal/common"
 	"github.com/future-architect/uzomuzo-oss/internal/domain/config"
+	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/depsdev"
 	"github.com/future-architect/uzomuzo-oss/internal/infrastructure/github"
 )
 
@@ -109,5 +111,36 @@ func TestAnalyzeFromGitHubURL_OtherGraphQLErrorsStillGuessPackage(t *testing.T) 
 				t.Errorf("packages asked for = %v, want %v", dd.releasesFor, want)
 			}
 		})
+	}
+}
+
+func TestGitHubURLFallbackKeepsLookupFailureWithScorecard(t *testing.T) {
+	const repo = "https://github.com/example-owner/example-repo"
+	const key = "pkg:golang/github.com/example-owner/example-repo"
+	dd := &identityDepsDevClient{details: map[string]*depsdev.BatchResult{
+		key: {PURL: key, NotFound: true, RepoURL: repo, Project: &depsdev.Project{
+			Scorecard: depsdev.ScorecardData{Checks: []depsdev.ScorecardCheckSet{
+				{Name: "Maintained", Reason: "project is archived"},
+			}},
+		}},
+	}}
+	body, err := os.ReadFile(filepath.Join("..", "github", "testdata", "github_graphql", "rate_limited.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{GitHub: config.GetDefaultGitHub()}
+	cfg.GitHub.Token = "test-token"
+	cfg.GitHub.MaxRetries = 0
+	client := github.NewClient(cfg)
+	client.SetTransport(localGitHub{t: t, replies: map[string][]byte{cfg.GitHub.BaseURL + "/graphql": body}})
+	got, err := NewIntegrationService(client, dd).fetchAndValidateGitHubAnalysis(t.Context(), key, key, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Error != nil || got.OriginalPURL != repo || !got.IsArchived() {
+		t.Fatalf("expected archived repository fallback, got %q, archived=%t, err=%v", got.OriginalPURL, got.IsArchived(), got.Error)
+	}
+	if !strings.Contains(got.GetErrorMessage(), "GitHub API rate limit exceeded") {
+		t.Errorf("missing GitHub rate limit failure: %q", got.GetErrorMessage())
 	}
 }

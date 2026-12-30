@@ -848,7 +848,9 @@ When GitHub answers that the repository a package names does not exist, the pack
 
 For such a repository, the `archived` fact is set only when a Scorecard result reports it, and the `disabled` fact is never set. `--fail-on` can still fail the scan for another reason, such as a malicious version.
 
-Other GitHub failures (authentication, permissions, rate limit, timeout, or a failed check for a renamed repository) are recorded as an analysis error. Exception: when deps.dev does not know the package either, the scan can continue without reporting the GitHub failure.
+Other GitHub repository lookup failures (authentication, permissions, rate limits, timeouts, or a failed check for a renamed repository) appear in the package’s JSON `error` field. If deps.dev does not know the package, the scan can still assess it using registry or repository data. For example, a package with all releases yanked can have both a **Review Needed** assessment and a GitHub error.
+
+`--fail-on` still checks the assessed labels and selected facts. A lookup error alone does not trigger it. When the scan cannot assess a package, the displayed **Review Needed** fallback alone does not trigger `--fail-on review-needed`.
 
 The token requires no special scopes for public repositories — a default `GITHUB_TOKEN` from GitHub Actions or `gh auth login` is sufficient.
 

@@ -112,24 +112,11 @@ func (c *Client) FetchRepositoryStates(ctx context.Context, analyses map[string]
 			analysis.RepoState = repoState
 		}
 		if repoError, hasError := repoErrors[analysis.RepoURL]; hasError {
-			// Only set GitHub error if analysis has no pre-existing error.
-			// GitHub enrichment is best-effort; a prior error (e.g. deps.dev
-			// ResourceNotFoundError) carries typed semantics that downstream
-			// fallback logic (registry / catalog) relies on.
+			// A fallback can resolve the package error independently of GitHub.
 			if analysis.Error == nil {
 				analysis.Error = repoError
-			} else if common.IsResourceNotFoundError(analysis.Error) {
-				// deps.dev did not know the package, and the GitHub lookup failed
-				// too. Keep the typed not-found error for the fallbacks, but carry
-				// the GitHub error with it so the result still reports that GitHub
-				// was not checked (#695). errors.Join keeps errors.As working.
-				analysis.Error = errors.Join(analysis.Error, repoError)
 			} else {
-				slog.Debug("github_repo_error_preserved_existing",
-					"repo_url", loggableRepoURL(analysis.RepoURL),
-					"github_error", repoError,
-					"existing_error", analysis.Error,
-				)
+				analysis.GitHubLookupError = repoError
 			}
 		}
 		if analysis.Repository == nil {

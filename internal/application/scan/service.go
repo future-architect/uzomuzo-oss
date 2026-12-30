@@ -422,8 +422,8 @@ func buildEntries(keys []string, analyses map[string]*analysis.Analysis) []domai
 			Analysis: a,
 			Verdict:  v,
 		}
-		if a != nil && a.Error != nil {
-			entry.ErrorMsg = a.Error.Error()
+		if a != nil {
+			entry.ErrorMsg = a.GetErrorMessage()
 		}
 		entries = append(entries, entry)
 	}

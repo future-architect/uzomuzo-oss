@@ -2,7 +2,6 @@ package application
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -375,9 +374,8 @@ func (s *AnalysisService) enrichAndAssess(ctx context.Context, analyses map[stri
 	}
 
 	// All-yanked and repo-URL fallbacks: when deps.dev could not find a package but
-	// the registry reports every release as yanked, or a fallback resolver chain
-	// resolved a repository URL and project data was fetched, clear the not-found
-	// error so lifecycle assessment can proceed.
+	// a registry confirms all releases were yanked or a resolver identified a
+	// repository, assessment can proceed even if GitHub could not check it.
 	for key, analysis := range analyses {
 		if analysis == nil || analysis.Error == nil {
 			continue
@@ -399,7 +397,7 @@ func (s *AnalysisService) enrichAndAssess(ctx context.Context, analyses map[stri
 			analysis.Error = nil
 			continue
 		}
-		if analysis.RepoURL != "" && analysis.Repository != nil && !githubLookupFailed(analysis.Error) {
+		if analysis.RepoURL != "" && analysis.Repository != nil {
 			slog.Debug("repo_url_fallback_resolved",
 				refLogKey, key,
 				"repo_url", analysis.RepoURL,
@@ -549,30 +547,4 @@ func (s *AnalysisService) refreshRDAPBootstrap(ctx context.Context) {
 	}
 	info := refresher.RefreshBootstrap(ctx)
 	s.rdapBootstrap = &info
-}
-
-// githubLookupFailed reports whether err carries a failed GitHub lookup
-// alongside another error, as recorded when deps.dev did not know the package
-// and GitHub could not be checked either (#695).
-func githubLookupFailed(err error) bool {
-	if err == nil {
-		return false
-	}
-	type multi interface{ Unwrap() []error }
-	if m, ok := err.(multi); ok {
-		for _, e := range m.Unwrap() {
-			if githubLookupFailed(e) {
-				return true
-			}
-		}
-		return false
-	}
-	if common.IsAuthenticationError(err) || common.IsRateLimitError(err) || common.IsTimeoutError(err) || common.IsNetworkError(err) {
-		return true
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	var scorecardErr *common.ScorecardError
-	return errors.As(err, &scorecardErr) && scorecardErr.Type == common.ErrorTypeFetch
 }
