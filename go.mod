@@ -12,7 +12,7 @@ require golang.org/x/mod v0.44.0
 
 require golang.org/x/net v0.65.0
 
-require github.com/urfave/cli/v3 v3.14.0
+require github.com/urfave/cli/v3 v3.15.0
 
 require gopkg.in/yaml.v3 v3.0.1
 
